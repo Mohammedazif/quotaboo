@@ -1,0 +1,133 @@
+const St = imports.gi.St;
+const Gio = imports.gi.Gio;
+const GLib = imports.gi.GLib;
+const Main = imports.ui.main;
+const Mainloop = imports.mainloop;
+const Desklet = imports.ui.desklet;
+const Settings = imports.ui.settings;
+
+const REFRESH_SECONDS = 60;
+const COLORS = { claude: '#e76624', codex: '#338ced', grok: '#00a888' };
+
+function short(n) {
+    for (let [size, unit] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']])
+        if (n >= size) return (n / size).toFixed(1) + unit;
+    return String(n);
+}
+
+// St sizes are in physical pixels, so scale them for HiDPI screens.
+const px = n => Math.round(n * global.ui_scale);
+
+class QuotaBooDesklet extends Desklet.Desklet {
+    constructor(metadata, deskletId) {
+        super(metadata, deskletId);
+        this.setHeader('QuotaBoo');
+        this._script = metadata.path + '/collector.js';
+        this._timer = 0;
+        this._removed = false;
+        this._box = new St.BoxLayout({ vertical: true, style: '' });
+        this.setContent(this._box);
+        this._data = null;
+        this.settings = new Settings.DeskletSettings(this, metadata.uuid, deskletId);
+        for (let key of ['show-claude', 'show-codex', 'show-grok', 'width', 'font-size', 'opacity', 'show-tokens', 'show-forecast', 'show-offers', 'show-advice', 'show-working', 'show-buddy', 'show-budget'])
+            this.settings.bind(key, 'opt_' + key.replace('-', '_'), () => this._applySettings());
+        this._applySettings();
+        this._message('Reading usage…');
+    }
+
+    // Cinnamon paints a red box behind a desklet while its settings are open, which hides the real colours.
+    highlight() {}
+
+    on_desklet_added_to_desktop() { this._refresh(); }
+
+    on_desklet_removed() {
+        this._removed = true;
+        // On a reload this runs after the new copy has started, and must not unregister its settings.
+        let registered = Main.settingsManager.uuids[this.settings.uuid] || {};
+        if (registered[this.settings.instanceId] === this.settings) this.settings.finalize();
+        if (this._timer) Mainloop.source_remove(this._timer);
+        this._timer = 0;
+    }
+
+    _applySettings() {
+        this._box.style = `padding: 14px; spacing: 6px; border-radius: 10px; font-size: ${this.opt_font_size}%; background-color: rgba(25,25,25,${this.opt_opacity / 100}); color: #efefef;`;
+        if (this._data) this._render(this._data);
+    }
+
+    _message(text) {
+        this._box.destroy_all_children();
+        this._box.add_child(new St.Label({ text }));
+    }
+
+    _refresh() {
+        try {
+            let node = GLib.find_program_in_path('node');
+            if (!node) throw new Error('Node.js not found');
+            let proc = Gio.Subprocess.new([node, this._script], Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+            proc.communicate_utf8_async(null, null, (p, res) => {
+                if (this._removed) return;
+                try {
+                    let [, out] = p.communicate_utf8_finish(res);
+                    this._data = JSON.parse(out);
+                    this._render(this._data);
+                } catch (e) { this._message('Could not read usage'); global.logError(e); }
+                this._schedule();
+            });
+        } catch (e) { this._message(e.message); this._schedule(); }
+    }
+
+    _schedule() {
+        this._timer = Mainloop.timeout_add_seconds(REFRESH_SECONDS, () => { this._timer = 0; this._refresh(); return false; });
+    }
+
+    _line(left, right, style) {
+        let row = new St.BoxLayout({ width: px(this.opt_width), style: style || '' });
+        row.add(new St.Label({ text: left }), { expand: true });
+        row.add(new St.Label({ text: right }));
+        this._box.add_child(row);
+    }
+
+    _buddy(b) {
+        let row = new St.BoxLayout({ width: px(this.opt_width), style: 'spacing: 10px;' });
+        row.add(new St.Icon({ gicon: new Gio.FileIcon({ file: Gio.File.new_for_path(b.file) }), icon_size: 44 }), { y_fill: false, y_align: St.Align.MIDDLE });
+        let text = new St.Label({ text: b.text, style: 'font-weight: bold;' });
+        text.clutter_text.line_wrap = true;
+        row.add(text, { expand: true, y_fill: false, y_align: St.Align.MIDDLE });
+        this._box.add_child(row);
+    }
+
+    _render(data) {
+        this._box.destroy_all_children();
+        if (this.opt_show_buddy) this._buddy(data.buddy.all);
+        for (let id in data.tools) {
+            let t = data.tools[id];
+            if (!t.installed || t.dormant || !this['opt_show_' + id]) continue;
+            this._line(t.name, this.opt_show_tokens ? short(t.today.input + t.today.output) + ' tokens today' : '', 'font-weight: bold; padding-top: 4px;');
+            if (t.service && !t.service.ok) this._line(`⚠ ${t.name} is ${t.service.text}`, '', 'color: #fbb315;');
+            let live = t.limits.filter(l => !l.expired);
+            if (!live.length) this._line('No current limit data', '', 'color: #9c9c9c;');
+            for (let l of live) {
+                let p = Math.min(100, l.percent);
+                this._line(l.label, Math.round(l.percent) + '%' + (l.level ? ' ⚠' : ''), 'color: #cccccc;');
+                let track = new St.BoxLayout({ width: px(this.opt_width), height: px(6), style: 'background-color: rgba(255,255,255,0.15); border-radius: 3px;' });
+                if (p > 0) track.add_child(new St.Widget({ width: Math.max(3, px(this.opt_width * p / 100)), height: px(6), style: `background-color: ${l.level === 'urgent' ? '#dc3c3d' : l.level ? '#fbb315' : COLORS[id]}; border-radius: 3px;` }));
+                this._box.add_child(track);
+            }
+            if (this.opt_show_budget) for (let l of live) if (l.budget) this._line('Today', `${l.budget.used}% of ${l.budget.budget}% budget`, l.budget.over ? 'color: #fbb315;' : 'color: #cccccc;');
+            if (this.opt_show_forecast) for (let l of live) if (l.forecast && l.forecast.over) this._line('⚠ ' + l.label + ': ' + l.forecast.text.replace('At this pace, r', 'r'), '', 'color: #fbb315;');
+            if (this.opt_show_offers) for (let x of t.extras) if (!x.none) this._line(x.label, x.value, 'color: #efefef;');
+        }
+        if (this.opt_show_advice && this.opt_show_claude && this.opt_show_codex && data.left) for (let l of data.left.lines) this._line(l.label, l.text, 'color: #cccccc;');
+        if (this.opt_show_working) {
+            let shown = id => this['opt_show_' + id];
+            let names = ids => ids.filter(shown).map(id => data.tools[id].name).join(', ');
+            let active = data.folders.filter(f => f.activeTools.some(shown)).slice(0, 4);
+            let recent = active.length ? null : data.folders.find(f => f.tools.some(shown));
+            if (active.length || recent) this._line(active.length ? 'Working now' : 'Last worked in', '', 'font-weight: bold; padding-top: 4px;');
+            for (let f of active) this._line(f.name, names(f.activeTools), 'color: #cccccc;');
+            if (recent) this._line(recent.name, recent.lastLabel, 'color: #cccccc;');
+        }
+    }
+}
+
+function main(metadata, deskletId) { return new QuotaBooDesklet(metadata, deskletId); }

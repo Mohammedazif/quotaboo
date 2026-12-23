@@ -1,0 +1,7 @@
+{
+  "uuid": "quotaboo@local",
+  "name": "QuotaBoo",
+  "description": "Know what's left. Claude, Codex and Grok limits and today's tokens",
+  "prevent-decorations": true,
+  "max-instances": "1"
+}

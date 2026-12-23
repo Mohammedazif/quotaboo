@@ -1,0 +1,83 @@
+{
+  "name": "quotaboo",
+  "displayName": "QuotaBoo",
+  "description": "Know what's left. Claude Code, Codex and Grok limits and token usage, read from local logs.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "icon": "media/logo.png",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onWebviewPanel:quotaboo.panel"
+  ],
+  "scripts": {
+    "test": "node --test test/collector.test.js"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "quotaboo.open",
+        "title": "QuotaBoo: Open Dashboard"
+      },
+      {
+        "command": "quotaboo.refresh",
+        "title": "QuotaBoo: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "quotaboo.exportCsv",
+        "title": "QuotaBoo: Export CSV"
+      },
+      {
+        "command": "quotaboo.continueChat",
+        "title": "QuotaBoo: Continue a Chat in Another Tool or Model"
+      },
+      {
+        "command": "quotaboo.settings",
+        "title": "QuotaBoo: Settings"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "quotaboo",
+          "title": "QuotaBoo",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "quotaboo": [
+        {
+          "type": "webview",
+          "id": "quotaboo.view",
+          "name": "Usage"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "quotaboo.refresh",
+          "when": "view == quotaboo.view",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Mohammedazif/quotaboo.git"
+  }
+}

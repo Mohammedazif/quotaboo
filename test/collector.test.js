@@ -1,0 +1,760 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quotaboo-'));
+Object.assign(process.env, { HOME: root, TMPDIR: `${root}/tmp`, CLAUDE_CONFIG_DIR: `${root}/claude`, CODEX_HOME: `${root}/codex`, GROK_HOME: `${root}/grok`, QUOTABOO_DATA_DIR: `${root}/data`, QUOTABOO_OFFLINE: '1' });
+const { shortTime, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, toCsv } = require('../collector.js');
+test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+// Alerts from made-up data must never reach the real desktop.
+fs.mkdirSync(`${root}/quiet`);
+fs.writeFileSync(`${root}/quiet/notify-send`, '#!/bin/sh\n', { mode: 0o755 });
+process.env.PATH = `${root}/quiet:${process.env.PATH}`;
+
+const ts = new Date().toISOString();
+const put = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); };
+const lines = a => a.map(x => JSON.stringify(x) + '\n').join('');
+// A recent "tried" time keeps the tests from calling the real commands.
+put(`${root}/data/claude-limits.json`, JSON.stringify({ limits: [], tried: Date.now() }));
+put(`${root}/data/codex-limits.json`, JSON.stringify({ tried: Date.now() }));
+put(`${root}/data/plan-dates.json`, JSON.stringify({ claude: '2027-01-28' }));
+
+test('parses claude /usage and ignores the breakdown below it', () => {
+  const r = parseClaudeUsage("Intro\n\nCurrent session: 19% used · 36m of 5h · resets Dec 23, 6:30am (Asia/Kolkata)\nCurrent week (all models): 23% used · resets Dec 29, 2:30am (Asia/Kolkata)\n\nWhat's contributing to your usage?\nX: 5% used");
+  assert.deepStrictEqual(r, [{ label: 'session', percent: 19, resetText: 'Dec 23, 6:30am' }, { label: 'week (all models)', percent: 23, resetText: 'Dec 29, 2:30am' }]);
+});
+
+test('claude: counts a reply once, and finishes a half-written line later', async () => {
+  const msg = (id, entrypoint) => ({ type: 'assistant', timestamp: ts, entrypoint, message: { id, model: 'm', usage: { input_tokens: 1, cache_creation_input_tokens: 2, cache_read_input_tokens: 10, output_tokens: 4 } } });
+  const f = `${root}/claude/projects/p/a.jsonl`;
+  const next = JSON.stringify(msg('b', 'claude-vscode')) + '\n';
+  put(f, lines([msg('a', 'cli'), msg('a', 'cli')]) + next.slice(0, 50));
+  let t = (await collect()).tools.claude;
+  assert.deepStrictEqual(t.today, { input: 3, cached: 10, output: 4 });
+  fs.appendFileSync(f, next.slice(50));
+  await collect();
+  t = (await collect()).tools.claude;
+  assert.deepStrictEqual(t.today, { input: 6, cached: 20, output: 8 });
+  assert.deepStrictEqual(Object.keys(t.sources).sort(), ['cli', 'extension']);
+});
+
+test('codex: skips repeated totals and reads limits', async () => {
+  const tc = total => ({ timestamp: ts, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { total_tokens: total }, last_token_usage: { input_tokens: 10, cached_input_tokens: 8, output_tokens: 3 } },
+    rate_limits: { limit_id: 'codex', plan_type: 'plus', primary: { used_percent: 17, window_minutes: 300, resets_at: 1 }, secondary: { used_percent: 38, window_minutes: 10080, resets_at: 9999999999 } } } });
+  put(`${root}/codex/sessions/r.jsonl`, lines([{ timestamp: ts, type: 'session_meta', payload: { originator: 'codex_vscode' } }, { timestamp: ts, type: 'turn_context', payload: { model: 'g' } }, tc(13), tc(13), tc(26)]));
+  const t = (await collect()).tools.codex;
+  assert.deepStrictEqual(t.models, { g: { input: 4, cached: 16, output: 6 } });
+  assert.deepStrictEqual(Object.keys(t.sources), ['extension']);
+  assert.deepStrictEqual(t.limits.map(l => [l.label, l.percent, l.expired]), [['Session (5h)', 17, true], ['Week', 38, false]]);
+});
+
+test('grok: replaces a session when its usage file changes', async () => {
+  const f = `${root}/grok/sessions/w/s/usage.json`;
+  const turn = { endedAt: ts, modelUsage: { k: { inputTokens: 10, cachedReadTokens: 6, outputTokens: 2 } } };
+  put(f, JSON.stringify({ turns: [turn] }));
+  await collect();
+  put(f, JSON.stringify({ turns: [turn, turn] }));
+  fs.utimesSync(f, new Date(), new Date(Date.now() + 5000));
+  assert.deepStrictEqual((await collect()).tools.grok.today, { input: 8, cached: 12, output: 4 });
+});
+
+test('codex live: resets, credits and a window that has not started', () => {
+  const at = new Date().toISOString();
+  const soon = Math.floor(Date.now() / 1000);
+  const main = { planType: 'plus', credits: { hasCredits: true, unlimited: false, balance: '12' },
+    primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: soon + 300 * 60 }, secondary: { usedPercent: 0, windowDurationMins: 10080, resetsAt: soon + 3600 } };
+  const r = parseCodexLimits({ rateLimits: main, rateLimitsByLimitId: { codex: main }, rateLimitResetCredits: { availableCount: 2, credits: [{ status: 'available', expiresAt: soon + 86400 }] } });
+  assert.deepStrictEqual(r.windows.map(w => codexWindow(w, at).idle), [true, false]);
+  const [credits, resets] = codexExtras(r);
+  assert.strictEqual(credits.value, '12');
+  assert.match(resets.value, /^2 available, use by /);
+});
+
+test('uses the plan date the user entered', async () => {
+  const t = (await collect()).tools.claude;
+  assert.strictEqual(t.planEnds, '2027-01-28T12:00:00');
+  assert.strictEqual(t.planEndsManual, true);
+});
+
+test('claude offers: shown while they last, only for plans that began before them', () => {
+  const offer = { from: '2026-12-21T19:00:00Z', to: '2027-01-04T00:00:00Z', label: '2x', notice: 'you get up to 2x usage until Jan 3, plus a limit reset to use by Dec 24 at x' };
+  const config = created => ({ oauthAccount: { subscriptionCreatedAt: created }, cachedGrowthBookFeatures: { a: true, b: null, c: offer } });
+  const labels = (created, now) => claudeOffers(config(created), Date.parse(now)).map(o => o.label);
+  assert.deepStrictEqual(labels('2026-09-28T00:00:00Z', '2026-12-25T07:58:00Z'), ['2x usage', 'Free reset']);
+  assert.deepStrictEqual(labels('2026-09-28T00:00:00Z', '2026-12-25T08:00:00Z'), ['2x usage']);
+  assert.deepStrictEqual(labels('2026-09-28T00:00:00Z', '2027-01-04T00:01:00Z'), []);
+  assert.deepStrictEqual(labels('2026-12-22T00:00:00Z', '2026-12-23T00:00:00Z'), []);
+});
+
+test('reminders: the most urgent one due, and none after expiry', () => {
+  const end = 1e12;
+  assert.deepStrictEqual([30, 23, 15, 3, 0.5, 0, -1].map(h => dueReminder(end, end - h * 3600e3)), [null, 24, 16, 4, 1, null, null]);
+});
+
+test('claude reset times are read as local time, across new year too', () => {
+  const near = new Date(2026, 11, 30, 12).getTime();
+  assert.strictEqual(parseResetText('Dec 29, 2:30am', near), new Date(2026, 11, 29, 2, 30).getTime());
+  assert.strictEqual(parseResetText('Jan 2, 4pm', near), new Date(2027, 0, 2, 16).getTime());
+  assert.strictEqual(parseResetText('12am', near), new Date(2026, 11, 31).getTime());
+  assert.strictEqual(parseResetText('soon', near), null);
+  assert.strictEqual(dayTime(new Date(2026, 11, 25, 13, 29)), '25 Dec, 1:29 pm');
+});
+
+test('forecast: early, on track, running out, and after a reset part-way through', () => {
+  const h = 3600e3;
+  const start = new Date(2026, 11, 22).getTime();
+  const week = percent => ({ percent, minutes: 10080, resetsAt: start + 168 * h });
+  const fresh = { from: 0, base: 0 };
+  assert.strictEqual(forecast(week(5), start + 6 * h, fresh), null);
+  assert.deepStrictEqual(forecast(week(25), start + 84 * h, fresh), { over: false, text: 'At this pace, about 50% left at reset' });
+  assert.deepStrictEqual(forecast(week(50), start + 48 * h, fresh), { over: true, text: 'At this pace, runs out Sat 26 Dec, 12 am', short: 'could run out Sat 12 am' });
+  const history = {};
+  track(history, 'k', week(70), start + 60 * h);
+  const reset = track(history, 'k', week(0), start + 84 * h);
+  assert.deepStrictEqual([reset.from, reset.base], [start + 84 * h, 0]);
+  assert.strictEqual(forecast(week(10), start + 126 * h, reset).text, 'At this pace, about 80% left at reset');
+});
+
+test('alerts at 80 and 95', () => {
+  assert.deepStrictEqual([79, 80, 94, 95, 100].map(dueAlert), [null, 80, 80, 95, 95]);
+});
+
+// Runs the whole collector with a stand-in notify-send that records what it was asked to show.
+const h = 3600e3;
+const by = Date.parse('Dec 24, 2026 23:59 GMT-0800');
+function runAt(now, dir, codex = {}) {
+  const { execFileSync } = require('child_process');
+  put(`${dir}/bin/notify-send`, `#!/bin/sh\necho "$4 $5" >> "${dir}/sent"\n`);
+  fs.chmodSync(`${dir}/bin/notify-send`, 0o755);
+  put(`${dir}/claude/.claude.json`, JSON.stringify({ oauthAccount: { subscriptionCreatedAt: '2026-09-28T00:00:00Z' }, cachedGrowthBookFeatures: { x: { from: '2026-12-21T19:00:00Z', to: '2027-01-04T00:00:00Z', notice: 'a limit reset to use by Dec 24' } } }));
+  if (!fs.existsSync(`${dir}/data/config.json`)) put(`${dir}/data/config.json`, JSON.stringify({ budget: false }));
+  put(`${dir}/data/claude-limits.json`, JSON.stringify({ tried: now }));
+  fs.mkdirSync(`${dir}/codex`, { recursive: true });
+  put(`${dir}/data/codex-limits.json`, JSON.stringify({ tried: now, at: new Date(now).toISOString(), ...codex }));
+  const code = `const n=${now},D=Date;globalThis.Date=class extends D{constructor(...a){if(a.length)super(...a);else super(n)}static now(){return n}};require(${JSON.stringify(path.resolve(__dirname, '../collector.js'))}).collect()`;
+  execFileSync(process.execPath, ['-e', code], { env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_DATA_DIR: `${dir}/data` } });
+  try { return fs.readFileSync(`${dir}/sent`, 'utf8').trim().split('\n'); } catch { return []; }
+}
+
+test('reminders: sent once, and not after the reset is marked as used', () => {
+  assert.deepStrictEqual([30, 23, 22, 3].map(x => runAt(by - x * h, `${root}/r1`).length), [0, 1, 1, 2]);
+  put(`${root}/r2/data/reminders/claude-reset-${by}-used`, '');
+  assert.strictEqual(runAt(by - 3 * h, `${root}/r2`).length, 0);
+});
+
+test('limit alerts: once per level, and again after a reset or in a new window', () => {
+  const now = by - 100 * h;
+  const at = (hours, used_percent, end = 60) => runAt(now + hours * h, `${root}/a1`, { windows: [{ name: '', used_percent, window_minutes: 10080, resets_at: (now + end * h) / 1000 }] });
+  assert.deepStrictEqual([at(0, 70), at(1, 82), at(2, 85), at(3, 96), at(4, 0), at(5, 81), at(61, 81, 200)].map(s => s.length), [0, 1, 1, 2, 2, 3, 4]);
+  assert.match(at(62, 81, 200)[0], /^Codex: 82% of Week used Resets /);
+});
+
+test('folders: subfolders roll up to the project, containers do not swallow projects', () => {
+  const home = fs.mkdtempSync(path.join(os.homedir(), '.quotaboo-test-'));
+  try {
+    for (const d of ['docs/repo/.git', 'docs/repo/src/deep', 'docs/box/repo2/.git', 'docs/box/plain/sub']) fs.mkdirSync(`${home}/${d}`, { recursive: true });
+    const at = d => path.relative(home, projectOf(path.join(home, d), new Map([[`container:${home}`, true], [`container:${home}/docs`, true]])));
+    assert.strictEqual(at('docs/repo/src/deep'), 'docs/repo');
+    assert.strictEqual(at('docs/box/repo2'), 'docs/box/repo2');
+    assert.strictEqual(at('docs/box/plain/sub'), 'docs/box/plain');
+    assert.strictEqual(at('docs/box'), 'docs/box');
+    assert.strictEqual(at('docs/moved/away'), 'docs/moved');
+    assert.strictEqual(projectOf(path.join(os.tmpdir(), 'x/y'), new Map()), os.tmpdir());
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('folders: totals and working now, with old totals carried over', async () => {
+  const dir = `${root}/f1`;
+  const msg = (id, cwd, min) => ({ type: 'assistant', timestamp: new Date(Date.now() - min * 60e3).toISOString(), cwd, message: { id, model: 'm', usage: { input_tokens: 5, output_tokens: 1 } } });
+  put(`${dir}/claude/projects/p/a.jsonl`, lines([msg('a', '/srv/one', 1), msg('b', '/srv/one', 0), msg('c', '/srv/two', 30)]));
+  for (const n of ['claude', 'codex']) put(`${dir}/data/${n}-limits.json`, JSON.stringify({ tried: Date.now() }));
+  put(`${dir}/data/state.json`, JSON.stringify({ version: 1, files: { 'claude:gone.jsonl': { offset: 1, rows: { '2026-01-01|cli|m': [100, 0, 0] } }, 'claude:p/a.jsonl': { offset: 1, rows: { '2026-01-01|cli|m': [999, 0, 0] } } } }));
+  const out = require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../collector.js')], { env: { ...process.env, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_DATA_DIR: `${dir}/data` } });
+  const d = JSON.parse(out);
+  assert.deepStrictEqual(d.folders.map(f => [f.name, f.d30.input, f.activeTools]), [['one', 10, ['claude']], ['two', 5, []]]);
+  assert.strictEqual(d.tools.claude.all.input, 115);
+  assert.deepStrictEqual(d.folders.map(f => [Object.keys(f.by), f.by.claude.d30.input]), [[['claude'], 10], [['claude'], 5]]);
+});
+
+test('free reset advice: week nearly full, or session full on the last day', () => {
+  const l = (week, session) => [{ label: 'Week', percent: week }, { label: 'Session (5h)', percent: session }];
+  assert.deepStrictEqual([[84, 99, 48], [85, 0, 48], [40, 95, 23], [40, 94, 23]].map(([w, s, left]) => resetIsWorth(l(w, s), left * h, 0)), [false, true, true, false]);
+});
+
+test('what is left: compares like with like', () => {
+  const tool = (name, week, session, extra) => ({ name, installed: true, limits: [{ label: 'Session (5h)', percent: session, resetLabel: 'Y' }, { label: 'Week', percent: week, resetLabel: 'X' }], ...extra });
+  const texts = r => r.lines.map(l => `${l.label}: ${l.text}`);
+  const r = whatIsLeft({ claude: tool('Claude', 29, 36), codex: tool('Codex', 46, 3) });
+  assert.deepStrictEqual(texts(r), ['5h left: Codex 97% · Claude 64%', 'Week left: Claude 71% · Codex 54%']);
+  assert.strictEqual(r.note, null);
+  assert.strictEqual(whatIsLeft({ claude: tool('Claude', 29, 100), codex: tool('Codex', 46, 3) }).note, 'Claude is at its limit until Y');
+  assert.strictEqual(whatIsLeft({ claude: tool('Claude', 29, 36), grok: tool('Grok', 0, 0, { dormant: true }) }), null);
+});
+
+test('limit is back: only after it was used up, and once', () => {
+  const now = by - 200 * h;
+  const at = (hours, used_percent, end) => runAt(now + hours * h, `${root}/b1`, { windows: [{ name: '', used_percent, window_minutes: 300, resets_at: (now + end * h) / 1000 }] });
+  at(0, 97, 1);
+  const sent = at(1.1, 0, 6);
+  assert.match(sent[sent.length - 1], /^Codex: Session \(5h\) has reset/);
+  assert.strictEqual(at(1.2, 5, 6).length, sent.length);
+  assert.strictEqual(at(6.1, 0, 11).length, sent.length);
+});
+
+test('weekly summary: Monday after 9, once, about the previous Monday to Sunday', () => {
+  const dir = `${root}/w1`;
+  const monday = new Date(2026, 11, 28, 10).getTime();
+  const msg = (id, days, n) => ({ type: 'assistant', timestamp: new Date(monday - days * 24 * h).toISOString(), cwd: '/srv/one', message: { id, model: 'm', usage: { input_tokens: n, output_tokens: 0 } } });
+  put(`${dir}/claude/projects/p/a.jsonl`, lines([msg('a', 0, 9e6), msg('b', 1, 1e6), msg('c', 7, 2e6), msg('d', 8, 2e6)]));
+  assert.strictEqual(runAt(monday - 2 * h, dir).length, 0);
+  assert.deepStrictEqual(runAt(monday, dir), ['Last week: 3.0M tokens 50% more than the week before. Top folders: one (3.0M).']);
+  assert.strictEqual(runAt(monday + 26 * h, dir).length, 1);
+});
+
+test('csv: quotes awkward folder names', () => {
+  assert.strictEqual(toCsv({ files: { 'claude:a': { rows: { '2026-12-01|cli|m|/x/a, "b"': [1, 2, 3] } } } }).split('\n')[1], '2026-12-01,claude,cli,m,"/x/a, ""b""",1,2,3');
+});
+
+const insights = require('../insights.js');
+
+test('daily budget: an even share, counted from the start of the day', () => {
+  const now = new Date(2026, 11, 23, 12).getTime();
+  const l = percent => ({ percent, minutes: 10080, resetsAt: new Date(2026, 11, 27).getTime() });
+  const mem = { from: 0, day: { midnight: new Date(2026, 11, 22).getTime(), percent: 10, since: 0 } };
+  assert.deepStrictEqual(insights.dailyBudget(l(20), mem, now), { budget: 20, used: 0, over: false, text: 'Today: 0% used of a 20% daily budget' });
+  assert.deepStrictEqual([insights.dailyBudget(l(32), mem, now).used, insights.dailyBudget(l(41), mem, now).over], [12, true]);
+  assert.strictEqual(insights.dailyBudget(l(2), mem, now).used, 0); // after a free reset
+});
+
+test('buddy: worried when one tool runs low, asleep only when all are used up', () => {
+  const t = (name, ...p) => ({ name, limits: p.map(percent => ({ short: 'wk', percent })) });
+  const m = (...a) => { const r = insights.mood(a); return [r.mood, r.level]; };
+  assert.deepStrictEqual([m(t('A', 10, 30)), m(t('A', 85), t('B', 20)), m(t('A', 100), t('B', 20)), m(t('A', 100), t('B', 100)), m(t('A'))],
+    [['happy', 70], ['worried', 80], ['worried', 80], ['asleep', 0], ['happy', 100]]);
+});
+
+test('where it went: folder shares count only this week, and split the used percentage', () => {
+  const now = Date.now();
+  const st = {};
+  insights.note(st, new Date(now).toISOString(), '/a', 300, { size: 'Over 200K' });
+  insights.note(st, new Date(now).toISOString(), '/b', 100, { size: 'Under 50K' });
+  insights.note(st, new Date(now - 5 * 864e5).toISOString(), '/a', 900, {});
+  insights.note(st, new Date(now - 40 * 864e5).toISOString(), '/a', 900, { size: 'Under 50K' });
+  assert.deepStrictEqual(insights.folderShares({ 'claude:x': st }, 'claude', now - 864e5, 40, f => f), { '/a': 30, '/b': 10 });
+  const w = insights.whereItWent({ 'claude:x': st }, 'claude', '2020-01-01');
+  assert.deepStrictEqual([w.why.size, w.hours.reduce((a, b) => a + b)], [{ 'Over 200K': 300, 'Under 50K': 100 }, 1300]);
+});
+
+test('service status: the worst of the parts that matter', () => {
+  const s = (...c) => insights.serviceState('codex', { components: c.map(([name, status]) => ({ name, status })) });
+  assert.strictEqual(s(['Codex API', 'operational'], ['Sora', 'major_outage']).ok, true);
+  assert.deepStrictEqual([s(['Codex API', 'partial_outage'], ['CLI', 'operational']).down, s(['CLI', 'degraded_performance']).down, s(['Sora', 'operational'])], [true, false, null]);
+});
+
+test('unused week and new week: reminded once, celebrated for a day', () => {
+  const now = by - 300 * h;
+  const dir = `${root}/u1`;
+  const at = (hours, used_percent, end) => { const s = runAt(now + hours * h, dir, { windows: [{ name: '', used_percent, window_minutes: 10080, resets_at: (now + end * h) / 1000 }] }); return [s.length, Boolean(JSON.parse(fs.readFileSync(`${dir}/data/latest.json`)).party)]; };
+  assert.deepStrictEqual([at(0, 40, 30), at(7, 40, 30), at(8, 41, 30), at(31, 1, 198), at(60, 5, 198)], [[0, false], [1, false], [1, false], [1, true], [1, false]]);
+});
+
+// Runs a Claude Code script the way Claude Code does.
+function claudeCode(script, dir, input, env = {}) {
+  const r = require('child_process').spawnSync(process.execPath, [path.resolve(__dirname, '../claude-code', script)], { input: JSON.stringify(input), encoding: 'utf8',
+    env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, CLAUDE_CONFIG_DIR: `${dir}/claude`, QUOTABOO_DATA_DIR: `${dir}/data`, ...env } });
+  assert.strictEqual(r.status, 0);
+  return r.stdout;
+}
+const pause = ms => new Promise(r => setTimeout(r, ms));
+
+test('hook: tells you about long replies and questions, and can be switched off', async () => {
+  const dir = `${root}/h1`;
+  const sent = () => { try { return fs.readFileSync(`${dir}/sent`, 'utf8').trim().split('\n').sort(); } catch { return []; } };
+  put(`${dir}/bin/notify-send`, `#!/bin/sh\necho "$4 $5" >> "${dir}/sent"\n`);
+  fs.chmodSync(`${dir}/bin/notify-send`, 0o755);
+  put(`${dir}/claude/sessions/1.json`, JSON.stringify({ sessionId: 's1', name: 'Fix login' }));
+  const run = (hook_event_name, more, env) => claudeCode('hook.js', dir, { hook_event_name, session_id: 's1', cwd: '/srv/one', ...more }, env);
+  assert.strictEqual(run('UserPromptSubmit'), '');
+  run('Stop'); // too quick to mention
+  put(`${dir}/data/turns/s1`, String(Date.now() - 5 * 60e3));
+  run('Stop', {}, { QUOTABOO_CHECK: '1' }); // the monitor's own check
+  run('Stop');
+  run('Notification', { notification_type: 'permission_prompt' });
+  run('PreToolUse', { tool_name: 'AskUserQuestion' }); // the same question again
+  run('Notification', { notification_type: 'idle_prompt' });
+  await pause(300);
+  assert.deepStrictEqual(sent(), ['Claude is done Fix login (one), after 5 min.', 'Claude needs your answer Fix login (one)']);
+  put(`${dir}/data/config.json`, JSON.stringify({ ask: false }));
+  run('Notification', { notification_type: 'permission_prompt' });
+  await pause(300);
+  assert.strictEqual(sent().length, 2);
+});
+
+test('hook: a folder limit warns or stops, for that folder only', () => {
+  const dir = `${root}/h2`;
+  const set = stop => put(`${dir}/data/config.json`, JSON.stringify({ projects: { '/srv/one': { percent: 20, stop } } }));
+  const latest = age => put(`${dir}/data/latest.json`, JSON.stringify({ generatedAt: new Date(Date.now() - age).toISOString(), folders: [{ path: '/srv/one', name: 'one', weekShare: 21, limit: { percent: 20 } }] }));
+  const run = cwd => { const o = claudeCode('hook.js', dir, { hook_event_name: 'UserPromptSubmit', session_id: 's', cwd }); return o ? Object.keys(JSON.parse(o)) : null; };
+  latest(0); set(true);
+  assert.deepStrictEqual([run('/srv/one/sub'), run('/srv/one-more')], [['decision', 'reason'], null]);
+  set(false);
+  assert.deepStrictEqual(run('/srv/one'), ['systemMessage']);
+  put(`${dir}/data/config.json`, '{}');
+  assert.strictEqual(run('/srv/one'), null);
+  set(true); latest(2 * h);
+  assert.strictEqual(run('/srv/one'), null);
+});
+
+test('status line: live numbers first, saved ones otherwise, and never an error', () => {
+  const dir = `${root}/s1`;
+  const plain = s => s.replace(/\x1b\[[\d;]*m/g, '').trim();
+  assert.strictEqual(plain(claudeCode('statusline.js', dir, {})), 'QuotaBoo');
+  const later = Date.now() + h;
+  put(`${dir}/data/latest.json`, JSON.stringify({ tools: { claude: { limits: [{ short: '5h', percent: 10, resetsAt: later }, { short: 'wk', percent: 30, resetsAt: later, budget: { used: 3, budget: 12 } }] }, codex: { limits: [{ short: 'wk', percent: 50, resetsAt: later }] } } }));
+  assert.strictEqual(plain(claudeCode('statusline.js', dir, { rate_limits: { five_hour: { used_percentage: 48.4 } }, context_window: { current_usage: { input_tokens: 5, cache_read_input_tokens: 132995 } } })),
+    'Claude 5h 48% · wk 30%  |  today 3/12%  |  chat 133K  |  Codex wk 50%');
+});
+
+test('setup: keeps other settings, can run twice, and can be undone', () => {
+  const dir = `${root}/c1`;
+  const mine = { model: 'x', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'mine' }] }] } };
+  const file = `${dir}/claude/settings.json`;
+  put(file, JSON.stringify(mine));
+  const run = (...a) => require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../claude-code/setup.js'), ...a], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: `${dir}/claude`, QUOTABOO_DATA_DIR: `${dir}/data` } });
+  run();
+  const once = fs.readFileSync(file, 'utf8');
+  assert.match(run(), /already up to date/);
+  put(file, JSON.stringify({ statusLine: JSON.parse(once).statusLine, ...JSON.parse(once) }, null, 2) + '\n'); // another order
+  assert.match(run(), /already up to date/);
+  put(file, once);
+  const s = JSON.parse(once);
+  assert.deepStrictEqual([s.model, s.hooks.Stop.length, s.hooks.Stop[0], Object.keys(s.hooks).length], ['x', 2, mine.hooks.Stop[0], 4]);
+  assert.match(run(), /already up to date/);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), once);
+  run('--remove');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), mine);
+});
+
+const { readSettings, problem } = require('../settings.js');
+const { handoff, command, hide } = require('../handoff.js');
+
+test('settings: defaults, bad values ignored, and alerts must be in order', () => {
+  assert.deepStrictEqual([readSettings(null).warnAt, readSettings({ warnAt: 70 }).warnAt, readSettings({ warnAt: 'x', done: 1 }).warnAt, readSettings({ done: 1 }).done], [80, 70, 80, true]);
+  assert.deepStrictEqual([problem({}, 'warnAt', 70), problem({}, 'budgetClaude', 12), problem({ budgetClaude: 12 }, 'budgetClaude', null), problem({}, 'notesSize', 'long')], [null, null, null, null]);
+  for (const [k, v] of [['warnAt', 95], ['warnAt', null], ['warnAt', 0], ['urgentAt', 50], ['budgetClaude', 1.5], ['done', 1], ['notesSize', 'huge'], ['projects', {}], ['__proto__', 1]]) assert.ok(problem({}, k, v), `${k} ${v}`);
+});
+
+test('settings: own alert levels and own daily budget are used', () => {
+  const now = by - 100 * h;
+  const dir = `${root}/s2`;
+  put(`${dir}/data/config.json`, JSON.stringify({ warnAt: 50, urgentAt: 60, budgetCodex: 5 }));
+  const at = (hours, used_percent) => runAt(now + hours * h, dir, { windows: [{ name: '', used_percent, window_minutes: 10080, resets_at: (now + 90 * h) / 1000 }] });
+  assert.deepStrictEqual([at(0, 40), at(0.2, 44), at(0.4, 52)].map(s => s.length), [0, 0, 2]);
+  assert.match(at(0.5, 52).join('|'), /Codex: 52% of Week used.*Codex: today's budget is used 12% of your week today, and the budget was 5%|budget is used.*52% of Week/);
+  put(`${dir}/data/config.json`, JSON.stringify({ limits: false, budget: false }));
+  assert.strictEqual(at(0.6, 99).length, 2);
+});
+
+test('secrets are taken out of notes', () => {
+  const s = hide('a sk-ant-api03-abcdefghijklmnopqrstu b ghp_abcdefghijklmnopqrst c password: hunter22x d Authorization: Bearer abcdefghijklmnop1234 e task-list-of-things');
+  assert.strictEqual(s, 'a [removed] b [removed] c password: [removed] d Authorization: Bearer [removed] e task-list-of-things');
+});
+
+test('handoff: real requests, closing replies, files and the summary, from each tool', () => {
+  const t = ts;
+  const say = (id, text, more) => ({ type: 'assistant', timestamp: t, cwd: '/srv/one', message: { id, content: [...(text ? [{ type: 'text', text }] : []), ...(more || [])] } });
+  const ask = (content, more) => ({ type: 'user', timestamp: t, cwd: '/srv/one', gitBranch: 'fix', message: { role: 'user', content }, ...more });
+  put(`${root}/claude/projects/p/aaaaaaaa-1.jsonl`, lines([
+    ask('Add a login page'), say('1', 'Looking first.'), say('2', '', [{ type: 'tool_use', name: 'Edit', input: { file_path: '/srv/one/login.js' } }]), ask([{ type: 'tool_result', content: 'x' }], { toolUseResult: {} }),
+    say('3', 'The login page is ready.'), ask('hidden note', { isMeta: true }), ask('This session is being continued from before.\nSummary:\nWe chose cookies.\nIf you need specific details from before compaction, read X. Resume directly', { isCompactSummary: true }),
+    ask('<command-name>/clear</command-name>'), { type: 'attachment', timestamp: t, attachment: { type: 'queued_command', commandMode: 'prompt', origin: { kind: 'human' }, prompt: 'Now add <system-reminder>secret</system-reminder>logout' } },
+    { ...say('4', 'From a helper'), isSidechain: true }]));
+  const r = handoff({ tool: 'claude', id: 'aaaaaaaa-1', name: 'Login' });
+  const n = fs.readFileSync(r.file, 'utf8');
+  assert.deepStrictEqual([r.requests, r.cwd, fs.statSync(r.file).mode & 0o777], [2, '/srv/one', 0o600]);
+  assert.match(n, /Git branch: fix[\s\S]*\*\*Last request:\*\*\n\nNow add logout\n\n\*\*There was no reply yet[\s\S]*Add a login page[\s\S]*The login page is ready\.[\s\S]*- \/srv\/one\/login\.js[\s\S]*We chose cookies\./);
+  for (const no of ['Looking first', 'hidden note', 'secret', 'helper', 'Resume directly', '/clear']) assert.ok(!n.includes(no), no);
+
+  const item = (type, more) => ({ timestamp: t, type: 'event_msg', payload: { type: 'item_completed', item: { type, ...more } } });
+  put(`${root}/codex/sessions/rollout-bbbbbbbb-2.jsonl`, lines([{ timestamp: t, type: 'session_meta', payload: { cwd: '/srv/two', git: { branch: 'main' } } }, item('UserMessage', { content: [{ type: 'text', text: '# Context\nfile\n## My request for Codex:\nFix the bug' }] }),
+    item('AgentMessage', { content: [{ type: 'Text', text: 'Fixed.' }] }), item('FileChange', { changes: { '/srv/two/a.js': {} } })]));
+  assert.match(fs.readFileSync(handoff({ tool: 'codex', id: 'bbbbbbbb-2', name: 'Bug' }).file, 'utf8'), /Folder: \/srv\/two[\s\S]*Last request:\*\*\n\nFix the bug\n\n\*\*Last reply:\*\*\n\nFixed\.[\s\S]*a\.js/);
+
+  put(`${root}/grok/sessions/w/cccccccc-3/summary.json`, JSON.stringify({ info: { cwd: '/srv/three' } }));
+  put(`${root}/grok/sessions/w/cccccccc-3/chat_history.jsonl`, lines([{ type: 'user', synthetic_reason: 'system_reminder', content: [{ type: 'text', text: 'rules' }] }, { type: 'user', content: [{ type: 'text', text: '<user_query>\nMake a poster\n</user_query>' }] },
+    { type: 'assistant', content: 'Done.', tool_calls: [{ name: 'write_file', arguments: '{"path":"p.html"}' }] }]));
+  const g = fs.readFileSync(handoff({ tool: 'grok', id: 'cccccccc-3', name: 'Poster' }).file, 'utf8');
+  assert.match(g, /Make a poster\n\n\*\*Last reply:\*\*\n\nDone\.[\s\S]*p\.html/);
+  assert.ok(!g.includes('rules'));
+  assert.throws(() => handoff({ tool: 'claude', id: '../../etc/passwd' }), /not found/);
+});
+
+test('handoff: stays within its size, keeping the newest', () => {
+  const rows = [];
+  for (let i = 0; i < 400; i++) rows.push({ type: 'user', timestamp: ts, message: { content: `Request ${i} ${'x'.repeat(500)}` } }, { type: 'assistant', timestamp: ts, message: { id: `m${i}`, content: [{ type: 'text', text: `Reply ${i} ${'y'.repeat(5000)}` }] } });
+  put(`${root}/claude/projects/p/dddddddd-4.jsonl`, lines(rows));
+  for (const [size, max] of [['short', 24e3], ['normal', 60e3], ['long', 90e3]]) {
+    const n = fs.readFileSync(handoff({ tool: 'claude', id: 'dddddddd-4', name: 'Big', size }).file, 'utf8');
+    assert.ok(n.length <= max && n.length > max * 0.7, `${size}: ${n.length}`);
+    assert.ok(n.includes('Request 399') && n.includes('Reply 398') && /older requests left out/.test(n));
+  }
+});
+
+test('handoff: the command survives odd paths and refuses odd model names', () => {
+  const out = (o, bin = 'printf') => require('child_process').execFileSync('bash', ['-c', command({ bin, ...o }).replace(/^'printf'/, "printf '%s\\n'")], { encoding: 'utf8' }).trim().split('\n');
+  const file = "/tmp/it's $(x) `y`/n.md";
+  const c = out({ tool: 'claude', model: 'opus', file });
+  assert.ok(c[0].startsWith(`Read all of ${file}.`));
+  assert.deepStrictEqual(c.slice(1), ['--model', 'opus', '--add-dir', path.dirname(file)]);
+  assert.deepStrictEqual(out({ tool: 'codex', model: 'gpt-6-luna', file }).slice(1), ['-m', 'gpt-6-luna']);
+  assert.throws(() => command({ tool: 'codex', model: "x'; rm -rf y", file }));
+});
+
+const { findModel } = require('../handoff.js');
+
+test('short times: only the time today, the weekday within a week', () => {
+  const now = new Date(2026, 11, 23, 16, 30).getTime();
+  const at = (d, h, m = 0) => shortTime(new Date(2026, 11, d, h, m).getTime(), now);
+  assert.deepStrictEqual([at(23, 21), at(23, 9), at(29, 2, 30), at(24, 0), at(30, 21), at(22, 9)], ['9 pm', '9 am', 'Tue 2:30 am', 'Thu 12 am', '30 Dec, 9 pm', '22 Dec, 9 am']);
+});
+
+test('a model can be named by one word, if it fits only one', () => {
+  const list = ['gpt-6-luna', 'gpt-5.6-luna', 'gpt-6-sol'].map(id => ({ id, label: id.toUpperCase() }));
+  const pick = (w, to = 'codex') => findModel(list, w, to).id;
+  assert.deepStrictEqual([pick(''), pick('sol'), pick('GPT-6-LUNA'), pick('gpt 5.6 luna'), pick('claude-opus-5-6', 'claude')], ['', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-luna', 'claude-opus-5-6']);
+  assert.throws(() => pick('luna'), /more than one Codex model: gpt-6-luna, gpt-5\.6-luna/);
+  assert.throws(() => pick('opus'), /no model called "opus"/);
+  assert.throws(() => pick("claude-x'; rm", 'claude'), /no model/);
+});
+
+test('/continue-in: opens a terminal without the old chat in its environment, or the window it was typed in', async () => {
+  const dir = `${root}/c1`;
+  const bin = `${dir}/bin`;
+  const stub = (n, body) => { put(`${bin}/${n}`, `#!/bin/bash\n${body}\n`); fs.chmodSync(`${bin}/${n}`, 0o755); };
+  stub('codex', 'exit 1');
+  stub('claude', 'exit 1');
+  stub('grok', 'echo "You are not authenticated."; echo "  * grok-1 (default)"');
+  stub('x-terminal-emulator', `{ printf '%s\\n' "$@"; env | grep -E '^CLAUDE' ; } > "${dir}/opened.tmp"; mv "${dir}/opened.tmp" "${dir}/opened"`);
+  put(`${dir}/claude/projects/p/eeeeeeee-5.jsonl`, lines([{ type: 'user', timestamp: ts, cwd: dir, message: { content: 'Paint the boat' } }, { type: 'user', timestamp: ts, message: { content: '/continue-in codex' } }]));
+  put(`${dir}/codex/models_cache.json`, JSON.stringify({ models: [{ slug: 'gpt-6-luna', display_name: 'GPT-6-Luna', visibility: 'list', priority: 1 }] }));
+  const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: dir, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, QUOTABOO_DATA_DIR: `${dir}/data`, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'x' };
+  const type = prompt => new Promise(resolve => {
+    const p = require('child_process').execFile(process.execPath, [path.resolve(__dirname, '../claude-code/hook.js')], { env }, (e, out) => resolve(out ? JSON.parse(out) : null));
+    p.stdin.end(JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'eeeeeeee-5', cwd: dir, prompt }));
+  });
+  const r = await type('/continue-in codex luna');
+  assert.strictEqual(r.decision, 'block');
+  assert.match(r.reason, /Continuing in Codex \(GPT-6-Luna\) in a new terminal window/);
+  for (let i = 0; i < 50 && !fs.existsSync(`${dir}/opened`); i++) await new Promise(ok => setTimeout(ok, 40));
+  const opened = fs.readFileSync(`${dir}/opened`, 'utf8');
+  assert.match(opened, new RegExp(`^-e\nbash\n-lic\ncd '${dir}' && '${bin}/codex' 'Read all of ${dir}/data/handoffs/`));
+  assert.match(opened, /'-m'|-m 'gpt-6-luna'/);
+  assert.ok(!/CLAUDECODE|SESSION_ID/.test(opened) && /CLAUDE_CONFIG_DIR/.test(opened));
+  const [note] = fs.readdirSync(`${dir}/data/handoffs`);
+  assert.ok(!fs.readFileSync(`${dir}/data/handoffs/${note}`, 'utf8').includes('/continue-in'));
+
+  assert.match((await type('/continue-in grok')).reason, /signed out of Grok/);
+  assert.match((await type('/continue-in codex sol')).reason, /no model called "sol"/);
+  assert.match((await type('/continue-in')).reason, /Where do you want.*\n {2}\/continue-in claude[\s\S]*models: gpt-6-luna[\s\S]*signed out/);
+  assert.strictEqual(await type('please /continue-in codex'), null);
+
+  // A window that holds this chat takes it; others say no.
+  fs.rmSync(`${dir}/opened`);
+  fs.mkdirSync(`${dir}/data/windows`, { recursive: true });
+  let got = null;
+  const window = (n, reply) => new Promise(ok => { const s = require('net').createServer(c => c.on('error', () => {}).on('data', d => { got = JSON.parse(d); c.end(reply); })); s.listen(`${dir}/data/windows/${n}.sock`, () => ok(s)); });
+  const open = [await window(1, 'no'), await window(2, 'opened')];
+  assert.match((await type('/continue-in claude opus')).reason, /Claude \(Opus\) in a new VS Code terminal/);
+  open.forEach(s => s.close());
+  assert.ok(got.pids.includes(process.pid) && got.to === 'claude' && got.model === 'opus' && !fs.existsSync(`${dir}/opened`));
+});
+
+test('the /continue-in command file is added, kept if it is not ours, and removed', () => {
+  const dir = `${root}/c2`;
+  const setup = (...a) => require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../claude-code/setup.js'), ...a], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: `${dir}/claude`, QUOTABOO_DATA_DIR: `${dir}/data` } });
+  const f = `${dir}/claude/commands/continue-in.md`;
+  assert.match(setup(), /Added the \/continue-in command/);
+  assert.doesNotMatch(setup(), /Added/);
+  setup('--remove');
+  assert.ok(!fs.existsSync(f));
+  put(f, 'mine');
+  setup(); setup('--remove');
+  assert.strictEqual(fs.readFileSync(f, 'utf8'), 'mine');
+});
+
+test('daily budget: never outside 1 to 100, and none for a window that is not today', () => {
+  const { dailyBudget } = require('../insights.js');
+  const now = new Date(2026, 11, 23, 12).getTime();
+  const day = 864e5;
+  const b = (percent, resetsAt, minutes = 10080) => dailyBudget({ percent, resetsAt, minutes }, { from: 0, base: 0 }, now);
+  assert.strictEqual(b(0, now + 400 * day), null);
+  assert.strictEqual(b(0, now - day), null);
+  assert.strictEqual(b(99, now + 6 * day).budget, 1);
+  for (let d = 0.1; d < 7; d += 0.3) for (const p of [0, 40, 98]) { const r = b(p, now + d * day); assert.ok(r.budget >= 1 && r.budget <= 100, `${d} ${p} ${r.budget}`); }
+});
+
+test('popup size saved from the panel icon keeps the other settings', () => {
+  const dir = `${root}/s3`;
+  put(`${dir}/config.json`, JSON.stringify({ budgetClaude: 20, popup: 'normal' }));
+  const save = (...a) => { try { require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../settings.js'), ...a], { stdio: 'pipe', env: { ...process.env, QUOTABOO_DATA_DIR: dir } }); return true; } catch { return false; } };
+  const now = () => JSON.parse(fs.readFileSync(`${dir}/config.json`, 'utf8'));
+  assert.ok(save('popup', 'compact'));
+  assert.deepStrictEqual(now(), { budgetClaude: 20, popup: 'compact' });
+  assert.ok(!save('popup', 'huge') && !save('nothing', 'x'));
+  assert.deepStrictEqual(now(), { budgetClaude: 20, popup: 'compact' });
+});
+
+test('compact: asks the window that holds the chat, and says what to do when there is none', async () => {
+  const { compact, WINDOWS } = require('../handoff.js');
+  await assert.rejects(compact({ pid: process.pid, busy: true }), /still working/);
+  await assert.rejects(compact({ pid: process.pid }), /type \/compact/);
+  fs.mkdirSync(WINDOWS, { recursive: true });
+  let got = null;
+  const s = require('net').createServer(c => c.on('error', () => {}).on('data', d => { got = JSON.parse(d); c.end('opened'); }));
+  await new Promise(ok => s.listen(path.join(WINDOWS, '9.sock'), ok));
+  assert.match((await compact({ pid: process.pid })).text, /press Enter/);
+  s.close();
+  assert.ok(got.compact && got.pids[0] === process.pid && got.pids.includes(process.ppid));
+});
+
+test('codex: continue-in without a slash, alerts, and no folder limits', async () => {
+  const dir = `${root}/x1`;
+  const bin = `${dir}/bin`;
+  const stub = (n, body) => { put(`${bin}/${n}`, `#!/bin/bash\n${body}\n`); fs.chmodSync(`${bin}/${n}`, 0o755); };
+  for (const n of ['codex', 'claude']) stub(n, 'exit 1');
+  stub('x-terminal-emulator', `printf '%s\\n' "$@" > "${dir}/opened.tmp"; mv "${dir}/opened.tmp" "${dir}/opened"`);
+  stub('notify-send', `printf '%s ' "\${@:4}" >> "${dir}/sent"; echo >> "${dir}/sent"`);
+  const id = '01a2-codex-test';
+  put(`${dir}/codex/sessions/2026/rollout-${id}.jsonl`, lines([{ timestamp: ts, type: 'session_meta', payload: { id, cwd: dir } },
+    ...['Paint the boat', 'continue-in claude'].map(text => ({ timestamp: ts, type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text }] } } }))]));
+  put(`${dir}/codex/session_index.jsonl`, lines([{ id, thread_name: 'Old name' }, { id, thread_name: 'Boat' }]));
+  put(`${dir}/data/config.json`, JSON.stringify({ doneMinutes: 0, projects: { [dir]: { percent: 1, stop: true } } }));
+  put(`${dir}/data/latest.json`, JSON.stringify({ generatedAt: new Date().toISOString(), folders: [{ name: 'x1', path: dir, weekShare: 50, limit: { percent: 1, stop: true } }] }));
+  const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: dir, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, QUOTABOO_DATA_DIR: `${dir}/data` };
+  const fire = (event, more) => new Promise(resolve => {
+    const p = require('child_process').execFile(process.execPath, [path.resolve(__dirname, '../claude-code/hook.js'), 'codex'], { env }, (e, out) => resolve(out ? JSON.parse(out) : null));
+    p.stdin.end(JSON.stringify({ hook_event_name: event, session_id: id, cwd: dir, ...more }));
+  });
+  const wait = async f => { for (let i = 0; i < 50 && !fs.existsSync(f); i++) await new Promise(ok => setTimeout(ok, 40)); return fs.readFileSync(f, 'utf8'); };
+  assert.strictEqual(await fire('UserPromptSubmit', { prompt: 'please continue-in the same style as before' }), null);
+  assert.strictEqual(await fire('UserPromptSubmit', { prompt: 'continue-in the same style as before, but shorter this time' }), null);
+  assert.strictEqual(await fire('Stop', {}), null);
+  assert.match(await wait(`${dir}/sent`), /Codex is done Boat \(x1\)/);
+  fs.rmSync(`${dir}/sent`);
+  assert.strictEqual(await fire('PermissionRequest', { tool_name: 'Bash' }), null);
+  assert.match(await wait(`${dir}/sent`), /Codex needs your answer Boat/);
+  const list = await fire('UserPromptSubmit', { prompt: 'continue-in' });
+  assert.ok(list.decision === 'block' && !list.hookSpecificOutput);
+  assert.match(list.reason, /\n {2}continue-in claude[\s\S]*example: continue-in claude sonnet/);
+  const r = await fire('UserPromptSubmit', { prompt: 'continue-in claude opus' });
+  assert.match(r.reason, /Continuing in Claude \(Opus\) in a new terminal window/);
+  assert.match(await wait(`${dir}/opened`), /'--model'|--model 'opus'/);
+  const note = fs.readFileSync(`${dir}/data/handoffs/${fs.readdirSync(`${dir}/data/handoffs`)[0]}`, 'utf8');
+  assert.ok(note.includes('Paint the boat') && !note.includes('continue-in') && note.includes('earlier Codex chat'));
+});
+
+test('codex setup: adds only its own lines, keeps a chosen status line, and undoes everything', () => {
+  const make = (name, config, hooks) => {
+    const dir = `${root}/${name}`;
+    put(`${dir}/codex/config.toml`, config);
+    if (hooks) put(`${dir}/codex/hooks.json`, JSON.stringify(hooks));
+    const read = f => (fs.existsSync(`${dir}/codex/${f}`) ? fs.readFileSync(`${dir}/codex/${f}`, 'utf8') : null);
+    const setup = (...a) => require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../claude-code/setup.js'), ...a], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, QUOTABOO_DATA_DIR: `${dir}/data` } });
+    return { read, setup, dir };
+  };
+  const config = 'model = "m"\n\n[tui]\nsidebar = 1\n\n[projects."/x"]\ntrust_level = "trusted"\n';
+  const a = make('y1', config);
+  assert.match(a.setup(), /Hooks need review/);
+  assert.match(a.read('config.toml'), /\[tui\]\nstatus_line = \[[^\]]*"weekly-limit"\] # added by QuotaBoo\nsidebar = 1\n/);
+  assert.deepStrictEqual(Object.keys(JSON.parse(a.read('hooks.json')).hooks), ['UserPromptSubmit', 'Stop', 'PermissionRequest']);
+  const once = a.read('config.toml') + a.read('hooks.json');
+  assert.doesNotMatch(a.setup(), /review|updated/);
+  assert.strictEqual(a.read('config.toml') + a.read('hooks.json'), once);
+  a.setup('--remove');
+  assert.deepStrictEqual([a.read('config.toml'), a.read('hooks.json')], [config, null]);
+
+  const mine = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'say done' }] }] } };
+  const b = make('y2', '[tui]\nstatus_line = ["git-branch"]\n', mine);
+  assert.match(b.setup(), /left as it is/);
+  assert.strictEqual(b.read('config.toml'), '[tui]\nstatus_line = ["git-branch"]\n');
+  assert.strictEqual(JSON.parse(b.read('hooks.json')).hooks.Stop.length, 2);
+  b.setup('--remove');
+  assert.deepStrictEqual(JSON.parse(b.read('hooks.json')), mine);
+
+  const c = make('y3', 'model = "m"');
+  c.setup();
+  assert.match(c.read('config.toml'), /^model = "m"\n\n\[tui\]\nstatus_line = .*\n$/);
+});
+
+test('automatic compacting: set, changed and put back exactly as it was', () => {
+  const dir = `${root}/ac`;
+  const claude = { model: 'opus', modelSettings: { 'claude-opus-5-5': { effortLevel: 'xhigh', autoCompactWindow: 'auto' }, 'claude-fable-5-2': { autoCompactWindow: 1000000 }, 'claude-haiku-5-5': { effortLevel: 'low' } } };
+  const toml = 'model = "m"\n\n[tui]\nx = 1\n';
+  put(`${dir}/claude/settings.json`, JSON.stringify(claude));
+  put(`${dir}/codex/config.toml`, toml);
+  put(`${dir}/data/config.json`, JSON.stringify({ budgetClaude: 20 }));
+  const run = code => JSON.parse(require('child_process').execFileSync(process.execPath, ['-e', `const c=require(${JSON.stringify(path.resolve(__dirname, '../compact.js'))});const t=(...a)=>{try{c.setCompact(...a);return 'ok'}catch(e){return e.message}};console.log(JSON.stringify(${code}))`], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, QUOTABOO_DATA_DIR: `${dir}/data` } }));
+  const now = () => JSON.parse(fs.readFileSync(`${dir}/claude/settings.json`, 'utf8'));
+  const codex = () => fs.readFileSync(`${dir}/codex/config.toml`, 'utf8');
+  const start = run('c.status()');
+  assert.deepStrictEqual(start, { claude: { at: null, now: 'Now automatic for Opus 5.5; 1M for Fable 5.2; about 400K for newer models not listed' }, codex: { at: null, now: 'Now automatic, set by the model' } });
+  assert.deepStrictEqual(run("[t('claude',99),t('claude',1.5),t('claude','200'),t('codex',49),t('x',200),t('claude',null)]"), ['Use a whole number from 100 to 1000', 'Use a whole number from 100 to 1000', 'Use a whole number from 100 to 1000', 'Use a whole number from 50 to 1000', 'Unknown tool', 'ok']);
+  assert.deepStrictEqual([now(), codex()], [claude, toml]);
+
+  assert.deepStrictEqual(run("[t('claude',200),t('codex',200),t('claude',300),t('codex',150)]"), ['ok', 'ok', 'ok', 'ok']);
+  assert.deepStrictEqual([now().autoCompactWindow, ...Object.values(now().modelSettings).map(m => m.autoCompactWindow)], [300000, 300000, 300000, undefined]);
+  assert.strictEqual(codex(), `model_auto_compact_token_limit = 150000 # set in QuotaBoo\n${toml}`);
+  assert.deepStrictEqual(run('c.status()'), { claude: { at: 300, now: '' }, codex: { at: 150, now: '' } });
+  assert.strictEqual(JSON.parse(fs.readFileSync(`${dir}/data/config.json`, 'utf8')).budgetClaude, 20);
+
+  assert.deepStrictEqual(run("[t('claude',null),t('codex',null)]"), ['ok', 'ok']);
+  assert.deepStrictEqual([now(), codex(), JSON.parse(fs.readFileSync(`${dir}/data/config.json`, 'utf8'))], [claude, toml, { budgetClaude: 20 }]);
+
+  // A size chosen in Claude Code afterwards is shown, and kept when ours is taken back.
+  run("t('claude',200)");
+  const s = now(); s.modelSettings['claude-opus-5-5'].autoCompactWindow = 500000; put(`${dir}/claude/settings.json`, JSON.stringify(s));
+  assert.strictEqual(run('c.status()').claude.now, 'Except 500K for Opus 5.5');
+  run("t('claude',null)");
+  assert.deepStrictEqual([now().modelSettings['claude-opus-5-5'].autoCompactWindow, now().modelSettings['claude-fable-5-2'].autoCompactWindow, now().autoCompactWindow], [500000, 1000000, undefined]);
+
+  // Your own Codex line comes back, and a broken Claude file is not touched.
+  put(`${dir}/codex/config.toml`, 'model_auto_compact_token_limit = 180_000\n');
+  assert.strictEqual(run('c.status()').codex.now, 'Now 180K');
+  run("t('codex',100)");
+  run("t('codex',null)");
+  assert.strictEqual(codex(), 'model_auto_compact_token_limit = 180_000\n');
+  put(`${dir}/claude/settings.json`, '{ broken');
+  assert.match(run("t('claude',200)"), /left as it is/);
+  assert.strictEqual(fs.readFileSync(`${dir}/claude/settings.json`, 'utf8'), '{ broken');
+});
+
+test('storage: sorted by kind, links not followed, nothing counted twice', () => {
+  const dir = `${root}/st`;
+  const file = (p, kb) => put(`${dir}/${p}`, Buffer.alloc(kb * 1024, 1).toString('latin1'));
+  file('tmp/claude-1000/s/1/scratchpad/a', 400);
+  file('tmp/codex-daemon/b', 80);
+  file('tmp/claudette/c', 120);
+  file('tmp/other/d', 120);
+  file('.claude/projects/p/x.jsonl', 200);
+  file('.claude/jobs/j', 40);
+  file('.local/share/claude/versions/1', 600);
+  file('.local/share/claude/versions/2', 700);
+  file('.vscode/extensions/anthropic.claude-code-1/e', 300);
+  file('.vscode/extensions/anthropic.claude-code-2/e', 320);
+  put(`${dir}/.vscode/extensions/.obsolete`, '{"anthropic.claude-code-1":true}');
+  file('.codex/packages/standalone/releases/5/bin/codex', 500);
+  file('.codex/sessions/s.jsonl', 60);
+  file('big', 5000);
+  fs.symlinkSync(`${dir}/big`, `${dir}/.claude/projects/link`);
+  fs.linkSync(`${dir}/.claude/projects/p/x.jsonl`, `${dir}/.claude/projects/p/same.jsonl`);
+  const run = (code, bins) => JSON.parse(require('child_process').execFileSync(process.execPath, ['-e', `const s=require(${JSON.stringify(path.resolve(__dirname, '../storage.js'))});console.log(JSON.stringify(${code}))`], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, TMPDIR: `${dir}/tmp`, QUOTABOO_DATA_DIR: `${dir}/data` } }));
+  const r = run(`s.measure(${JSON.stringify({ claude: `${dir}/.local/share/claude/versions/2`, codex: `${dir}/.codex/packages/standalone/releases/5/bin/codex` })})`);
+  const near = (n, kb) => assert.ok(n >= kb * 1024 && n <= (kb + 45) * 1024, `${n / 1024} KB instead of about ${kb}`);
+  const c = r.tools.claude;
+  near(c.temp, 400); near(c.chats, 200); near(c.programs, 1020); near(c.old, 900); near(c.other, 40);
+  assert.strictEqual(c.total, c.temp + c.chats + c.programs + c.old + c.other);
+  near(r.tools.codex.temp, 80); near(r.tools.codex.programs, 500); near(r.tools.codex.chats, 60);
+  assert.strictEqual(r.tools.codex.old, 0);
+  assert.strictEqual(r.tools.grok, undefined);
+  near(r.otherTemp, 240);
+  assert.ok(r.disk.total > r.disk.free);
+  // Not knowing which version is in use must not make every version look old.
+  near(run('s.measure({})').tools.claude.old, 300);
+  // Shared for ten minutes, measured again after that.
+  const first = run('s.storage({})');
+  file('tmp/codex-new', 300);
+  assert.strictEqual(run('s.storage({})').at, first.at);
+  put(`${dir}/data/storage.json`, JSON.stringify({ ...first, at: Date.now() - 11 * 60e3 }));
+  assert.ok(run('s.storage({})').tools.codex.temp > first.tools.codex.temp + 290 * 1024);
+});
+
+// These tests delete nothing: remove() gets an erase function that only notes the paths.
+test('clean-up: only offers leftovers, and refuses what is in use', async () => {
+  const { spawn, execFileSync } = require('child_process');
+  const dir = `${root}/cl`;
+  const MB = 1.2 * 1024 * 1024;
+  const file = (p, bytes = MB) => put(`${dir}/${p}`, 'x'.repeat(bytes));
+  const age = p => { const t = Date.now() / 1000 - 2 * 86400; for (const f of fs.readdirSync(`${dir}/${p}`, { recursive: true })) fs.lutimesSync(`${dir}/${p}/${f}`, t, t); };
+  const versions = '.local/share/claude/versions';
+  fs.mkdirSync(`${dir}/${versions}`, { recursive: true });
+  for (const v of ['1.0.1', '1.0.2', '1.0.3']) {
+    fs.copyFileSync('/bin/sleep', `${dir}/${versions}/${v}`);
+    fs.appendFileSync(`${dir}/${versions}/${v}`, Buffer.alloc(MB));
+    fs.chmodSync(`${dir}/${versions}/${v}`, 0o755);
+  }
+  fs.mkdirSync(`${dir}/.local/bin`, { recursive: true });
+  fs.symlinkSync(`${dir}/${versions}/1.0.3`, `${dir}/.local/bin/claude`);
+  file('.vscode/extensions/anthropic.claude-code-1.0.1-linux-x64/a');
+  await new Promise(r => setTimeout(r, 30));
+  file('.vscode/extensions/anthropic.claude-code-1.0.2-linux-x64/a');
+  put(`${dir}/.vscode/extensions/.obsolete`, '{"anthropic.claude-code-1.0.1-linux-x64":true}');
+
+  const ids = [1, 2].map(n => `0000000${n}-0000-4000-8000-000000000000`);
+  const mention = (n, times) => `{"x":"claude-1000/s/${n}/scratchpad"}\n`.repeat(times);
+  put(`${dir}/claude/projects/p/${ids[0]}.jsonl`, `{"type":"ai-title","aiTitle":"Closed \\"one\\""}\n${mention(111111, 20)}`);
+  put(`${dir}/claude/projects/p/${ids[1]}.jsonl`, `${mention(222222, 20)}${mention(111111, 1)}`);
+  put(`${dir}/claude/sessions/${process.pid}.json`, JSON.stringify({ pid: process.pid, sessionId: ids[1], name: 'Open one' }));
+  file('tmp/claude-1000/s/111111/scratchpad/big');
+  file('tmp/claude-1000/s/111111/scratchpad/copy/.git/x', 10);
+  file(`tmp/claude-1000/-p/${ids[0]}/tasks/t`);
+  file('tmp/claude-1000/s/222222/scratchpad/big');
+  file('tmp/claude-1000/s/333333/scratchpad/big');
+  file('tmp/claude-1000/s/444444/scratchpad/small', 100);
+  file('tmp/mine/important');
+  for (const p of ['s/111111', 's/222222', '-p']) age(`tmp/claude-1000/${p}`);
+
+  const env = { PATH: '/usr/bin:/bin', HOME: dir, TMPDIR: `${dir}/tmp`, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_DATA_DIR: `${dir}/data` };
+  const run = code => JSON.parse(execFileSync(process.execPath, ['-e', `const c=require(${JSON.stringify(path.resolve(__dirname, '../cleanup.js'))});const now=Date.now();const gone=[];const erase=f=>{gone.push(f)};console.log(JSON.stringify(${code}))`], { encoding: 'utf8', env }));
+  const chosen = list => run(`(()=>{const r=c.remove(${JSON.stringify(list.map(p => `${dir}/${p}`))},{hosts:[],erase});return {...r,gone}})()`);
+  const chat = 'tmp/claude-1000/s/111111';
+  const programs = [spawn(`${dir}/${versions}/1.0.2`, ['60'], { stdio: 'ignore' })];
+  try {
+    const items = run('c.find({hosts:[now+36e5]})');
+    const by = Object.fromEntries(items.map(i => [i.id.replace(`${dir}/`, ''), i]));
+    assert.deepStrictEqual(Object.fromEntries(Object.entries(by).map(([k, i]) => [k, i.inUse])), {
+      [`${versions}/1.0.1`]: null,
+      [`${versions}/1.0.2`]: 'Yes, by 1 running program (1.0.2)',
+      '.vscode/extensions/anthropic.claude-code-1.0.1-linux-x64': null,
+      [chat]: null,
+      'tmp/claude-1000/s/222222': 'Yes, this chat is open',
+      'tmp/claude-1000/s/333333': 'Maybe. It changed in the last hour',
+    });
+    assert.strictEqual(by[chat].name, 'Files from the chat “Closed "one"”');
+    assert.deepStrictEqual([by[chat].paths.length, by[chat].repo], [2, true]);
+    const ext = hosts => run(`c.find({hosts:${hosts}})`).find(i => i.id.includes('extensions')).inUse;
+    assert.match(ext('[now+36e5,now]'), /^Maybe\. 1 VS Code window was/);
+    assert.match(ext('[null]'), /^Maybe/);
+
+    // Not offered, or in use: nothing would be deleted.
+    const no = chosen(['tmp/mine', 'claude/projects', `${versions}/1.0.3`, `${versions}/1.0.2`, 'tmp/claude-1000/s/222222']);
+    assert.deepStrictEqual([no.deleted, no.kept.length, no.gone.filter(f => !f.endsWith('storage.json'))], [[], 5, []]);
+    // Free: exactly its own folders would go.
+    const yes = chosen([chat, `${versions}/1.0.1`]);
+    assert.deepStrictEqual([yes.kept, yes.gone.map(f => f.replace(`${dir}/`, '')).sort()], [[], [`tmp/claude-1000/-p/${ids[0]}`, chat, `${versions}/1.0.1`, 'data/storage.json'].sort()]);
+    // Came into use after the list was made: kept.
+    programs.push(spawn('/bin/sleep', ['60'], { cwd: `${dir}/${chat}/scratchpad`, stdio: 'ignore' }));
+    await new Promise(r => setTimeout(r, 100));
+    const late = chosen([chat]);
+    assert.match(late.kept[0].why, /1 running program \(sleep\)/);
+    assert.deepStrictEqual(late.gone.filter(f => !f.endsWith('storage.json')), []);
+
+    fs.symlinkSync(`${dir}/tmp/mine`, `${dir}/tmp/claude-1000/s/555555`);
+    const ok = list => run(`${JSON.stringify(list.map(p => `${dir}/${p}`))}.map(c.allowed)`);
+    assert.deepStrictEqual(ok([chat, `tmp/claude-1000/-p/${ids[0]}`, `${versions}/1.0.1`, '.vscode/extensions/anthropic.claude-code-1.0.1-linux-x64']), [true, true, true, true]);
+    assert.deepStrictEqual(ok(['tmp', 'tmp/mine', 'tmp/claude-1000', 'tmp/claude-1000/s', `${chat}/scratchpad`, `${chat}/../../../mine`, 'tmp/claude-1000/s/555555', versions, 'claude/projects', '.vscode/extensions']), Array(10).fill(false));
+  } finally { for (const p of programs) p.kill(); }
+});
+
+test('clean-up: a VS Code window counts from the time in its own log', () => {
+  const dir = `${root}/win/logs/20260101T000000/window1`;
+  put(`${dir}/renderer.log`, '2026-01-01 10:00:00.123 [info] Started local extension host with pid 77.\n2026-01-02 11:30:00.000 [info] Started local extension host with pid 78.\n');
+  const { windows } = require('../cleanup.js');
+  const p = (pid, command) => ({ pid, name: 'code', command, files: [`${dir}/exthost/x.log`] });
+  assert.deepStrictEqual(windows([p('78', 'code --type=utility'), p('79', 'code --type=utility'), p('77', 'bash')]), [new Date('2026-01-02T11:30:00').getTime(), null]);
+  assert.deepStrictEqual(windows([{ pid: '5', name: 'code', command: 'code', files: ['/usr/share/code/code'] }]), [null]);
+  assert.deepStrictEqual(windows([{ pid: '5', name: 'bash', command: 'bash', files: ['/bin/bash'] }]), []);
+});

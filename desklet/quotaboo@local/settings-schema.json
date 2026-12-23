@@ -1,0 +1,78 @@
+{
+ "show-claude": {
+  "type": "switch",
+  "default": true,
+  "description": "Show Claude"
+ },
+ "show-codex": {
+  "type": "switch",
+  "default": true,
+  "description": "Show Codex"
+ },
+ "show-grok": {
+  "type": "switch",
+  "default": true,
+  "description": "Show Grok"
+ },
+ "width": {
+  "type": "spinbutton",
+  "default": 240,
+  "min": 180,
+  "max": 480,
+  "units": "px",
+  "step": 10,
+  "description": "Width"
+ },
+ "font-size": {
+  "type": "spinbutton",
+  "default": 100,
+  "min": 70,
+  "max": 180,
+  "units": "%",
+  "step": 5,
+  "description": "Text size"
+ },
+ "opacity": {
+  "type": "scale",
+  "default": 88,
+  "min": 0,
+  "max": 100,
+  "step": 1,
+  "description": "Background strength"
+ },
+ "show-buddy": {
+  "type": "switch",
+  "default": true,
+  "description": "Show Buddy"
+ },
+ "show-budget": {
+  "type": "switch",
+  "default": true,
+  "description": "Show today's budget"
+ },
+ "show-tokens": {
+  "type": "switch",
+  "default": true,
+  "description": "Show tokens used today"
+ },
+ "show-forecast": {
+  "type": "switch",
+  "default": true,
+  "description": "Warn when a limit will run out early"
+ },
+ "show-offers": {
+  "type": "switch",
+  "default": true,
+  "description": "Show 2x usage, free resets and credits"
+ },
+ "show-advice": {
+  "type": "switch",
+  "default": true,
+  "description": "Show what is left, side by side"
+ },
+ "show-working": {
+  "type": "switch",
+  "default": true,
+  "description": "Show folders being worked in, or the last one"
+ }
+}

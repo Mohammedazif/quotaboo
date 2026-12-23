@@ -1,0 +1,99 @@
+'use strict';
+// How big a chat may get before Claude Code or Codex replaces its history with a summary by itself.
+// The tools' own settings files hold the value. What was there before is kept in config.json, to put back.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { changeConfig } = require('./settings.js');
+
+const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
+const CONFIG = path.join(DATA, 'config.json');
+const FILES = {
+  claude: path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json'),
+  codex: path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml'),
+};
+const LIMITS = { claude: [100, 1000], codex: [50, 1000] }; // thousands of tokens; Claude Code accepts no less than 100
+const KEY = 'autoCompactWindow';
+const LINE = /^\s*model_auto_compact_token_limit\s*=\s*([\d_]+)/;
+
+const read = file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
+const parse = text => { try { return JSON.parse(text) || {}; } catch { return {}; } };
+const before = tool => (parse(read(CONFIG)).compactBefore || {})[tool] || null;
+const size = n => (n === 'auto' ? 'automatic' : n >= 1e6 ? `${n / 1e6}M` : `${Math.round(n / 1e3)}K`);
+const modelName = id => id.replace(/^claude-/, '').replace(/^([a-z]+)-(\d+)(?:-(\d{1,2}))?(?=$|\D).*$/, (m, name, a, b) => `${name[0].toUpperCase()}${name.slice(1)} ${a}${b ? `.${b}` : ''}`);
+const topLine = lines => { const end = lines.findIndex(l => /^\s*\[/.test(l)); return lines.slice(0, end < 0 ? lines.length : end).findIndex(l => LINE.test(l)); };
+
+// { at: the size chosen here in thousands, or null; now: what the tool is set to, in words }
+function status() {
+  const out = {};
+  if (fs.existsSync(path.dirname(FILES.claude))) {
+    const s = parse(read(FILES.claude));
+    const at = before('claude') && Number.isInteger(s[KEY]) ? s[KEY] / 1e3 : null;
+    const groups = new Map();
+    for (const [id, m] of Object.entries(s.modelSettings || {})) if (m && m[KEY] !== undefined && m[KEY] !== at * 1e3) groups.set(m[KEY], [...(groups.get(m[KEY]) || []), modelName(id)]);
+    const own = [...groups].map(([v, names]) => `${size(v)} for ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` and ${names.length - 2} more` : ''}`).join('; ');
+    out.claude = { at, now: at ? own && `Except ${own}` : `Now ${[own, s[KEY] ? `${size(s[KEY])} for the rest` : own ? 'about 400K for newer models not listed' : 'automatic, about 400K for newer models'].filter(Boolean).join('; ')}` };
+  }
+  if (fs.existsSync(path.dirname(FILES.codex))) {
+    const lines = (read(FILES.codex) || '').split('\n');
+    const i = topLine(lines);
+    const n = i < 0 ? null : Number(LINE.exec(lines[i])[1].replace(/_/g, ''));
+    out.codex = { at: before('codex') && n ? n / 1e3 : null, now: before('codex') && n ? '' : `Now ${n ? size(n) : 'automatic, set by the model'}` };
+  }
+  return out;
+}
+
+function backup(tool) {
+  const text = read(FILES[tool]);
+  if (text === null) return;
+  const name = path.basename(FILES[tool]).replace(/(\.\w+)$/, `-${new Date().toISOString().replace(/[:.]/g, '-')}$1`);
+  fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(DATA, `${tool}-${name}`), text, { mode: 0o600 });
+}
+
+// Sets the size in thousands of tokens, or with null puts back what was there before.
+function setCompact(tool, value) {
+  if (!FILES[tool]) throw new Error('Unknown tool');
+  const [min, max] = LIMITS[tool];
+  if (value !== null && !(Number.isInteger(value) && value >= min && value <= max)) throw new Error(`Use a whole number from ${min} to ${max}`);
+  const old = before(tool);
+  if (value === null && !old) return;
+  const text = read(FILES[tool]);
+  const n = value * 1e3;
+  let save;
+  let after;
+  if (tool === 'claude') {
+    let s;
+    try { s = JSON.parse(text || '{}'); } catch { throw new Error('Claude Code\'s settings file could not be read, so it was left as it is'); }
+    const models = s.modelSettings || {};
+    if (value === null) {
+      // Anything changed in Claude Code since then is the newer choice, so it stays.
+      for (const [id, v] of Object.entries(old.models)) if (models[id] && models[id][KEY] === s[KEY]) models[id][KEY] = v;
+      if (old.top === null) delete s[KEY]; else s[KEY] = old.top;
+    } else {
+      save = old || { top: s[KEY] === undefined ? null : s[KEY], models: {} };
+      for (const [id, m] of Object.entries(models)) {
+        if (!m || m[KEY] === undefined) continue; // the general value covers this model
+        if (!(id in save.models)) save.models[id] = m[KEY];
+        m[KEY] = n;
+      }
+      s[KEY] = n;
+    }
+    after = `${JSON.stringify(s, null, 2)}\n`;
+  } else {
+    const lines = (text || '').split('\n');
+    const i = topLine(lines);
+    if (value === null) { if (i >= 0) lines.splice(i, 1, ...(old.line === null ? [] : [old.line])); } else {
+      save = old || { line: i < 0 ? null : lines[i] };
+      lines.splice(Math.max(i, 0), i < 0 ? 0 : 1, `model_auto_compact_token_limit = ${n} # set in QuotaBoo`);
+    }
+    after = lines.join('\n');
+  }
+  if (!old) backup(tool);
+  // What to put back is saved first, so it can't be lost.
+  if (save) changeConfig(CONFIG, c => { c.compactBefore = { ...c.compactBefore, [tool]: save }; });
+  fs.writeFileSync(FILES[tool], after);
+  if (value === null) changeConfig(CONFIG, c => { delete c.compactBefore[tool]; if (!Object.keys(c.compactBefore).length) delete c.compactBefore; });
+}
+
+module.exports = { status, setCompact };

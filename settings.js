@@ -1,0 +1,60 @@
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+// Every choice in the dashboard's settings, with its default and allowed values. Saved in config.json.
+const on = { value: true };
+const number = (value, min, max) => ({ value, min, max });
+const SETTINGS = {
+  limits: on, warnAt: number(80, 1, 99), urgentAt: number(95, 2, 100),
+  budget: on, budgetClaude: { ...number(null, 1, 100), optional: true }, budgetCodex: { ...number(null, 1, 100), optional: true },
+  longChat: on, longChatAt: number(200, 20, 2000), // thousands of tokens
+  done: on, doneMinutes: number(1, 0, 240), ask: on,
+  status: on, unused: on, unusedLeft: number(30, 1, 99), resetReminders: on, weekly: on, party: on,
+  popup: { value: 'normal', options: ['normal', 'compact'] },
+  notesSize: { value: 'normal', options: ['short', 'normal', 'long'] },
+};
+
+function valid(key, v) {
+  const s = SETTINGS[key];
+  if (!s) return false;
+  if (s.options) return s.options.includes(v);
+  if (typeof s.value === 'boolean') return typeof v === 'boolean';
+  return (v === null && Boolean(s.optional)) || (Number.isInteger(v) && v >= s.min && v <= s.max);
+}
+
+// The saved choices, with defaults for anything missing or unusable.
+function readSettings(config) {
+  const out = Object.fromEntries(Object.entries(SETTINGS).map(([k, s]) => [k, config && valid(k, config[k]) ? config[k] : s.value]));
+  if (out.urgentAt <= out.warnAt) out.urgentAt = Math.min(100, out.warnAt + 1);
+  return out;
+}
+
+// Why a new value can't be saved, or null when it can.
+function problem(config, key, v) {
+  const s = SETTINGS[key];
+  if (!s) return 'Unknown setting';
+  if (!valid(key, v)) return s.min !== undefined ? `Use a whole number from ${s.min} to ${s.max}` : 'That choice is not available';
+  const now = { ...readSettings(config), [key]: v };
+  if ((key === 'warnAt' || key === 'urgentAt') && now.urgentAt <= now.warnAt) return 'The second alert has to be higher than the first';
+  return null;
+}
+
+// Changes config.json in one step, so a reader never sees half a file.
+function changeConfig(file, change) {
+  let config = {};
+  try { config = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
+  change(config);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(config, null, 2), { mode: 0o600 });
+  fs.renameSync(`${file}.tmp`, file);
+}
+
+module.exports = { SETTINGS, readSettings, problem, changeConfig };
+
+// The panel icon saves its popup size with: node settings.js popup compact
+if (require.main === module) {
+  const [key, value] = process.argv.slice(2);
+  const file = path.join(process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo'), 'config.json');
+  changeConfig(file, c => { const wrong = problem(c, key, value); if (wrong) { console.error(wrong); process.exitCode = 1; } else c[key] = value; });
+}

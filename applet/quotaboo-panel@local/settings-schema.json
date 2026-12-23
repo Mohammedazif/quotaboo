@@ -1,0 +1,27 @@
+{
+ "show-claude": {
+  "type": "switch",
+  "default": true,
+  "description": "Show Claude"
+ },
+ "show-codex": {
+  "type": "switch",
+  "default": true,
+  "description": "Show Codex"
+ },
+ "show-grok": {
+  "type": "switch",
+  "default": true,
+  "description": "Show Grok"
+ },
+ "limits": {
+  "type": "combobox",
+  "default": "both",
+  "description": "Limits shown in the panel",
+  "options": {
+   "5-hour and weekly": "both",
+   "5-hour only": "5h",
+   "Weekly only": "wk"
+  }
+ }
+}

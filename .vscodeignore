@@ -1,0 +1,7 @@
+applet/**
+desklet/**
+test/**
+install.sh
+*.vsix
+logo-options/**
+claude-code/**

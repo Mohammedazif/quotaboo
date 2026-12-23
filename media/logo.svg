@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="28 27 200 200">
+  <title>QuotaBoo glass ghost</title>
+  <!-- The default double outline also works in hosts that accept only one icon. -->
+  <style>
+    .light #rim { stroke: #291e50; }
+    .light #edge, .dark #edge { display: none; }
+    .light #rim, .dark #rim { stroke-width: 12; }
+  </style>
+  <defs>
+    <linearGradient id="glass" x2=".8" y2="1">
+      <stop stop-color="#5a5083"/>
+      <stop offset=".64" stop-color="#3d355f"/>
+    </linearGradient>
+    <linearGradient id="blue" gradientUnits="userSpaceOnUse" x1="120" y1="112" x2="128" y2="181">
+      <stop stop-color="#3bbfff"/>
+      <stop offset="1" stop-color="#1787fa"/>
+    </linearGradient>
+    <linearGradient id="orange" gradientUnits="userSpaceOnUse" x1="123" y1="156" x2="129" y2="207">
+      <stop stop-color="#ffb450"/>
+      <stop offset="1" stop-color="#ff731c"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#ede2ff" stop-opacity="0"/>
+      <stop offset=".45" stop-color="#ede2ff" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#ede2ff" stop-opacity="0"/>
+    </linearGradient>
+    <path id="buddy" d="M128 44C176 44 204 76 204 122V190C204 206 190 216 176 208L164 200C156 195 148 196 142 202L138 206C132 212 124 212 118 206L114 202C108 196 100 195 92 200L80 208C66 216 52 206 52 190V122C52 76 80 44 128 44Z"/>
+    <clipPath id="tank"><use xlink:href="#buddy"/></clipPath>
+  </defs>
+  <use id="edge" xlink:href="#buddy" fill="none" stroke="#27194c" stroke-width="17" stroke-linejoin="round"/>
+  <use xlink:href="#buddy" fill="url(#glass)"/>
+  <g clip-path="url(#tank)">
+    <path d="M40 128C70 108 98 108 128 126S188 146 216 124V230H40Z" fill="url(#blue)"/>
+    <path d="M40 168C70 184 98 186 128 170S188 150 216 168V230H40Z" fill="url(#orange)"/>
+  </g>
+  <path d="M65.5 97C70 74 92 56 117 55Q121 55 118 58C97 62 77 79 68 97Q65 101 65.5 97Z" fill="url(#shine)"/>
+  <use id="rim" xlink:href="#buddy" fill="none" stroke="white" stroke-width="9" stroke-linejoin="round"/>
+  <g fill="white">
+    <ellipse cx="102" cy="112" rx="13" ry="18"/>
+    <ellipse cx="154" cy="112" rx="13" ry="18"/>
+  </g>
+  <g fill="#14102b">
+    <circle cx="106" cy="116" r="7.5"/>
+    <circle cx="158" cy="116" r="7.5"/>
+  </g>
+</svg>

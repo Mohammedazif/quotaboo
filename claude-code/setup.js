@@ -1,0 +1,99 @@
+#!/usr/bin/env node
+'use strict';
+// Adds QuotaBoo's hooks and status line to Claude Code and Codex, and the /continue-in command to Claude Code.
+// --remove takes them out again.
+// Everything else in those files is kept, and a copy is saved before any change.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
+const FILE = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json');
+const BIN = path.join(DATA, 'claude-code');
+const command = f => `node "${path.join(BIN, f)}"`;
+const ours = c => typeof c === 'string' && c.includes(BIN);
+
+const remove = process.argv.includes('--remove');
+if (remove) {
+  const { setCompact } = require(fs.existsSync(path.join(__dirname, 'compact.js')) ? './compact.js' : '../compact.js');
+  for (const tool of ['claude', 'codex']) setCompact(tool, null);
+}
+
+// Saves a copy before the first change to a file that isn't ours.
+function write(file, before, after) {
+  if (before !== null) {
+    const copy = path.join(DATA, `${path.basename(path.dirname(file)).replace('.', '')}-${path.basename(file).replace(/(\.\w+)$/, `-${new Date().toISOString().replace(/[:.]/g, '-')}$1`)}`);
+    fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
+    fs.copyFileSync(file, copy);
+    console.log(`${file} updated. The previous version is in ${copy}`);
+  } else console.log(`${file} added.`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, after);
+}
+const read = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+
+// Changes our own entries in a JSON file that holds hooks, and nothing else.
+function setHooks(file, argument, events, more = () => {}) {
+  const before = read(file);
+  const settings = JSON.parse(before || '{}'); // a broken file stops here, untouched
+  const hooks = settings.hooks || {};
+  for (const event of Object.keys(hooks)) {
+    hooks[event] = hooks[event].map(g => ({ ...g, hooks: (g.hooks || []).filter(h => !ours(h.command)) })).filter(g => g.hooks.length);
+    if (!hooks[event].length) delete hooks[event];
+  }
+  if (!remove) {
+    for (const [event, matcher] of events) {
+      (hooks[event] = hooks[event] || []).push({ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: command('hook.js') + argument, timeout: 10 }] });
+    }
+  }
+  if (Object.keys(hooks).length) settings.hooks = hooks; else delete settings.hooks;
+  more(settings);
+  if (before === null ? !Object.keys(settings).length : JSON.stringify(JSON.parse(before)) === JSON.stringify(settings)) return false;
+  if (!Object.keys(settings).length && argument) { fs.rmSync(file); console.log(`${file} removed.`); } // it only held our hooks
+  else write(file, before, `${JSON.stringify(settings, null, 2)}\n`);
+  return true;
+}
+
+if (!setHooks(FILE, '', [['UserPromptSubmit'], ['Stop'], ['PreToolUse', 'AskUserQuestion'], ['Notification', 'permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input']], settings => {
+  if (remove) { if (settings.statusLine && ours(settings.statusLine.command)) delete settings.statusLine; }
+  else if (settings.statusLine && !ours(settings.statusLine.command)) console.log('You already have a Claude Code status line, so it was left as it is.');
+  else settings.statusLine = { type: 'command', command: command('statusline.js') };
+})) console.log('Claude Code settings are already up to date.');
+
+// The hook answers this command itself. The text below only reaches Claude if the hook isn't running.
+const COMMAND = path.join(path.dirname(FILE), 'commands', 'continue-in.md');
+const TEXT = `---
+description: "Continue this chat in a new one, in Claude, Codex or Grok (QuotaBoo)"
+argument-hint: "[claude|codex|grok] [model]"
+disable-model-invocation: true
+---
+QuotaBoo normally handles this command before it reaches you, but its hook did not run. Don't do anything else: just tell the user in one sentence to start a new Claude Code session and try again, or to run QuotaBoo's install.sh if that doesn't help.
+`;
+const existing = fs.existsSync(COMMAND) ? fs.readFileSync(COMMAND, 'utf8') : null;
+if (existing !== null && !existing.includes('QuotaBoo')) console.log('You already have a /continue-in command, so it was left as it is.');
+else if (remove) fs.rmSync(COMMAND, { force: true });
+else if (existing !== TEXT) { fs.mkdirSync(path.dirname(COMMAND), { recursive: true }); fs.writeFileSync(COMMAND, TEXT); console.log(`Added the /continue-in command: ${COMMAND}`); }
+
+
+// Codex. It runs new hooks only after you approve them there.
+const CODEX = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+if (fs.existsSync(CODEX)) {
+  const changed = setHooks(path.join(CODEX, 'hooks.json'), ' codex', [['UserPromptSubmit'], ['Stop'], ['PermissionRequest']]);
+  if (changed && !remove) console.log('Codex shows "Hooks need review" the next time it starts. Approve the three QuotaBoo hooks there, or later with /hooks.');
+
+  // Its status line has a fixed set of items, so this only picks some. One you chose yourself is kept.
+  const file = path.join(CODEX, 'config.toml');
+  const before = read(file);
+  const MARK = '# added by QuotaBoo';
+  const LINE = `status_line = ["model-with-reasoning", "current-dir", "context-used", "five-hour-limit", "weekly-limit"] ${MARK}`;
+  const lines = (before || '').split('\n');
+  const mine = lines.findIndex(l => l.includes(MARK) && /^\s*status_line/.test(l));
+  const theirs = lines.some((l, n) => n !== mine && /^\s*(tui\s*[.=]|status_line\s*=)/.test(l));
+  if (remove) { if (mine >= 0) write(file, before, lines.filter((l, n) => n !== mine).join('\n')); }
+  else if (mine < 0 && !theirs) {
+    const table = lines.findIndex(l => /^\s*\[tui\]\s*(#.*)?$/.test(l));
+    if (table >= 0) lines.splice(table + 1, 0, LINE);
+    else lines.push(...(lines[lines.length - 1] === '' ? [] : ['']), '[tui]', LINE, '');
+    write(file, before, lines.join('\n'));
+  } else if (theirs) console.log('Codex: you already have a status line or an unusual [tui] setting, so it was left as it is.');
+}

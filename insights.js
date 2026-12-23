@@ -22,11 +22,45 @@ function note(st, ts, folder, weight, kinds) {
   bump(st.hours, `${day} ${pad(d.getHours())}|${folder || ''}`);
 }
 
+// st.own: day -> [replies, weight] for the user's own chats, kept longer so that savings can be compared.
+const OWN_MS = 90 * 864e5;
+const dayKey = t => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+function noteOwn(st, ts, weight) {
+  if (!(Date.now() - new Date(ts) < OWN_MS)) return;
+  st.own = st.own || {};
+  const o = st.own[dayKey(ts)] = st.own[dayKey(ts)] || [0, 0];
+  o[0] += 1; o[1] = Math.round(o[1] + weight);
+}
+
+// Use per reply in the 14 days before automatic compacting was turned on, and in the latest 14 days since.
+// The day it was turned on belongs to neither. `since` is null while it is off.
+const ENOUGH = 50; // replies on each side, below which a difference means little
+function savings(files, tool, since, now = Date.now()) {
+  const back = (t, days) => { const d = new Date(t); d.setDate(d.getDate() - days); return dayKey(d); };
+  const sum = (from, to) => {
+    let replies = 0;
+    let weight = 0;
+    for (const [key, st] of Object.entries(files)) {
+      if (!key.startsWith(`${tool}:`)) continue;
+      for (const [day, [n, w]] of Object.entries(st.own || {})) if (day >= from && day <= to) { replies += n; weight += w; }
+    }
+    return { replies, each: replies ? Math.round(weight / replies) : 0 };
+  };
+  if (!since) return { on: false, before: sum(back(now, 13), dayKey(now)) };
+  const first = back(since, -1);
+  const recent = back(now, 13);
+  const before = sum(back(since, 14), back(since, 1));
+  const after = sum(first > recent ? first : recent, dayKey(now));
+  const ready = before.replies >= ENOUGH && after.replies >= ENOUGH;
+  return { on: true, before, after, need: ENOUGH, change: ready ? Math.round((after.each / before.each - 1) * 100) : null };
+}
+
 // Drops detail that is too old to be shown.
 function prune(st, now = Date.now()) {
   const d = new Date(now - KEEP_MS);
   const first = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   for (const o of [st.why, st.hours]) for (const k of Object.keys(o || {})) if (k < first) delete o[k];
+  for (const k of Object.keys(st.own || {})) if (k < dayKey(now - OWN_MS)) delete st.own[k];
 }
 
 function whereItWent(files, tool, firstDay) {
@@ -124,4 +158,4 @@ function serviceState(tool, summary) {
   return { state, text: STATE_TEXT[state], ok: state === 'operational', down: STATES.indexOf(state) >= 3 };
 }
 
-module.exports = { weigh, sizeOf, note, prune, whereItWent, folderShares, dailyBudget, mood, buddySvg, serviceState };
+module.exports = { weigh, sizeOf, note, noteOwn, savings, prune, whereItWent, folderShares, dailyBudget, mood, buddySvg, serviceState };

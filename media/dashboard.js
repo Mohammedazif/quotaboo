@@ -474,6 +474,22 @@ function overviewTab(data, tools, sessions, folders) {
   ];
 }
 
+// What compacting automatically really changes, per reply.
+function savingsSection({ autoCompact }, tools) {
+  const list = tools.filter(([id, t]) => t.bin && autoCompact[id] && autoCompact[id].savings);
+  if (!list.length) return null;
+  const each = x => (x && x.replies ? fmt(x.each) : '–');
+  const rows = list.map(([id]) => {
+    const { at, savings: s } = autoCompact[id];
+    const result = !s.on ? el('button', { className: 'link', onclick: () => go('settings') }, 'Turn on')
+      : s.change === null ? (s.before.replies < s.need ? 'Too few replies before to compare' : `Not enough replies yet (${s.after.replies} of ${s.need})`)
+        : el('b', {}, s.change < 0 ? `${-s.change}% less` : s.change > 0 ? `${s.change}% more` : 'No change');
+    return [who(id), at === null ? 'Off' : `${at}K`, each(s.before), s.on ? each(s.after) : '–', result];
+  });
+  return section('Auto-compact savings', null, table(['AI', 'Compacts at', 'Before', 'After', 'Result'], rows),
+    el('p', { className: 'muted small note' }, 'Estimated use per reply in your own chats, in input tokens: 14 days before you turned it on, and the latest 14 days since. While it is off, Before shows the last 14 days. Different work also changes these numbers.'));
+}
+
 function usageTab(data, tools) {
   const models = tools.flatMap(([id, t]) => Object.entries(t.models).map(([m, u]) => ({ id, m, u }))).sort((a, b) => total(b.u) - total(a.u));
   const days = tools[0][1].daily.map((d, i) => [d.label, i]).reverse();
@@ -489,6 +505,7 @@ function usageTab(data, tools) {
     section('Tokens per day', toggle('Table', showTable, () => { showTable = !showTable; }),
       ...(showTable ? [table(['Day', ...tools.map(([, t]) => t.name)], days.map(([d, i]) => [d, ...tools.map(([, t]) => fmt(total(t.daily[i])))]))] : chart(tools))),
     whereSection(tools),
+    savingsSection(data, tools),
     el('div', { className: 'split' }, hourSection(tools), weekSection(tools, data.limitWeeks)),
     section('Models, last 30 days', null,
       models.length ? table(['Model', 'Input', 'Cached', 'Output'], models.map(({ id, m, u }) => [el('span', {}, key(id), m), fmt(u.input), fmt(u.cached), fmt(u.output)])) : el('p', { className: 'muted' }, 'No usage in this period.')),

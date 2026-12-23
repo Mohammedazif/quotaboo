@@ -601,14 +601,16 @@ test('automatic compacting: set, changed and put back exactly as it was', () => 
   const now = () => JSON.parse(fs.readFileSync(`${dir}/claude/settings.json`, 'utf8'));
   const codex = () => fs.readFileSync(`${dir}/codex/config.toml`, 'utf8');
   const start = run('c.status()');
-  assert.deepStrictEqual(start, { claude: { at: null, now: 'Now automatic for Opus 5.5; 1M for Fable 5.2; about 400K for newer models not listed' }, codex: { at: null, now: 'Now automatic, set by the model' } });
+  assert.deepStrictEqual(start, { claude: { at: null, since: null, now: 'Now automatic for Opus 5.5; 1M for Fable 5.2; about 400K for newer models not listed' }, codex: { at: null, since: null, now: 'Now automatic, set by the model' } });
   assert.deepStrictEqual(run("[t('claude',99),t('claude',1.5),t('claude','200'),t('codex',49),t('x',200),t('claude',null)]"), ['Use a whole number from 100 to 1000', 'Use a whole number from 100 to 1000', 'Use a whole number from 100 to 1000', 'Use a whole number from 50 to 1000', 'Unknown tool', 'ok']);
   assert.deepStrictEqual([now(), codex()], [claude, toml]);
 
   assert.deepStrictEqual(run("[t('claude',200),t('codex',200),t('claude',300),t('codex',150)]"), ['ok', 'ok', 'ok', 'ok']);
   assert.deepStrictEqual([now().autoCompactWindow, ...Object.values(now().modelSettings).map(m => m.autoCompactWindow)], [300000, 300000, 300000, undefined]);
   assert.strictEqual(codex(), `model_auto_compact_token_limit = 150000 # set in QuotaBoo\n${toml}`);
-  assert.deepStrictEqual(run('c.status()'), { claude: { at: 300, now: '' }, codex: { at: 150, now: '' } });
+  const set = run('c.status()');
+  assert.ok(Math.abs(Date.now() - set.claude.since) < 60e3 && set.codex.since);
+  assert.deepStrictEqual(set, { claude: { at: 300, since: set.claude.since, now: '' }, codex: { at: 150, since: set.codex.since, now: '' } });
   assert.strictEqual(JSON.parse(fs.readFileSync(`${dir}/data/config.json`, 'utf8')).budgetClaude, 20);
 
   assert.deepStrictEqual(run("[t('claude',null),t('codex',null)]"), ['ok', 'ok']);
@@ -757,4 +759,20 @@ test('clean-up: a VS Code window counts from the time in its own log', () => {
   assert.deepStrictEqual(windows([p('78', 'code --type=utility'), p('79', 'code --type=utility'), p('77', 'bash')]), [new Date('2026-01-02T11:30:00').getTime(), null]);
   assert.deepStrictEqual(windows([{ pid: '5', name: 'code', command: 'code', files: ['/usr/share/code/code'] }]), [null]);
   assert.deepStrictEqual(windows([{ pid: '5', name: 'bash', command: 'bash', files: ['/bin/bash'] }]), []);
+});
+
+test('auto-compact savings: compares replies before and after, without the day it changed', () => {
+  const { savings, noteOwn, prune } = require('../insights.js');
+  const now = new Date(2026, 5, 30, 12).getTime();
+  const since = new Date(2026, 5, 20, 9).getTime();
+  const files = { 'claude:a': { own: { '2026-06-01': [500, 5e6], '2026-06-10': [100, 4e6], '2026-06-20': [100, 9e6], '2026-06-25': [60, 18e5] } }, 'codex:b': { own: { '2026-06-25': [90, 9e6] } } };
+  const r = savings(files, 'claude', since, now);
+  assert.deepStrictEqual([r.before, r.after, r.change], [{ replies: 100, each: 40000 }, { replies: 60, each: 30000 }, -25]);
+  files['claude:a'].own['2026-06-25'] = [49, 1e6];
+  assert.strictEqual(savings(files, 'claude', since, now).change, null);
+  assert.strictEqual(savings(files, 'claude', null, now).on, false);
+  assert.strictEqual(savings({}, 'claude', null, now).before.each, 0);
+  const st = { own: { '2020-01-01': [1, 1] } };
+  noteOwn(st, new Date().toISOString(), 10); noteOwn(st, new Date().toISOString(), 20); prune(st);
+  assert.deepStrictEqual(Object.values(st.own), [[2, 30]]);
 });

@@ -21,8 +21,8 @@ const DIRS = {
   data: process.env.QUOTABOO_DATA_DIR || path.join(HOME, '.local', 'share', 'quotaboo'),
 };
 const APP = '0.1.0'; // keep in step with package.json
-const VERSION = 4;
-const STATE = 'state-4.json';
+const VERSION = 5;
+const STATE = 'state-5.json';
 const ACTIVE_MS = 10 * 60e3;
 const LIMIT_TTL = 5 * 60e3;
 
@@ -109,7 +109,9 @@ function claudeLine(st, line) {
   const u = m.usage;
   const size = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
   if (!d.isSidechain) st.ctx = size;
-  insights.note(st, d.timestamp, d.cwd, insights.weigh(u.input_tokens || 0, u.cache_creation_input_tokens || 0, u.cache_read_input_tokens || 0, u.output_tokens || 0), {
+  const weight = insights.weigh(u.input_tokens || 0, u.cache_creation_input_tokens || 0, u.cache_read_input_tokens || 0, u.output_tokens || 0);
+  if (!d.isSidechain) insights.noteOwn(st, d.timestamp, weight);
+  insights.note(st, d.timestamp, d.cwd, weight, {
     size: insights.sizeOf(size), effort: d.effort || 'not recorded',
     source: d.attributionSkill ? `Skill: ${d.attributionSkill}` : d.attributionMcpServer ? `Connector: ${d.attributionMcpServer}` : d.isSidechain ? 'Subagents' : 'Your chats',
     branch: d.gitBranch && d.gitBranch !== 'HEAD' && d.cwd ? `${d.cwd}|${d.gitBranch}` : null,
@@ -161,7 +163,9 @@ function codexLine(st, line, state) {
     const u = i.last_token_usage;
     const cached = u.cached_input_tokens || 0;
     add(st, d.timestamp, st.source || 'cli', st.model, st.cwd, u.input_tokens - cached, cached, u.output_tokens);
-    insights.note(st, d.timestamp, st.cwd, insights.weigh(u.input_tokens - cached, 0, cached, u.output_tokens), {
+    const weight = insights.weigh(u.input_tokens - cached, 0, cached, u.output_tokens);
+    if (!st.sub) insights.noteOwn(st, d.timestamp, weight);
+    insights.note(st, d.timestamp, st.cwd, weight, {
       size: insights.sizeOf(u.input_tokens), effort: st.effort || 'not recorded', source: st.sub ? 'Subagents' : 'Your chats',
       branch: st.branch && st.cwd ? `${st.cwd}|${st.branch}` : null,
     });
@@ -890,7 +894,7 @@ async function collect({ force = false } = {}) {
   let state = readJson(stateFile, null);
   if (!state || state.version !== VERSION) state = null;
   // Older versions kept less detail. Logs are read again; totals from logs deleted since then are carried over.
-  const old = state ? null : ['state-3.json', 'state-2.json', 'state.json'].map(f => readJson(path.join(DIRS.data, f), null)).find(Boolean);
+  const old = state ? null : ['state-4.json', 'state-3.json', 'state-2.json', 'state.json'].map(f => readJson(path.join(DIRS.data, f), null)).find(Boolean);
   state = state || { version: VERSION, files: {} };
   const claudePending = fs.existsSync(DIRS.claude) ? cachedCheck('claude', force, checkClaude) : null;
   const servicesPending = checkServices(['claude', 'codex'].filter(id => fs.existsSync(DIRS[id])));
@@ -958,12 +962,14 @@ async function collect({ force = false } = {}) {
   for (const t of Object.values(tools)) {
     t.room = t.limits.filter(l => l.short && !l.expired).map(l => `${Math.max(0, Math.round(100 - l.percent))}% of ${l.short === '5h' ? '5h' : 'week'} left`).join(', ');
   }
+  const autoCompact = compacting.status();
+  for (const [id, a] of Object.entries(autoCompact)) a.savings = insights.savings(state.files, id, a.at === null ? null : a.since);
   const sessions = openSessions(state);
   markLongChats(sessions);
   const result = {
     app: APP, generatedAt: new Date().toISOString(), updatedLabel: dayTime(now), tools, folders, limitWeeks,
     left: whatIsLeft(tools), sessions, company: { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI' }, others: otherTools(), party: settings.party ? party : null, buddy: drawBuddy(tools),
-    settings, storage: storage(Object.fromEntries(Object.entries(tools).map(([id, t]) => [id, t.bin])), force), autoCompact: compacting.status(), folderLimits: Object.entries(config.projects || {}).map(([p, l]) => {
+    settings, storage: storage(Object.fromEntries(Object.entries(tools).map(([id, t]) => [id, t.bin])), force), autoCompact, folderLimits: Object.entries(config.projects || {}).map(([p, l]) => {
       const f = folders.find(x => x.path === p);
       return { path: p, name: path.basename(p), percent: l.percent, stop: Boolean(l.stop), used: f ? f.weekShare : 0 };
     }),

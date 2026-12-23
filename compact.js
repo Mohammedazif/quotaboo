@@ -23,6 +23,9 @@ const size = n => (n === 'auto' ? 'automatic' : n >= 1e6 ? `${n / 1e6}M` : `${Ma
 const modelName = id => id.replace(/^claude-/, '').replace(/^([a-z]+)-(\d+)(?:-(\d{1,2}))?(?=$|\D).*$/, (m, name, a, b) => `${name[0].toUpperCase()}${name.slice(1)} ${a}${b ? `.${b}` : ''}`);
 const topLine = lines => { const end = lines.findIndex(l => /^\s*\[/.test(l)); return lines.slice(0, end < 0 ? lines.length : end).findIndex(l => LINE.test(l)); };
 
+// When the size was first set, for comparing use before and after.
+const since = tool => (parse(read(CONFIG)).compactSince || {})[tool] || null;
+
 // { at: the size chosen here in thousands, or null; now: what the tool is set to, in words }
 function status() {
   const out = {};
@@ -32,13 +35,13 @@ function status() {
     const groups = new Map();
     for (const [id, m] of Object.entries(s.modelSettings || {})) if (m && m[KEY] !== undefined && m[KEY] !== at * 1e3) groups.set(m[KEY], [...(groups.get(m[KEY]) || []), modelName(id)]);
     const own = [...groups].map(([v, names]) => `${size(v)} for ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` and ${names.length - 2} more` : ''}`).join('; ');
-    out.claude = { at, now: at ? own && `Except ${own}` : `Now ${[own, s[KEY] ? `${size(s[KEY])} for the rest` : own ? 'about 400K for newer models not listed' : 'automatic, about 400K for newer models'].filter(Boolean).join('; ')}` };
+    out.claude = { at, since: since('claude'), now: at ? own && `Except ${own}` : `Now ${[own, s[KEY] ? `${size(s[KEY])} for the rest` : own ? 'about 400K for newer models not listed' : 'automatic, about 400K for newer models'].filter(Boolean).join('; ')}` };
   }
   if (fs.existsSync(path.dirname(FILES.codex))) {
     const lines = (read(FILES.codex) || '').split('\n');
     const i = topLine(lines);
     const n = i < 0 ? null : Number(LINE.exec(lines[i])[1].replace(/_/g, ''));
-    out.codex = { at: before('codex') && n ? n / 1e3 : null, now: before('codex') && n ? '' : `Now ${n ? size(n) : 'automatic, set by the model'}` };
+    out.codex = { at: before('codex') && n ? n / 1e3 : null, since: since('codex'), now: before('codex') && n ? '' : `Now ${n ? size(n) : 'automatic, set by the model'}` };
   }
   return out;
 }
@@ -91,9 +94,9 @@ function setCompact(tool, value) {
   }
   if (!old) backup(tool);
   // What to put back is saved first, so it can't be lost.
-  if (save) changeConfig(CONFIG, c => { c.compactBefore = { ...c.compactBefore, [tool]: save }; });
+  if (save) changeConfig(CONFIG, c => { c.compactBefore = { ...c.compactBefore, [tool]: save }; c.compactSince = { [tool]: Date.now(), ...c.compactSince }; });
   fs.writeFileSync(FILES[tool], after);
-  if (value === null) changeConfig(CONFIG, c => { delete c.compactBefore[tool]; if (!Object.keys(c.compactBefore).length) delete c.compactBefore; });
+  if (value === null) changeConfig(CONFIG, c => { delete c.compactBefore[tool]; if (!Object.keys(c.compactBefore).length) delete c.compactBefore; if (c.compactSince) delete c.compactSince[tool]; if (c.compactSince && !Object.keys(c.compactSince).length) delete c.compactSince; });
 }
 
 module.exports = { status, setCompact };

@@ -69,7 +69,7 @@ Every reply carries the whole chat with it, so long chats use up limits faster. 
 - **Overview:** what is left of each limit, everything that needs attention in one list, the limits in detail and the chats that are working now.
 - **Chats:** open chats, their size, and **Compact** or **Continue in…** for each.
 - **Folders:** tokens per folder. Click one for its days, models and weekly limit.
-- **Usage:** tokens per day, what used them up, busy hours, weekly peaks and models. **Export CSV** is here.
+- **Usage:** tokens per day, what used them up, busy hours, auto-compact savings, weekly peaks and models. **Export CSV** is here.
 - **Storage:** disk space, cloud rules and **Clean up…**.
 - **Settings:** alerts, budgets, folder limits, popup size and long chats.
 

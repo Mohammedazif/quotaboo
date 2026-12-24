@@ -93,13 +93,22 @@ function activate(context) {
     if (size) env.replace(VARIABLE, size); else env.delete(VARIABLE);
   }
 
+  // The first time, the dashboard opens by itself in the window you are in: Buddy fills up while the logs are read, and
+  // then the welcome page is there.
+  let greeted = false;
+  function greet() {
+    if (context.globalState.get('setupShown')) return;
+    let done = data && data.setup.done;
+    if (!data) try { done = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'config.json'), 'utf8')).setupDone; } catch { /* no settings yet */ }
+    if (done) return;
+    if (!greeted && vscode.window.state.focused) { greeted = true; show('setup'); }
+    if (greeted && data) context.globalState.update('setupShown', true);
+  }
+
   // Small jobs that need a fresh reading.
   function afterRefresh() {
     passCompactSize();
-    if (!data.setup.done && !context.globalState.get('setupShown')) {
-      context.globalState.update('setupShown', true);
-      show('setup');
-    }
+    greet();
     if (data.move && data.move.chats.length) offerMove(data.move);
     const last = path.join(KEPT, '.checked');
     let checked = 0;
@@ -684,11 +693,14 @@ function activate(context) {
   // The last reading shows at once. A new one takes some seconds, because each AI is asked for its limits.
   run('collector.js', ['--saved']).then(out => {
     const saved = JSON.parse(out);
-    if (!saved || data) return;
-    data = saved;
-    stale = true;
-    updateStatus();
-    publish();
+    if (data) return;
+    if (saved) {
+      data = saved;
+      stale = true;
+      updateStatus();
+      publish();
+    }
+    greet();
   }).catch(() => {});
   refresh(false);
 }

@@ -195,10 +195,13 @@ function codexLine(st, line, state) {
   }
 }
 
-function scanLogs(state, tool, files, keyOf, onLine) {
+// A first reading can take a minute. It pauses now and then, so the limit checks that run meanwhile get their answers in time.
+async function scanLogs(state, tool, files, keyOf, onLine) {
+  let paused = Date.now();
   // Imported chats were used elsewhere, or are counted already: only what is added here from now on counts.
   const imported = readJson(path.join(DIRS.data, 'imported', 'logs.json'), {});
   for (const file of files) {
+    if (Date.now() - paused > 100) { await new Promise(r => setImmediate(r)); paused = Date.now(); }
     let size;
     try { size = fs.statSync(file).size; } catch { continue; }
     const key = `${tool}:${keyOf(file)}`;
@@ -1157,7 +1160,7 @@ async function collect({ force = false, showProgress = false } = {}) {
     const toRead = (key, f) => { try { return Math.max(0, fs.statSync(f).size - ((state.files[key] || {}).offset || 0)); } catch { return 0; } };
     progress.all = kept.reduce((n, [tool, files, keyOf]) => n + files.reduce((m, f) => m + toRead(`${tool}:${keyOf(f)}`, f), 0), 0);
   }
-  for (const [tool, files, keyOf, onLine] of kept) scanLogs(state, tool, files, keyOf, onLine);
+  for (const [tool, files, keyOf, onLine] of kept) await scanLogs(state, tool, files, keyOf, onLine);
   scanGrok(state);
   const gemini = scanAntigravity(state);
   if (showProgress) process.stderr.write('progress 100\n');
@@ -1259,7 +1262,7 @@ async function collect({ force = false, showProgress = false } = {}) {
   return result;
 }
 
-module.exports = { STATE, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv, claudeWindow, limitName, markWorking, aged };
+module.exports = { STATE, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv, claudeWindow, limitName, markWorking, aged, scanLogs };
 if (require.main === module) {
   const has = f => process.argv.includes(f);
   const kept = readJson(LATEST, null);

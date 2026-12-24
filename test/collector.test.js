@@ -8,7 +8,7 @@ const path = require('path');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quotaboo-'));
 const linux = process.platform === 'linux';
 Object.assign(process.env, { QUOTABOO_GEMINI_DIR: `${root}/gemini`, HOME: root, USERPROFILE: root, ...Object.fromEntries(['TMPDIR', 'TEMP', 'TMP'].map(k => [k, path.join(root, 'tmp')])), ...(linux ? {} : { QUOTABOO_SILENT: '1' }), CLAUDE_CONFIG_DIR: `${root}/claude`, CODEX_HOME: `${root}/codex`, GROK_HOME: `${root}/grok`, QUOTABOO_DATA_DIR: `${root}/data`, QUOTABOO_OFFLINE: '1' });
-const { shortTime, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, toCsv, claudeWindow, limitName, markWorking } = require('../collector.js');
+const { shortTime, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, toCsv, claudeWindow, limitName, markWorking, scanLogs } = require('../collector.js');
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 // Alerts from made-up data must never reach the real desktop.
@@ -359,6 +359,32 @@ test('start-up: Buddy loads the first time, later the last reading shows at once
     if (!wait) assert.deepStrictEqual(steps.filter(s => !/^progress/.test(s)), ['Buddy is loading', 'saved: 60% left, sizes true, bar $(graph) Codex wk 40%', 'new: 55% left, sizes true, bar $(graph) Codex wk 45%']);
     else assert.deepStrictEqual(steps, ['Buddy is loading', 'new: 55% left, sizes true, bar $(graph) Codex wk 45%']);
   }
+});
+
+test('reading many logs pauses now and then, so limit checks get their answers in time', async () => {
+  const files = Array.from({ length: 30 }, (_, i) => { put(`${root}/many/${i}.jsonl`, '{}\n'); return `${root}/many/${i}.jsonl`; });
+  let turns = 0;
+  const other = setInterval(() => { turns++; }, 1);
+  const state = { files: {} };
+  await scanLogs(state, 'claude', files, f => f, () => { const until = Date.now() + 20; while (Date.now() < until); });
+  clearInterval(other);
+  assert.ok(turns >= 2, `${turns} turns`);
+  assert.strictEqual(Object.keys(state.files).length, 30);
+});
+
+test('first start: the dashboard opens by itself with Buddy, then says welcome, and only once', { skip: !linux }, async () => {
+  const windows = [{ name: '', used_percent: 40, window_minutes: 10080, resets_at: (Date.now() + 50 * h) / 1000 }];
+  const start = (name, config, ...how) => new Promise((resolve, reject) => {
+    const dir = `${root}/${name}`;
+    for (const n of ['claude', 'codex']) put(`${dir}/data/${n}-limits.json`, JSON.stringify({ tried: Date.now() + h, ...(n === 'codex' ? { at: ts, plan: 'plus', windows } : {}) }));
+    if (config) put(`${dir}/data/config.json`, JSON.stringify(config));
+    put(`${dir}/codex/sessions/r.jsonl`, lines([{ timestamp: ts, type: 'session_meta', payload: { id: 'r', cwd: '/srv/one' } }, { type: 'event_msg', timestamp: ts, payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 1 }, last_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 0 } } } }]));
+    const env = { ...process.env, QUOTABOO_SILENT: '1', CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_GEMINI_DIR: `${dir}/gemini`, QUOTABOO_DATA_DIR: `${dir}/data` };
+    require('child_process').execFile(process.execPath, [path.join(__dirname, 'start-extension.js'), '0', 'new', ...how], { env }, (err, out) => (err ? reject(err) : resolve(out.trim().split('\n'))));
+  });
+  const [first, done, behind] = await Promise.all([start('new1', null), start('new2', { setupDone: true }), start('new3', null, 'behind')]);
+  assert.deepStrictEqual(first.filter(s => !/^progress/.test(s)), ['opens by itself', 'Buddy is loading', 'page setup', 'new: 60% left, sizes false, bar $(graph) Codex wk 40%', 'remembers setupShown', 'new: 60% left, sizes true, bar $(graph) Codex wk 40%']);
+  assert.deepStrictEqual([done, behind], Array(2).fill(['stays closed, bar $(graph) Codex wk 40%'])); // set up before, or another window is in use
 });
 
 test('working now: only where an AI is replying at this moment, others say when', () => {

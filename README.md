@@ -38,9 +38,9 @@ npx @vscode/vsce package --allow-missing-repository --skip-license --out quotabo
 code --install-extension quotaboo.vsix
 ```
 
-Reload VS Code afterwards. A setup page opens the first time; everything on it is optional.
+Reload VS Code afterwards. The first time, QuotaBoo opens by itself and reads all your logs, which can take up to a minute. Then a welcome page appears; everything on it is optional.
 
-The first load reads all your logs, which can take up to a minute. After that, the last numbers show at once and refresh in the background.
+Later, the last numbers show at once and refresh in the background.
 
 | | Linux | Windows and macOS |
 |---|---|---|

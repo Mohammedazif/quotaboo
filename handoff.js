@@ -11,7 +11,8 @@ const { execFile } = require('child_process');
 const { readSettings } = require('./settings.js');
 const { DIRS, walk, readLines, readJson, dayTime } = require('./collector.js');
 const antigravity = require('./antigravity.js');
-const { findBin, launch, ancestors, socketOf, quote, callOf, openTerminal } = require('./platform.js');
+const { WIN, findBin, launch, ancestors, socketOf, quote, callOf, openTerminal } = require('./platform.js');
+const { variable, VARIABLE } = require('./compact.js');
 
 const DIR = path.join(DIRS.data, 'handoffs');
 const SIZES = { short: 24e3, normal: 60e3, long: 90e3 }; // characters, about four to a token
@@ -122,7 +123,7 @@ function readAntigravity(file, r) {
   readLines(file, 0, line => {
     const d = parse(line);
     if (!d) return;
-    if (d.type === 'USER_INPUT') r.ask(antigravity.asked(d.content), d.created_at);
+    if (d.type === 'USER_INPUT') { const text = antigravity.asked(d.content); if (!antigravity.forQuotaBoo(text)) r.ask(text, d.created_at); }
     else if (d.type === 'PLANNER_RESPONSE') {
       r.say(d.content);
       for (const c of d.tool_calls || []) {
@@ -219,12 +220,18 @@ async function models(tool) {
   return { signedOut: /not (authenticated|signed in|logged in)/i.test(text), models: [...text.matchAll(/^\s+[*-]\s+(\S+)/gm)].map(m => ({ id: m[1], label: m[1] })) };
 }
 
+// Antigravity takes its compacting size only from its environment.
+function withSize(call) {
+  const size = variable();
+  return !size ? call : WIN ? `$env:${VARIABLE}='${size}'; ${call}` : `env ${VARIABLE}=${size} ${call}`;
+}
+
 // The command that opens the new chat. The question comes first, because --add-dir takes every word after it.
 // from: the folder the earlier chat worked in, when the new one starts in another.
 function command({ tool, bin, model, file, from }) {
   if (model && !/^[\w.:/[\]-]+$/.test(model)) throw new Error('Invalid model name.');
   const ask = `Read all of ${file}. It holds notes from my earlier chat.${from ? ` That chat worked in ${from}; this one works in the current folder.` : ''} Then tell me in a few lines where things stand and what is still open, and wait for my next message. Don't start any work yet.`;
-  if (tool === 'antigravity') return [callOf(bin || 'agy'), '-i', quote(ask), ...(model ? ['--model', quote(model)] : []), '--add-dir', quote(path.dirname(file))].join(' ');
+  if (tool === 'antigravity') return [withSize(callOf(bin || 'agy')), '-i', quote(ask), ...(model ? ['--model', quote(model)] : []), '--add-dir', quote(path.dirname(file))].join(' ');
   return [callOf(bin || tool), quote(ask), ...(model ? [tool === 'claude' ? '--model' : '-m', quote(model)] : []), ...(tool === 'codex' ? [] : ['--add-dir', quote(path.dirname(file))])].join(' ');
 }
 
@@ -295,7 +302,7 @@ function resume({ tool, bin, id, copy }) {
   if (tool === 'antigravity') {
     // The app, the extension and the command line each keep their own chats.
     const c = antigravity.transcripts().find(x => x.id === id);
-    return [callOf(bin), ...(c && c.root !== 'antigravity-cli' ? [`--app_data_dir=${c.root}`] : []), '--resume', quote(id)].join(' ');
+    return [withSize(callOf(bin)), ...(c && c.root !== 'antigravity-cli' ? [`--app_data_dir=${c.root}`] : []), '--resume', quote(id)].join(' ');
   }
   return [callOf(bin), ...(tool === 'codex' ? [copy ? 'fork' : 'resume'] : ['--resume']), quote(id), ...(copy && tool !== 'codex' ? ['--fork-session'] : [])].join(' ');
 }

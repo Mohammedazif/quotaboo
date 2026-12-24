@@ -44,14 +44,15 @@ function sessionName(id) {
   return null;
 }
 
-// The closest folder above `cwd` that has a limit, with its latest reading.
+// The closest folder above `cwd` that has a limit for this tool, with its latest reading.
 function folderLimit(cwd) {
-  const latest = readJson(path.join(DATA, 'latest.json'), null);
+  const latest = readJson(path.join(DATA, 'latest-2.json'), null);
   if (!latest || !cwd || Date.now() - Date.parse(latest.generatedAt) > 3600e3) return null; // too old to act on
   // The limit may have been changed or removed since the last reading.
-  const now = readJson(path.join(DATA, 'config.json'), {}).projects || {};
-  return latest.folders.filter(f => f.limit && now[f.path] && (cwd === f.path || cwd.startsWith(f.path + path.sep)))
-    .map(f => ({ ...f, limit: { ...now[f.path], reached: f.weekShare >= now[f.path].percent } }))
+  const now = shared('settings.js').folderLimits(readJson(path.join(DATA, 'config.json'), {}));
+  const { period } = (latest.tools || {})[TOOL] || {};
+  return latest.folders.map(f => ({ name: f.name, path: f.path, period, share: ((f.by || {})[TOOL] || {}).weekShare, limit: (now[f.path] || {})[TOOL] }))
+    .filter(f => f.limit && f.share !== undefined && (cwd === f.path || cwd.startsWith(f.path + path.sep)))
     .sort((a, b) => b.path.length - a.path.length)[0] || null;
 }
 
@@ -64,7 +65,7 @@ async function continueIn(d, words) {
   const [typed = '', ...model] = words.toLowerCase().split(/\s+/).filter(Boolean);
   const to = { gemini: 'antigravity', agy: 'antigravity' }[typed] || typed;
   if (TOOLS[to]) return (await start({ tool: TOOL, id: d.session_id, name: sessionName(d.session_id) || path.basename(d.cwd || ''), cwd: d.cwd, to, model: model.join(' ') })).text;
-  const { tools = {} } = readJson(path.join(DATA, 'latest.json'), {});
+  const { tools = {} } = readJson(path.join(DATA, 'latest-2.json'), {});
   const rows = await Promise.all(Object.keys(TOOLS).filter(findBin).map(async t => {
     const offer = await models(t);
     return `  ${COMMAND} ${t}${tools[t] && tools[t].room ? `   (${tools[t].room})` : ''}${offer.signedOut ? '   (signed out)' : ''}${offer.models.length ? `\n      models: ${offer.models.map(m => m.id).join(', ')}` : ''}`;
@@ -80,11 +81,16 @@ async function antigravity(d) {
   if (d.hookEventName === 'PreInvocation' && !d.invocationNum) {
     const prompt = shared('antigravity.js').asked(d.lastUserInput);
     const out = await main({ ...same, hook_event_name: 'UserPromptSubmit', prompt });
-    if (out && out.decision === 'block') {
+    const text = out && (out.reason || out.systemMessage);
+    if (text) {
+      // Antigravity keeps the message it was stopped at, so the model is told that nothing is left to do about it.
+      const stop = out.decision === 'block';
+      const model = !stop ? '' : TYPED.test(prompt) ? 'The message above was a command for the QuotaBoo add-on, which has answered it. Ignore it.' : 'The message above was stopped by a folder limit in the QuotaBoo add-on and not answered.';
+      const markdown = text.replace(/^ {6}(models: .*)$/gm, '  - $1').replace(/^ {2}(continue-in \S+)/gm, '- `$1`').replace(/^(Optional model|To shorten)/gm, '\n$1');
+      const message = shown => ({ systemMessage: { systemMessage: model, ...(shown ? { metadata: { user_markdown: markdown } } : {}) } });
       // The app and the editor panel fold an error into one line, so there it is a message that only you see.
       const panel = /[\\/]\.gemini[\\/](?!antigravity-cli[\\/])/.test(d.transcriptPath || '');
-      const markdown = out.reason.replace(/^ {6}(models: .*)$/gm, '  - $1').replace(/^ {2}(continue-in \S+)/gm, '- `$1`').replace(/^(Optional model|To shorten)/gm, '\n$1');
-      return { injectSteps: [panel ? { systemMessage: { systemMessage: '', metadata: { user_markdown: markdown } } } : { errorMessage: { userMessage: out.reason } }], terminationBehavior: 'terminate' };
+      return { injectSteps: panel || !stop ? [message(true)] : [message(false), { errorMessage: { userMessage: text } }], ...(stop ? { terminationBehavior: 'terminate' } : {}) };
     }
   } else if (d.hookEventName === 'Stop' && d.fullyIdle !== false) {
     await main({ ...same, hook_event_name: /CANCEL|ERROR|HOOK/.test(d.terminationReason || '') ? 'StopCancelled' : 'Stop' });
@@ -101,9 +107,9 @@ async function main(d) {
   if (d.hook_event_name === 'UserPromptSubmit') {
     const typed = TYPED.exec(d.prompt || '');
     if (typed) return { decision: 'block', reason: `QuotaBoo: ${await continueIn(d, typed[1] || '').catch(e => e.message)}`, ...(TOOL === 'claude' ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', suppressOriginalPrompt: true } } : {}) };
-    const f = TOOL === 'claude' && folderLimit(d.cwd); // folder limits are a share of the Claude week
-    if (f && f.limit.reached) {
-      const text = `QuotaBoo: ${f.name} used ${Math.round(f.weekShare)}% of your Claude weekly limit (folder limit ${f.limit.percent}%).`;
+    const f = folderLimit(d.cwd);
+    if (f && f.share >= f.limit.percent) {
+      const text = `QuotaBoo: ${f.name} used ${Math.round(f.share)}% of your ${NAME} ${f.period || 'week'}ly limit (folder limit ${f.limit.percent}%).`;
       if (f.limit.stop) return { decision: 'block', reason: `${text} Change it in QuotaBoo > Folders > ${f.name}.` };
       return { systemMessage: text };
     }

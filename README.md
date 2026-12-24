@@ -40,6 +40,8 @@ code --install-extension quotaboo.vsix
 
 Reload VS Code afterwards. A setup page opens the first time; everything on it is optional.
 
+The first load reads all your logs, which can take up to a minute. After that, the last numbers show at once and refresh in the background.
+
 | | Linux | Windows and macOS |
 |---|---|---|
 | VS Code extension | Yes | Automated tests only, not yet tried by hand |
@@ -69,14 +71,18 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 
 | Tab | What's in it |
 |---|---|
-| **Overview** | Limits left, reset times, forecast, warnings, saving tips and current work |
+| **Overview** | Limits left and how long they last, reset times, forecast, warnings, saving tips and current work |
 | **Chats** | Open chats, usage by chat, search, export and import |
-| **Folders** | Tokens, models and weekly limit for each folder |
+| **Folders** | Tokens, models and limit for each folder |
 | **Usage** | Tokens per day, usage breakdown, auto-compact savings, busy hours, weekly peaks, models, CSV and weekly picture |
 | **Storage** | Disk space used by each AI, cloud storage rules and **Clean up** |
 | **Settings** | Alerts, budgets, folder limits, which AIs to show, and long chats |
 
 The buttons at the top show one AI or all of them.
+
+**How much is left:** plans differ. Some have a 5-hour limit, some a weekly or monthly one, some both, and QuotaBoo shows the ones yours has. A percentage alone says little, because 90% of a small plan can be less than 30% of a big one. So QuotaBoo also estimates how long the rest lasts at your usual pace, such as *about 4 h of work*. It measures this from your own use, for each AI and plan. *No estimate yet* means it needs a little more use.
+
+**Working now:** folders where an AI is replying at this moment, and those used in the last 10 minutes.
 
 ## Alerts
 
@@ -96,14 +102,14 @@ Change or turn off any of these under **Settings > Alerts**.
 | Service outage | On |
 | Weekly summary, saving tips and monthly plan check | On |
 
-VS Code or the widget must be running. The reply and input alerts also need the [add-ons](#add-ons).
+VS Code or the widget must be running. Reply alerts also need the [add-ons](#add-ons), and so do input alerts, except for Antigravity.
 
 ## Use fewer tokens
 
-- **Auto-compact:** **Settings > Long chats** sets the size at which Claude, Codex or Grok summarizes a chat by itself. It's off by default. 200K is recommended for Claude and Codex; Grok uses a percentage of the model's maximum. Antigravity has no such setting.
-- **Compact:** the link beside a long Claude or Grok chat types `/compact` in its terminal. You press Enter. In Codex and Antigravity, type `/compact` yourself.
-- **Daily budget:** splits the remaining weekly limit across the days left, or uses your own percentage.
-- **Folder limits:** warn, or block new prompts, when a folder uses too much of your Claude week.
+- **Auto-compact:** **Settings > Long chats** sets the size at which an AI summarizes a chat by itself. It's off by default. About 200K tokens is recommended; Grok uses a percentage of the model's maximum. In Antigravity it only works for `agy` in a terminal.
+- **Compact:** the link beside a long Claude, Grok or Antigravity chat types `/compact` in its terminal. You press Enter. In Codex and in side panels, type `/compact` yourself.
+- **Daily budget:** splits the remaining weekly or monthly limit across the days left, or uses your own percentage.
+- **Folder limits:** warn, or block new prompts, when a folder uses too much of an AI's weekly or monthly limit. Each AI has its own.
 - **Saving tips:** suggestions based on your last 14 days.
 
 Compacting replaces older messages with a summary, so some detail is lost.
@@ -145,7 +151,7 @@ An exact copy leaves out folders that can be made again, such as `node_modules`,
 - **Different account:** continues in a copy. Account and organization rules still apply.
 - **New chat from notes:** works with any account and any AI.
 
-Antigravity chats are imported as notes only. For Grok, only messages and the title are restored on screen, not the steps between them. Sign-ins are never exported, so sign in on the other computer.
+Full Antigravity chats open with `agy` in a terminal, and can't be continued in a copy. For Grok, only messages and the title are restored on screen, not the steps between them. Sign-ins are never exported, so sign in on the other computer.
 
 > The file isn't encrypted. Full chats and exact copies can contain passwords and keys. Import only files you trust.
 
@@ -164,10 +170,10 @@ Add these from the setup page. A backup of each changed file is saved first.
 
 | | Claude Code | Codex | Grok | Antigravity |
 |---|---|---|---|---|
-| Alerts | Reply finished, needs input | Reply finished, needs approval | Reply finished, needs input | Reply finished |
-| Status line | Limits, daily budget and chat size | Codex limits and chat size | Limits and chat size | Limits and chat size, in the command line only |
+| Alerts | Reply finished, needs input | Reply finished, needs approval | Reply finished, needs input | Reply finished (needs input works without it) |
+| Status line | Limits, daily budget and chat size | Codex limits and chat size | Limits, daily budget and chat size | Limits, daily budget and chat size, in the command line only |
 | Continue a chat | `/continue-in` | `continue-in` | `continue-in` | `continue-in` |
-| Folder limits | Yes | No | No | No |
+| Folder limits that block prompts | Yes | Yes | Yes | Yes |
 
 Files changed:
 
@@ -196,10 +202,10 @@ node claude-code/setup.js --remove
 | Antigravity | `~/.gemini/antigravity*/brain` | `agy usage` |
 
 - Checking limits uses no tokens.
-- Names and folders of Antigravity chats need a VS Code version that includes Node.js 22.13 or later.
+- Names, folders and full exports of Antigravity chats need a VS Code version that includes Node.js 22.13 or later.
 - Tokens count this computer only. Limits cover your whole account.
 - Cached tokens are left out unless you turn on **Include cached tokens**.
-- Usage by chat, usage breakdown and savings are estimates, because the formula behind the limits isn't published.
+- Hours of work left, usage by chat, usage breakdown and savings are estimates, because the formula behind the limits isn't published.
 
 **What is saved**
 
@@ -216,7 +222,7 @@ Everything is in `~/.local/share/quotaboo`:
 **What leaves your computer**
 
 - Limits are checked through Claude Code, Codex and Antigravity, with your existing sign-in.
-- Service status comes from the public Claude and OpenAI status pages. Nothing about you is sent.
+- Service status comes from the public status pages of Claude, OpenAI, xAI and Google Cloud. Nothing about you is sent. Google has no page for Antigravity itself, so its status is a hint.
 - Chat notes go to another AI only when you choose to continue there.
 
 Notes remove passwords and keys they recognize, but can miss some.

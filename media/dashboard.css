@@ -59,7 +59,7 @@ button.name { font-weight:600; color:var(--fg); text-align:left; } button.name:h
 .card:has(> .hours) { display:flex; flex-direction:column; } .hours { display:flex; flex:1 0 110px; margin-top:10px; border-bottom:1px solid var(--line); }
 .settings { display:grid; gap:9px; justify-items:start; align-content:start; } .settings h3 { margin-top:8px; } .settings label + .line { padding-left:22px; } .settings .scroll { width:100%; }
 .settings label { display:flex; gap:8px; align-items:center; cursor:pointer; } .settings input[type=checkbox] { margin:0; accent-color:var(--vscode-button-background); }
-.line { display:flex; align-items:center; gap:8px; flex-wrap:wrap; } .name { min-width:72px; } .field { display:inline-flex; align-items:center; gap:5px; }
+.line { display:flex; align-items:center; gap:8px; flex-wrap:wrap; } .name { min-width:86px; } .field { display:inline-flex; align-items:center; gap:5px; }
 .settings input[type=number],.settings select { font:inherit; color:var(--vscode-input-foreground); background:var(--vscode-input-background); border:1px solid var(--vscode-input-border,var(--line)); border-radius:4px; padding:3px 6px; } .settings input[type=number] { width:72px; }
 .settings select { color:var(--vscode-dropdown-foreground); background:var(--vscode-dropdown-background); }
 .settings :is(input,select):focus-visible { outline:1px solid var(--vscode-focusBorder); outline-offset:1px; }
@@ -81,3 +81,16 @@ button.name { font-weight:600; color:var(--fg); text-align:left; } button.name:h
 input[type=search] { font:inherit; flex:1; min-width:140px; max-width:420px; color:var(--vscode-input-foreground); background:var(--vscode-input-background); border:1px solid var(--vscode-input-border,var(--line)); border-radius:4px; padding:4px 8px; } input[type=search]:focus-visible { outline:1px solid var(--vscode-focusBorder); }
 .picture { display:block; width:100%; max-width:760px; height:auto; border-radius:8px; margin-top:8px; }
 button.main { background:var(--vscode-button-background); color:var(--vscode-button-foreground); }
+.amount { display:inline-flex; flex-direction:column; line-height:1.3; } .plan { padding-left:16px; } .hero td { vertical-align:top; padding-top:6px; padding-bottom:6px; } .hero .left { max-width:400px; }
+/* While loading, Buddy reads your logs line by line and fills up. The two liquids meet halfway, so the lower one moves half as far. */
+.loading { --empty:100; display:grid; justify-items:center; gap:12px; padding:16vh 0; animation:appear .4s .3s both; } .loading p { font-variant-numeric:tabular-nums; }
+.loading .buddy { width:132px; height:132px; }
+.loading.filling g[clip-path] path { transition:transform .6s ease-out; }
+.loading g[clip-path] path { transform:translateY(calc(var(--empty) * 1.5px)); animation:slosh 2.2s ease-in-out infinite alternate; }
+.loading g[clip-path] path + path { transform:translateY(calc(var(--empty) * .75px)); animation-direction:alternate-reverse; }
+.loading .look { animation:look 3s ease-in-out infinite; } .loading .eyes { transform-box:fill-box; transform-origin:center; animation:blink 4.2s infinite; }
+@keyframes appear { from { opacity:0; } }
+@keyframes slosh { from { translate:-9px 0; } to { translate:9px 0; } }
+@keyframes look { 0%,96%,100% { translate:-8px -3px; } 40% { translate:0 -3px; } 48% { translate:-8px 4px; } 88% { translate:0 4px; } }
+@keyframes blink { 0%,93%,100% { scale:1 1; } 96.5% { scale:1 .1; } }
+@media (prefers-reduced-motion:reduce) { .loading, .loading * { animation:none !important; } }

@@ -9,7 +9,7 @@ const readline = require('readline');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const insights = require('./insights.js');
-const { readSettings } = require('./settings.js');
+const { readSettings, folderLimits } = require('./settings.js');
 const compacting = require('./compact.js');
 const { storage } = require('./storage.js');
 const antigravity = require('./antigravity.js');
@@ -28,6 +28,9 @@ const APP = '0.1.0'; // keep in step with package.json
 const BUILD = require('crypto').createHash('sha256').update(['collector', 'insights', 'compact', 'storage', 'antigravity'].map(f => fs.readFileSync(path.join(__dirname, `${f}.js`), 'utf8')).join('')).digest('hex').slice(0, 12);
 const VERSION = 6;
 const STATE = 'state-6.json';
+// The last result, which the add-ons read too. Its name gets a new number when older versions, still running in windows
+// that weren't reloaded, would write something else there.
+const LATEST = path.join(DIRS.data, 'latest-2.json');
 const ACTIVE_MS = 10 * 60e3;
 const LIMIT_TTL = 5 * 60e3;
 
@@ -64,6 +67,13 @@ let settings = readSettings({});
 // Calls onLine for each complete line after `offset`. Returns the offset after the last one,
 // so a line that is still being written is picked up next time.
 const chunk = Buffer.allocUnsafeSlow(1 << 20); // reused: a new buffer per file made the first scan far slower
+// How much of the logs has been read, for the loading picture: lines like "progress 40".
+const progress = { all: 0, done: 0, shown: -1 };
+function tick(n) {
+  progress.done += n;
+  const p = progress.all ? Math.min(99, Math.floor(progress.done / progress.all * 100)) : -1;
+  if (p > progress.shown) process.stderr.write(`progress ${progress.shown = p}\n`);
+}
 function readLines(file, offset, onLine) {
   const fd = fs.openSync(file, 'r');
   try {
@@ -73,6 +83,7 @@ function readLines(file, offset, onLine) {
     for (;;) {
       const n = fs.readSync(fd, chunk, 0, chunk.length, pos);
       if (!n) return done;
+      tick(n);
       let start = 0;
       for (;;) {
         const nl = chunk.indexOf(10, start);
@@ -176,7 +187,7 @@ function codexLine(st, line, state) {
     add(st, d.timestamp, st.source || 'cli', st.model, st.cwd, u.input_tokens - cached, cached, u.output_tokens);
     const weight = insights.weigh(u.input_tokens - cached, 0, cached, u.output_tokens);
     if (!st.sub) insights.noteOwn(st, d.timestamp, weight);
-    insights.noteCoach(st, d.timestamp, { tool: 'codex', weight, size: u.input_tokens, output: u.output_tokens, effort: st.effort });
+    insights.noteCoach(st, d.timestamp, { tool: 'codex', weight, size: u.input_tokens, output: u.output_tokens, effort: st.effort, rewritten: st.sub ? 0 : u.input_tokens - cached });
     insights.note(st, d.timestamp, st.cwd, weight, {
       size: insights.sizeOf(u.input_tokens), effort: st.effort || 'not recorded', source: st.sub ? 'Subagents' : 'Your chats',
       branch: st.branch && st.cwd ? `${st.cwd}|${st.branch}` : null,
@@ -213,7 +224,8 @@ function antigravityLine(st, line, source) {
   const weight = insights.weigh(input, 0, cached, output);
   st.ctx = size;
   if (!st.sub) insights.noteOwn(st, d.created_at, weight);
-  insights.noteCoach(st, d.created_at, { tool: 'antigravity', weight, size, output, effort });
+  // Its compacting size can only be set for chats in a terminal, so nothing could be saved in the others.
+  insights.noteCoach(st, d.created_at, { tool: 'antigravity', weight, size: source === 'cli' ? size : 0, output, effort, rewritten: st.sub ? 0 : input });
   insights.note(st, d.created_at, st.cwd, weight, { size: insights.sizeOf(size), effort: effort || 'not recorded', source: st.sub ? 'Subagents' : 'Your chats' });
   add(st, d.created_at, source, d.model, st.cwd, input, cached, output);
 }
@@ -221,6 +233,7 @@ function scanAntigravity(state) {
   const chats = antigravity.transcripts();
   if (!chats.length) return {};
   const about = antigravity.about();
+  const imported = readJson(path.join(DIRS.data, 'imported', 'logs.json'), {});
   for (const c of chats) {
     const key = `antigravity:${c.id}`;
     const { name, cwd, sub } = about[c.id] || {};
@@ -228,7 +241,7 @@ function scanAntigravity(state) {
     let size;
     try { size = fs.statSync(c.file).size; } catch { continue; }
     // The folder is written a little after the first reply, so such a chat is read again once it is known.
-    if (!st || size < st.offset || (cwd && !st.cwd)) st = { offset: 0, rows: {}, ids: [], cwd: cwd || '', sub: Boolean(sub) };
+    if (!st || size < st.offset || (cwd && !st.cwd)) st = { offset: 0, rows: {}, ids: [], cwd: cwd || '', sub: Boolean(sub), ...(imported[c.file] && size >= imported[c.file].offset ? imported[c.file] : {}) };
     if (name) st.name = name;
     if (size > st.offset) {
       try { st.offset = readLines(c.file, st.offset, l => antigravityLine(st, l, c.root === 'antigravity-cli' ? 'cli' : 'extension')); } catch { continue; }
@@ -239,24 +252,58 @@ function scanAntigravity(state) {
   return about;
 }
 
+// Grok writes one line of totals per turn, which can hold many replies.
+function grokChat(d, dir, mtime) {
+  const st = { mtime, rows: {}, detail: true };
+  const about = readJson(path.join(dir, 'summary.json'), {});
+  const { cwd } = about.info || {};
+  if (about.session_kind === 'subagent') st.sub = true;
+  const max = about.context_window || readJson(path.join(dir, 'signals.json'), {}).contextWindowTokens;
+  if (max) st.ctxMax = max;
+  let starts = null;
+  let before = 0; // the average size of the last turn
+  for (const t of [...(d.turns || [])].sort((a, b) => Date.parse(a.endedAt) - Date.parse(b.endedAt))) {
+    const at = t.endedAt || d.updatedAt;
+    const models = Object.entries(t.modelUsage || {});
+    let [input, cached, output] = [0, 0, 0];
+    for (const [model, u] of models.length ? models : [[t.primaryModelId, t]]) {
+      const kept = u.cachedReadTokens || 0;
+      const used = [(u.inputTokens || 0) - kept, kept, u.outputTokens || 0];
+      add(st, at, 'cli', model, cwd, ...used);
+      input += used[0]; cached += used[1]; output += used[2];
+    }
+    const replies = Math.max(1, t.modelCalls || 0);
+    const size = (input + cached) / replies;
+    const weight = insights.weigh(input, 0, cached, output);
+    const effort = about.reasoning_effort;
+    // A turn can take hours itself, so only a gap before it began is a break.
+    const gap = before > 50e3 && Date.parse(at) - st.at > 3600e3;
+    if (gap) starts = starts || grokStarts(dir);
+    const began = gap && starts.filter(s => s <= Date.parse(at)).pop();
+    if (!st.sub) insights.noteOwn(st, at, weight, replies);
+    insights.noteCoach(st, at, { tool: 'grok', weight, size, output, effort, replies, rewritten: began ? Math.min(input, before) : 0, ...(began ? { began: new Date(began).toISOString() } : {}) });
+    insights.note(st, at, cwd, weight, { size: insights.sizeOf(size), effort: effort || 'not recorded', source: st.sub ? 'Subagents' : 'Your chats',
+      branch: about.head_branch && about.head_branch !== 'HEAD' && cwd ? `${cwd}|${about.head_branch}` : null });
+    before = size;
+  }
+  insights.prune(st);
+  return st;
+}
+function grokStarts(dir) {
+  const out = [];
+  try { readLines(path.join(dir, 'events.jsonl'), 0, l => { if (l.includes('"turn_started"')) { const e = parse(l); if (e) out.push(Date.parse(e.ts)); } }); } catch { /* none kept */ }
+  return out.sort((a, b) => a - b);
+}
+
 function scanGrok(state) {
   for (const file of walk(path.join(DIRS.grok, 'sessions'), n => n === 'usage.json')) {
     let mtime;
     try { mtime = fs.statSync(file).mtimeMs; } catch { continue; }
     const key = `grok:${path.basename(path.dirname(file))}`;
-    if (state.files[key] && state.files[key].mtime === mtime) continue;
+    if (state.files[key] && state.files[key].mtime === mtime && state.files[key].detail) continue;
     const d = readJson(file, null);
     if (!d) continue;
-    const st = { mtime, rows: {} };
-    const { cwd } = readJson(path.join(path.dirname(file), 'summary.json'), {}).info || {};
-    for (const t of d.turns || []) {
-      const models = Object.entries(t.modelUsage || {});
-      for (const [model, u] of models.length ? models : [[t.primaryModelId, t]]) {
-        const cached = u.cachedReadTokens || 0;
-        add(st, t.endedAt || d.updatedAt, 'cli', model, cwd, (u.inputTokens || 0) - cached, cached, u.outputTokens || 0);
-      }
-    }
-    state.files[key] = st;
+    state.files[key] = grokChat(d, path.dirname(file), mtime);
   }
   // Grok writes its plan limit to its own log whenever it checks it.
   const log = path.join(DIRS.grok, 'logs', 'unified.jsonl');
@@ -271,7 +318,7 @@ function scanGrok(state) {
       if (/WEEKLY/.test(c.currentPeriod.type || '')) addPeak(state, 'grok', Date.parse(c.currentPeriod.end), c.creditUsagePercent ?? 0);
       state.grokLimits = {
         at: d.ts, plan: d.ctx.subscriptionTier, percent: c.creditUsagePercent ?? 0,
-        end: c.currentPeriod.end, weekly: /WEEKLY/.test(c.currentPeriod.type || ''),
+        start: c.currentPeriod.start, end: c.currentPeriod.end, weekly: /WEEKLY/.test(c.currentPeriod.type || ''), credits: c.prepaidBalance ? c.prepaidBalance.val : null,
       };
     });
   } catch { /* no log */ }
@@ -378,7 +425,7 @@ function codexWindow(w, at) {
   // With nothing used, Codex reports a full window counting from now: it hasn't really started.
   const idle = !expired && w.used_percent === 0 && (!resetsAt || resetsAt - Date.parse(at) > (w.window_minutes - 3) * 60e3);
   const label = w.window_minutes ? windowLabel(w.window_minutes) : 'limit';
-  return { label: w.name ? `${w.name} ${label}` : label, percent: w.used_percent, minutes: w.window_minutes, resetsAt, expired, idle };
+  return { label: w.name ? `${w.name} ${label}` : label, main: !w.name, exact: w.exact, percent: w.used_percent, minutes: w.window_minutes, resetsAt, expired, idle };
 }
 
 // Every date is formatted here, so the dashboard, status bar, widget and notifications always match.
@@ -416,9 +463,9 @@ function parseResetText(text, near) {
 
 function claudeWindow(l, at) {
   const session = /^session/i.test(l.label);
-  const label = session ? 'Session (5h)' : l.label.replace(/^week/, 'Week').replace(' (all models)', '');
+  const label = session ? 'Session (5h)' : l.label.replace(/^week/, 'Week').replace(/^month/, 'Month').replace(' (all models)', '');
   const resetsAt = parseResetText(l.resetText, Date.parse(at));
-  return { label, percent: l.percent, minutes: session ? 300 : 10080, resetsAt, resetText: l.resetText, expired: resetsAt !== null && resetsAt < Date.now() };
+  return { label, main: Boolean(KINDS[label]), percent: l.percent, minutes: session ? 300 : /^Month/.test(label) ? MONTH : 10080, resetsAt, resetText: l.resetText, expired: resetsAt !== null && resetsAt < Date.now() };
 }
 
 // Remembers each limit between checks, to notice a new window or a reset part-way through one.
@@ -426,7 +473,7 @@ function track(history, key, l, at) {
   let h = history[key];
   if (!h || Math.abs(h.resetsAt - l.resetsAt) > 10 * 60e3) h = history[key] = { resetsAt: l.resetsAt, from: 0, base: 0, last: l.percent, at };
   else if (at > h.at) {
-    if (l.percent < h.last - 4) Object.assign(h, { from: at, base: l.percent });
+    if (l.percent < h.last - 4) Object.assign(h, { from: at, base: l.percent, mark: null });
     Object.assign(h, { last: l.percent, at });
   }
   return h;
@@ -507,9 +554,19 @@ function codexPlanEnd() {
   } catch { return null; }
 }
 
-const limitName = l => (l.label === 'Session (5h)' ? '5-hour limit' : l.label === 'Week' ? 'Weekly limit' : l.label);
-const windowLabel = min => min === 300 ? 'Session (5h)' : min === 10080 ? 'Week'
-  : min % 1440 === 0 ? `${min / 1440} days` : `${Math.round(min / 60)}h`;
+// Which limits there are depends on the plan: some have a 5-hour one, some a weekly or monthly one, some several.
+// label -> [short, name, what is left]
+const KINDS = { 'Session (5h)': ['5h', '5-hour limit', '5-hour left'], Day: ['day', 'Daily limit', 'Daily left'], Week: ['wk', 'Weekly limit', 'Weekly left'], Month: ['mo', 'Monthly limit', 'Monthly left'] };
+const MONTH = 43200;
+// The weekly limit, or the monthly one on a plan that has that instead. Folder limits, budgets and shares per chat are parts of it.
+const isLong = l => l.short === 'wk' || l.short === 'mo';
+const longLimit = t => t.limits.find(l => isLong(l) && !l.expired && l.from);
+const limitName = l => (KINDS[l.label] ? KINDS[l.label][1] : l.main ? `${l.label} limit` : l.label);
+function windowLabel(min) {
+  const near = n => Math.abs(min - n) <= n * 0.01; // sometimes a minute short
+  return near(300) ? 'Session (5h)' : near(1440) ? 'Day' : near(10080) ? 'Week' : min >= 40000 && min <= 45000 ? 'Month'
+    : min % 1440 === 0 ? `${min / 1440}-day` : `${Math.round(min / 60)}-hour`;
+}
 
 // Groups subfolders under their project. A folder that directly holds git repositories, like
 // ~/Documents, is treated as a container, so the project is the folder inside it.
@@ -595,6 +652,16 @@ function summarizeFolders(state) {
   });
 }
 
+// Marks where an AI is replying at this moment. The others that are active were used a few minutes ago.
+function markWorking(folders, sessions) {
+  const ago = t => `${Math.max(1, Math.round((Date.now() - t) / 60e3))} min ago`;
+  for (const f of folders) {
+    f.working = [...new Set(sessions.filter(s => s.busy && s.at === f.path).map(s => s.tool))].filter(id => f.by[id]);
+    f.activeTools = [...new Set([...f.working, ...f.activeTools])];
+    for (const o of [f, ...Object.values(f.by)]) o.agoLabel = Date.now() - o.last < 36e5 ? ago(o.last) : o.lastLabel;
+  }
+}
+
 function summarize(state, tool) {
   const now = new Date();
   const days = Array.from({ length: 30 }, (_, i) => dayOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29 + i, 12)));
@@ -658,7 +725,7 @@ function alertLimit(id, t, l, h, tools) {
   const other = level === settings.urgentAt && settings.switch ? insights.switchTo(tools, id, settings.urgentAt) : null;
   const slug = l.label.toLowerCase().replace(/[^a-z0-9]+/g, '-');
   notifyOnce(`limit-${id}-${slug}-${h.resetsAt}-${h.from}-${level}`, `${t.name}: ${Math.round(l.percent)}% of ${limitName(l).toLowerCase()} used`,
-    `Resets ${dayTime(l.resetsAt)}.${reset ? ` Free reset available until ${dayTime(reset.expiresAt)}.` : ''}${other ? ` ${other.name} has ${other.left}% left.` : ''}`);
+    `Resets ${dayTime(l.resetsAt)}.${reset ? ` Free reset available until ${dayTime(reset.expiresAt)}.` : ''}${other ? ` ${other.name} has ${other.left}% left${other.lasts ? `, ${other.lasts}` : ''}.` : ''}`);
 }
 
 function cleanMarks() {
@@ -699,14 +766,15 @@ function adviseReset(t) {
   if (now && settings.resetReminders) notifyOnce(`${x.key}-worth`, 'Claude: good time for your free reset', `${Math.round(week.percent)}% of your weekly limit used. Open the ${x.hint}`);
 }
 
-// What is left for each tool, always comparing the same kind of limit: 5-hour with 5-hour, week with week.
+// What is left in each AI, side by side: how long it lasts, because percentages of different plans can't be compared.
+// Until that is known for two of them, percentages of the same kind of limit: 5-hour with 5-hour, week with week.
 function whatIsLeft(tools) {
   const list = Object.entries(tools).filter(([, t]) => t.installed && !t.dormant);
-  const lines = [['Session (5h)', '5-hour left'], ['Week', 'Weekly left']].map(([limit, label]) => {
-    const items = list.map(([id, t]) => ({ id, name: t.name, limit: t.limits.find(l => l.label === limit && !l.expired) }))
-      .filter(x => x.limit).map(x => ({ id: x.id, name: x.name, left: Math.max(0, Math.round(100 - x.limit.percent)) })).sort((a, b) => b.left - a.left);
-    return { label, items, text: items.map(x => `${x.name} ${x.left}%`).join(' · ') };
-  }).filter(l => l.items.length > 1);
+  const line = (label, items) => ({ label, items, text: items.map(x => `${x.name} ${x.value}`).join(' · ') });
+  const lasting = list.filter(([, t]) => t.lasts).sort(([, a], [, b]) => b.lasts.hours - a.lasts.hours).map(([id, t]) => ({ id, name: t.name, value: t.lasts.short }));
+  const lines = lasting.length > 1 ? [line('Work left', lasting)] : Object.entries(KINDS).map(([limit, [, , label]]) => line(label, list
+    .map(([id, t]) => ({ id, name: t.name, limit: t.limits.find(l => l.label === limit && !l.expired) })).filter(x => x.limit)
+    .sort((a, b) => a.limit.percent - b.limit.percent).map(x => ({ id: x.id, name: x.name, value: `${Math.max(0, Math.round(100 - x.limit.percent))}%` })))).filter(l => l.items.length > 1);
   if (!lines.length) return null;
   const blocked = list.flatMap(([, t]) => t.limits.filter(l => !l.expired && l.percent >= 100).slice(-1).map(l => `${t.name} is at its limit until ${l.resetLabel}`));
   return { lines, note: blocked.join('. ') || null };
@@ -724,27 +792,34 @@ function markLongChats(sessions) {
 // A reminder on the last day when a good part of the week would go to waste.
 function remindUnused(id, t, l) {
   const left = Math.round(100 - l.percent);
-  if (l.label !== 'Week' || left < settings.unusedLeft || l.resetsAt - Date.now() > 24 * 3600e3 || !settings.unused) return;
-  notifyOnce(`unused-${id}-${l.resetsAt}`, `${t.name}: ${left}% of weekly limit unused`, `It resets ${dayTime(l.resetsAt)}.`, 'normal');
+  if (!isLong(l) || left < settings.unusedLeft || l.resetsAt - Date.now() > 24 * 3600e3 || !settings.unused) return;
+  notifyOnce(`unused-${id}-${l.resetsAt}`, `${t.name}: ${left}% of ${limitName(l).toLowerCase()} unused`, `It resets ${dayTime(l.resetsAt)}.`, 'normal');
 }
 
 // Public status pages, so a limit isn't mistaken for an outage. Nothing about you is sent.
-const STATUS_URL = { claude: 'https://status.claude.com/api/v2/summary.json', codex: 'https://status.openai.com/api/v2/summary.json' };
+const STATUS_URL = {
+  claude: 'https://status.claude.com/api/v2/summary.json', codex: 'https://status.openai.com/api/v2/summary.json',
+  grok: 'https://status.x.ai/feed.xml', antigravity: 'https://status.cloud.google.com/incidents.json',
+};
+const RARELY = 15 * 60e3; // for the page that always sends its whole list
 async function checkServices(ids) {
   if (!settings.status || process.env.QUOTABOO_OFFLINE) return {};
-  const file = path.join(DIRS.data, 'service-status.json');
+  const file = path.join(DIRS.data, 'service-status-2.json');
   const saved = readJson(file, {});
   // A check that failed or was cut short is repeated after a minute.
   if (Date.now() - (saved.tried || 0) >= (saved.answered ? LIMIT_TTL : 60e3)) {
     Object.assign(saved, { tried: Date.now(), answered: false });
     writeJson(file, saved); // other windows wait for the next round
     await Promise.all(ids.filter(id => STATUS_URL[id]).map(async id => {
+      const was = saved[id];
+      if (id === 'grok' && was && !was.down && Date.now() - was.at < RARELY) { saved.answered = true; return; }
       try {
-        const r = await fetch(STATUS_URL[id], { signal: AbortSignal.timeout(8e3) });
-        const now = insights.serviceState(id, await r.json());
+        const r = await fetch(STATUS_URL[id], { headers: was && was.modified ? { 'If-Modified-Since': was.modified } : {}, signal: AbortSignal.timeout(8e3) });
+        if (r.status === 304) { was.at = Date.now(); saved.answered = true; return; }
+        const text = await r.text();
+        const now = r.ok ? insights.serviceState(id, id === 'grok' ? text : JSON.parse(text)) : null;
         if (!now) return;
-        const was = saved[id];
-        saved[id] = { ...now, at: Date.now(), since: was && was.state === now.state ? was.since : Date.now(), wasDown: Boolean(was && was.down) };
+        saved[id] = { ...now, at: Date.now(), since: was && was.state === now.state ? was.since : Date.now(), wasDown: Boolean(was && was.down), ...(id === 'antigravity' ? { modified: r.headers.get('last-modified') || undefined } : {}) };
         saved.answered = true;
       } catch { /* offline, or the page itself is down */ }
     }));
@@ -760,39 +835,70 @@ function alertService(id, t) {
   else if (s.ok && s.wasDown && Date.now() - s.since < 3600e3) notifyOnce(`service-${id}-${s.since}`, `${t.name} is working again`, 'Service is back to normal.', 'normal');
 }
 
-// Weekly limits chosen for single folders. Only Claude Code can stop at one, through its prompt hook.
-function applyFolderLimits(folders, t, state) {
-  const week = t.limits.find(l => l.label === 'Week' && !l.expired && l.from);
-  if (!week) return;
+// Each folder's share of the week, for every AI used in it, and the limits chosen for single folders. The add-on in each
+// tool reads both, and can stop new prompts there.
+function applyFolderLimits(folders, tools, state) {
+  const chosen = folderLimits(config);
   const cache = new Map();
-  const shares = insights.folderShares(state.files, 'claude', week.from, week.percent - week.base, f => projectOf(f, cache));
-  for (const f of folders) {
-    f.weekShare = Math.round((shares[f.path] || 0) * 10) / 10;
-    const limit = (config.projects || {})[f.path];
-    if (!limit) continue;
-    f.limit = { percent: limit.percent, stop: Boolean(limit.stop), reached: f.weekShare >= limit.percent };
-    if (f.limit.reached) notifyOnce(`folder-${crypto.createHash('sha1').update(f.path).digest('hex').slice(0, 10)}-${limit.percent}-${week.from}`, `${f.name} reached its folder limit`,
-      `${Math.round(f.weekShare)}% used, limit ${limit.percent}%.${limit.stop ? ' New prompts are blocked.' : ''}`);
+  for (const [id, t] of Object.entries(tools)) {
+    const week = longLimit(t);
+    if (!week) continue;
+    const shares = insights.folderShares(state.files, id, week.from, week.percent - week.base, f => projectOf(f, cache));
+    for (const f of folders) {
+      const own = f.by[id];
+      if (!own) continue;
+      own.weekShare = Math.round((shares[f.path] || 0) * 10) / 10;
+      const limit = (chosen[f.path] || {})[id];
+      if (!limit) continue;
+      own.limit = { percent: limit.percent, stop: Boolean(limit.stop), reached: own.weekShare >= limit.percent };
+      if (own.limit.reached) notifyOnce(`folder-${id === 'claude' ? '' : `${id}-`}${crypto.createHash('sha1').update(f.path).digest('hex').slice(0, 10)}-${limit.percent}-${week.from}`, `${f.name} reached its folder limit`,
+        `${t.name}: ${Math.round(own.weekShare)}% of your ${t.period} used, limit ${limit.percent}%.${limit.stop && hooked(id) ? ' New prompts are blocked.' : ''}`);
+    }
   }
 }
 
-// Draws Buddy for the widget and panel, which load pictures from files.
+// Antigravity's add-on is never asked about approvals, because an answer would count as yours. Its own records tell instead.
+function alertWaiting(sessions) {
+  for (const s of sessions) if (s.waiting && settings.ask && Date.now() - s.waiting > 10e3) notifyOnce(`ask-${s.tool}-${s.id}-${s.waiting}`, `${NAMES[s.tool]} needs your input`, `${s.name} (${s.folder})`);
+}
+
+// Buddy for every choice of AIs, like "claude+grok", because each display shows its own. The widget and panel load him from a file.
 function drawBuddy(tools) {
-  const live = Object.entries(tools).filter(([, t]) => t.installed && !t.dormant);
-  const make = list => { const m = insights.mood(list, settings.warnAt); return { ...m, svg: insights.buddySvg(m) }; };
-  const out = { all: make(live.map(([, t]) => t)) };
-  for (const [id, t] of live) out[id] = make([t]);
+  const live = Object.keys(tools).filter(id => tools[id].installed && !tools[id].dormant);
   const dir = path.join(DIRS.data, 'buddy');
-  const file = path.join(dir, `${crypto.createHash('sha1').update(out.all.svg).digest('hex').slice(0, 12)}.svg`);
-  if (!fs.existsSync(file)) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const used = new Set();
+  const make = ids => {
+    const m = insights.mood(ids.map(id => tools[id]), settings.warnAt);
+    const svg = insights.buddySvg(m);
     // The name changes with the picture, because the desktop caches pictures by name.
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const old = fs.readdirSync(dir).map(n => path.join(dir, n)).filter(f => { try { return Date.now() - fs.statSync(f).mtimeMs > 864e5; } catch { return false; } });
-    for (const f of old) fs.rmSync(f, { force: true });
-    fs.writeFileSync(file, out.all.svg, { mode: 0o600 });
-  }
-  out.all.file = file;
+    const file = path.join(dir, `${crypto.createHash('sha1').update(svg).digest('hex').slice(0, 12)}.svg`);
+    if (!used.has(file) && !fs.existsSync(file)) fs.writeFileSync(file, svg, { mode: 0o600 });
+    used.add(file);
+    return { ...m, svg, file };
+  };
+  const out = { all: make(live) };
+  for (let n = 1; n < 2 ** live.length; n++) { const ids = live.filter((_, i) => n & 2 ** i); out[ids.join('+')] = make(ids); }
+  const old = fs.readdirSync(dir).map(n => path.join(dir, n)).filter(f => { try { return !used.has(f) && Date.now() - fs.statSync(f).mtimeMs > 864e5; } catch { return false; } });
+  for (const f of old) fs.rmSync(f, { force: true });
   return out;
+}
+
+// The last reading, without what is no longer true: limits that have reset since, and who was working then.
+function aged(r, now = Date.now()) {
+  config = readJson(CONFIG, {});
+  r.settings = settings = readSettings(config);
+  for (const t of Object.values(r.tools)) {
+    for (const l of t.limits) if (l.resetsAt && l.resetsAt < now) Object.assign(l, { expired: true, level: null, forecast: null, lasts: null });
+    t.lasts = insights.staying(t, now);
+  }
+  if (now - Date.parse(r.generatedAt) > ACTIVE_MS) {
+    r.move = null;
+    for (const s of r.sessions) Object.assign(s, { busy: false, waiting: undefined });
+    for (const f of r.folders) for (const o of [f, ...Object.values(f.by)]) if (o.activeTools) o.activeTools = [];
+    markWorking(r.folders, []);
+  }
+  return Object.assign(r, { left: whatIsLeft(r.tools), buddy: drawBuddy(r.tools) });
 }
 
 function limitWeeks(tools, fromLogs, seen) {
@@ -847,7 +953,7 @@ function costs(tools, sessions, state) {
   const cache = new Map();
   const out = {};
   for (const [id, t] of Object.entries(tools)) {
-    const week = t.limits.find(l => l.label === 'Week' && !l.expired && l.from);
+    const week = longLimit(t);
     if (!week) continue;
     const list = insights.chatShares(state.files, id, week.from, week.percent - week.base);
     for (const s of sessions) if (s.tool === id) s.share = (list.find(c => c.id === s.id) || { share: 0 }).share;
@@ -887,8 +993,10 @@ function lastEvent(file) {
 function openSessions(state, gemini = {}) {
   const cache = new Map();
   const out = [];
+  // A chat can move on to another folder than the one it was started in: `at` is where it is now.
+  const newest = st => Object.entries((st && st.last) || {}).reduce((a, b) => (b[1] > a[1] ? b : a), [null, 0])[0];
   const push = (id, tool, name, cwd, busy, last, st, pid) => out.push({
-    id, tool, pid, name: name || 'Untitled', folder: path.basename(projectOf(cwd || HOME, cache)), path: cwd, busy: Boolean(busy), last: last || 0, lastLabel: last ? dayTime(last) : '',
+    id, tool, pid, name: name || 'Untitled', folder: path.basename(projectOf(cwd || HOME, cache)), path: cwd, at: projectOf(newest(st) || cwd || HOME, cache), busy: Boolean(busy), last: last || 0, lastLabel: last ? dayTime(last) : '',
     context: (st && st.ctx) || 0, contextMax: (st && st.ctxMax) || 0,
   });
   const find = (tool, end) => { const k = Object.keys(state.files).find(x => x.startsWith(`${tool}:`) && x.endsWith(end)); return k && state.files[k]; };
@@ -928,17 +1036,20 @@ function openSessions(state, gemini = {}) {
     const seen = summary ? lastEvent(path.join(path.dirname(summary), 'events.jsonl')) : null;
     const busy = Boolean(seen) && !/^turn_ended$/.test(seen.type) && Date.now() - Date.parse(seen.ts) < ACTIVE_MS;
     push(s.session_id, 'grok', about.generated_title || about.session_summary, s.cwd, busy, latest(st) || Date.parse(s.opened_at),
-      { ctx: size.contextTokensUsed, ctxMax: size.contextWindowTokens }, s.pid);
+      { ctx: size.contextTokensUsed, ctxMax: size.contextWindowTokens, last: st && st.last }, s.pid);
   }
 
   // Antigravity opens its latest chats again by itself, so one that hasn't been used for a day is left out.
   for (const c of antigravity.transcripts()) {
     const st = state.files[`antigravity:${c.id}`];
     const age = st ? Date.now() - latest(st) : Infinity;
-    if (!st || st.sub || age > 864e5 || !(process.platform === 'linux' ? antigravity.held(c.root, c.id) : age < 30 * 60e3)) continue;
-    push(c.id, 'antigravity', st.name, st.cwd, (gemini[c.id] || {}).busy && age < ACTIVE_MS, latest(st), st);
+    const pid = antigravity.held(c.root, c.id);
+    if (!st || st.sub || age > 864e5 || !(process.platform === 'linux' ? pid : age < 30 * 60e3)) continue;
+    const { busy, waiting } = gemini[c.id] || {};
+    push(c.id, 'antigravity', st.name, st.cwd, busy && !waiting && age < ACTIVE_MS, latest(st), st, antigravity.inTerminal(pid) ? pid : undefined);
+    if (waiting) out[out.length - 1].waiting = waiting;
   }
-  return out.sort((a, b) => b.busy - a.busy || b.last - a.last);
+  return out.sort((a, b) => Boolean(b.waiting) - Boolean(a.waiting) || b.busy - a.busy || b.last - a.last);
 }
 
 function toCsv(state) {
@@ -960,7 +1071,15 @@ function toCsv(state) {
 function finish(tools, state) {
   const file = path.join(DIRS.data, 'limit-history.json');
   const history = readJson(file, {});
-  for (const t of Object.values(tools)) for (const l of t.limits) l.name = limitName(l), l.short = l.label === 'Session (5h)' ? '5h' : l.label === 'Week' ? 'wk' : null;
+  const hours = insights.hourly(state.files);
+  const pace = insights.usualPace(hours);
+  const worth = history.worth = history.worth || {};
+  const due = [];
+  for (const t of Object.values(tools)) {
+    t.free = /^free/i.test(t.plan || '');
+    for (const l of t.limits) l.name = limitName(l), l.short = !l.main ? null : KINDS[l.label] ? KINDS[l.label][0] : l.label;
+    t.period = t.limits.some(l => l.short === 'mo') && !t.limits.some(l => l.short === 'wk') ? 'month' : 'week';
+  }
   for (const [id, t] of Object.entries(tools)) {
     t.extras = t.extras.filter(x => !x.key || !isDismissed(x.key));
     for (const x of t.extras) if (x.key) remind(t.name, x);
@@ -971,21 +1090,29 @@ function finish(tools, state) {
     for (const l of t.limits) {
       l.resetLabel = l.resetsAt ? dayTime(l.resetsAt) : l.resetText || null;
       l.resetShort = l.resetsAt ? shortTime(l.resetsAt) : l.resetLabel;
-      if (l.expired || l.idle || !l.resetsAt || !l.minutes) continue;
+      if (l.expired) continue;
+      const plan = `${id}|${(t.plan || '').toLowerCase()}|${l.label}`; // another plan, another size
+      const seen = l.short && (worth[plan] = worth[plan] || {});
+      if (l.idle || !l.resetsAt || !l.minutes) {
+        if (l.short && !l.percent) l.lasts = insights.lasting(l, null, {}, pace(id), seen);
+        continue;
+      }
       const key = `${id}:${l.label}`;
       const before = history[key] && { ...history[key] };
       const h = track(history, key, l, at);
       l.forecast = forecast(l, at, h);
-      if (l.label === 'Week') {
+      if (l.short) l.lasts = insights.lasting(l, h, hours[id] || {}, pace(id), seen);
+      if (isLong(l)) {
         Object.assign(l, { from: Math.max(l.resetsAt - l.minutes * 60e3, h.from), base: h.base, budget: insights.dailyBudget(l, h, Date.now(), settings[`budget${t.name}`]) });
         if (l.budget && l.budget.over && settings.budget) notifyOnce(`budget-${id}-${h.day.midnight}`, `${t.name}: daily budget reached`, `${l.budget.used}% used today, budget ${l.budget.budget}%.`, 'normal');
         // A new week, or a free reset during one, is worth celebrating.
         if (before && (h.resetsAt - before.resetsAt > 3 * 864e5 || (h.from && h.from !== before.from))) history.party = { key: `${id}-${h.resetsAt}-${h.from}`, name: t.name, at: Date.now() };
         remindUnused(id, t, l);
       }
-      alertLimit(id, t, l, h, tools);
+      due.push([id, t, l, h]);
       if (l.label === 'Week') addPeak(history, id, l.resetsAt, l.percent);
     }
+    t.lasts = insights.staying(t);
     if (id === 'claude') adviseReset(t);
     if (t.limitsAt) t.limitsAtLabel = dayTime(at);
     if (t.planEnds) {
@@ -998,12 +1125,14 @@ function finish(tools, state) {
     // Antigravity always reports limits, also when it is only installed.
     t.dormant = !(t.d30.input + t.d30.cached + t.d30.output) && (id === 'antigravity' || !t.limits.some(l => !l.expired));
   }
+  for (const [id, t, l, h] of due) alertLimit(id, t, l, h, tools); // after all, because it compares them
+  for (const k of Object.keys(worth)) if (!Object.keys(worth[k]).length) delete worth[k];
   writeJson(file, history);
   cleanMarks();
   return { limitWeeks: limitWeeks(tools, state.peaks || {}, history.peaks || {}), party: history.party && Date.now() - history.party.at < 864e5 ? history.party : null };
 }
 
-async function collect({ force = false } = {}) {
+async function collect({ force = false, showProgress = false } = {}) {
   config = readJson(CONFIG, {});
   settings = readSettings(config);
   const stateFile = path.join(DIRS.data, STATE);
@@ -1013,18 +1142,25 @@ async function collect({ force = false } = {}) {
   const old = state ? null : ['state-5.json', 'state-4.json', 'state-3.json', 'state-2.json', 'state.json'].map(f => readJson(path.join(DIRS.data, f), null)).find(Boolean);
   state = state || { version: VERSION, files: {} };
   const claudePending = fs.existsSync(DIRS.claude) ? cachedCheck('claude', force, checkClaude) : null;
-  const servicesPending = checkServices(['claude', 'codex'].filter(id => fs.existsSync(DIRS[id])));
+  // Only for tools that are in use.
+  const lately = id => Object.entries(state.files).some(([k, st]) => k.startsWith(`${id}:`) && Object.values(st.last || {}).some(t => Date.now() - t < 30 * 864e5));
+  const servicesPending = checkServices(Object.keys(STATUS_URL).filter(lately));
   const codexPending = fs.existsSync(DIRS.codex) ? cachedCheck('codex', force, checkCodex) : null;
 
   const geminiPending = antigravity.installed() ? cachedCheck('antigravity', force, checkAntigravity) : null;
 
   const isJsonl = n => n.endsWith('.jsonl');
   const claudeRoot = path.join(DIRS.claude, 'projects');
-  scanLogs(state, 'claude', walk(claudeRoot, isJsonl), f => path.relative(claudeRoot, f).split(path.sep).join('/'), claudeLine);
-  const codexFiles = ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), isJsonl));
-  scanLogs(state, 'codex', codexFiles, f => path.basename(f), codexLine);
+  const kept = [['claude', walk(claudeRoot, isJsonl), f => path.relative(claudeRoot, f).split(path.sep).join('/'), claudeLine],
+    ['codex', ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), isJsonl)), f => path.basename(f), codexLine]];
+  if (showProgress) {
+    const toRead = (key, f) => { try { return Math.max(0, fs.statSync(f).size - ((state.files[key] || {}).offset || 0)); } catch { return 0; } };
+    progress.all = kept.reduce((n, [tool, files, keyOf]) => n + files.reduce((m, f) => m + toRead(`${tool}:${keyOf(f)}`, f), 0), 0);
+  }
+  for (const [tool, files, keyOf, onLine] of kept) scanLogs(state, tool, files, keyOf, onLine);
   scanGrok(state);
   const gemini = scanAntigravity(state);
+  if (showProgress) process.stderr.write('progress 100\n');
   if (old && old.files) {
     for (const [k, st] of Object.entries(old.files)) if (!state.files[k]) state.files[k] = st;
     for (const k of ['codexLimits', 'grokLimits']) if (!state[k] && old[k]) state[k] = old[k];
@@ -1051,7 +1187,7 @@ async function collect({ force = false } = {}) {
   if (state.grokLimits) {
     const g = state.grokLimits;
     const resetsAt = Date.parse(g.end);
-    Object.assign(tools.grok, { plan: g.plan, limitsAt: g.at, limits: [{ label: g.weekly ? 'Week' : 'Period', percent: g.percent, minutes: g.weekly ? 10080 : null, resetsAt, expired: resetsAt < now }] });
+    Object.assign(tools.grok, { plan: g.plan, limitsAt: g.at, extras: typeof g.credits === 'number' ? [{ label: 'Credits', value: g.credits ? 'available, see /usage in Grok' : 'none', none: !g.credits }] : [], limits: [{ label: g.weekly ? 'Week' : 'Month', main: true, percent: g.percent, minutes: g.weekly ? 10080 : (g.start && Math.round((resetsAt - Date.parse(g.start)) / 60e3)) || MONTH, resetsAt, expired: resetsAt < now }] });
   }
   if (geminiPending) {
     const g = await geminiPending;
@@ -1080,46 +1216,58 @@ async function collect({ force = false } = {}) {
     }
     t.why.branch = branches;
   }
-  applyFolderLimits(folders, tools.claude, state);
+  applyFolderLimits(folders, tools, state);
   weeklySummary(tools, folders);
   for (const t of Object.values(tools)) {
-    t.room = t.limits.filter(l => l.short && !l.expired).map(l => `${Math.max(0, Math.round(100 - l.percent))}% of ${l.short === '5h' ? '5h' : 'week'} left`).join(', ');
+    const of = { wk: 'week', mo: 'month' };
+    t.room = [...t.limits.filter(l => l.short && !l.expired).map(l => `${Math.max(0, Math.round(100 - l.percent))}% of ${of[l.short] || l.short} left`), t.lasts && t.lasts.text].filter(Boolean).join(', ');
   }
   const autoCompact = compacting.status();
-  for (const [id, a] of Object.entries(autoCompact)) a.savings = id === 'grok' ? null : insights.savings(state.files, id, a.at === null ? null : a.since);
+  for (const [id, a] of Object.entries(autoCompact)) a.savings = insights.savings(state.files, id, a.at === null ? null : a.since);
+  if (autoCompact.grok) {
+    // Grok takes a percentage of what its model can hold, so 200K tokens depends on the model used last.
+    const newest = Object.entries(state.files).filter(([k, st]) => k.startsWith('grok:') && st.ctxMax && st.last).sort(([, a], [, b]) => Math.max(...Object.values(b.last)) - Math.max(...Object.values(a.last)))[0];
+    autoCompact.grok.max = newest ? newest[1].ctxMax : 500e3;
+    autoCompact.grok.suggest = Math.max(20, Math.min(95, Math.round(200e3 / autoCompact.grok.max * 100)));
+  }
   const sessions = openSessions(state, gemini);
+  markWorking(folders, sessions);
   markLongChats(sessions);
+  alertWaiting(sessions);
   const weeks = costs(tools, sessions, state);
-  const tipList = insights.tips(state.files, { claude: tools.claude, codex: tools.codex }, autoCompact).filter(t => !(config.hiddenTips || []).includes(t.id));
+  const tipList = insights.tips(state.files, tools, autoCompact).filter(t => !(config.hiddenTips || []).includes(t.id));
   weeklyTip(tipList);
   for (const [id, t] of Object.entries(tools)) {
-    t.fit = t.dormant ? null : insights.planFit(limitWeeks[id] || [], t.name);
+    t.fit = t.dormant ? null : insights.planFit(limitWeeks[id] || [], t.name, t.free);
     if (t.fit && t.fit.fit !== 'good' && settings.planCheck) notifyOnce(`plan-${id}-${dayOf(now).slice(0, 7)}`, 'Monthly plan check', t.fit.text, 'normal');
   }
   // Offered only for chats in use, so a limit reached hours ago doesn't come up again.
   const move = !settings.switch ? null : Object.keys(tools).map(id => insights.switchTo(tools, id, settings.urgentAt)).find(Boolean) || null;
   if (move) Object.assign(move, { key: `switch-${move.from}-${move.resetsAt}`, chats: sessions.filter(s => s.tool === move.from && (s.busy || now - s.last < 3600e3)).map(s => s.id) });
+  const first = !fs.existsSync(LATEST); // adding up all sizes takes seconds, so the very first result doesn't wait for it
   const hooks = { claude: hooked('claude'), codex: hooked('codex'), grok: hooked('grok'), antigravity: hooked('antigravity') };
   const result = {
     app: APP, build: BUILD, hiddenTips: (config.hiddenTips || []).length, generatedAt: new Date().toISOString(), updatedLabel: dayTime(now), tools, folders, limitWeeks,
     left: whatIsLeft(tools), sessions, company: { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI', antigravity: 'Google' }, party: settings.party ? party : null, buddy: drawBuddy(tools),
     costs: weeks, tips: tipList, move, setup: { done: Boolean(config.setupDone || hooks.claude || hooks.codex || hooks.grok || hooks.antigravity), ...hooks },
-    settings, storage: storage(Object.fromEntries(Object.entries(tools).map(([id, t]) => [id, t.bin])), force), autoCompact, folderLimits: Object.entries(config.projects || {}).map(([p, l]) => {
+    settings, storage: first ? null : storage(Object.fromEntries(Object.entries(tools).map(([id, t]) => [id, t.bin])), force), autoCompact, folderLimits: Object.entries(folderLimits(config)).flatMap(([p, by]) => Object.entries(by).filter(([id]) => tools[id]).map(([id, l]) => {
       const f = folders.find(x => x.path === p);
-      return { path: p, name: path.basename(p), percent: l.percent, stop: Boolean(l.stop), used: f ? f.weekShare : 0 };
-    }),
+      return { path: p, tool: id, name: path.basename(p), percent: l.percent, stop: Boolean(l.stop), used: (f && f.by[id] && f.by[id].weekShare) || 0 };
+    })),
   };
-  writeJson(path.join(DIRS.data, 'latest.json'), result);
+  writeJson(LATEST, result);
   return result;
 }
 
-module.exports = { STATE, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv };
+module.exports = { STATE, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv, claudeWindow, limitName, markWorking, aged };
 if (require.main === module) {
   const has = f => process.argv.includes(f);
-  const latest = has('--force') || has('--fresh') || has('--csv') ? null : readJson(path.join(DIRS.data, 'latest.json'), null);
+  const kept = readJson(LATEST, null);
+  const latest = has('--force') || has('--fresh') || has('--csv') || !kept || kept.build !== BUILD ? null : kept;
   // The widget, panel icon and every VS Code window share one result, so the logs are read once a minute.
   const age = latest ? Date.now() - Date.parse(latest.generatedAt) : Infinity;
-  (latest && latest.build === BUILD && age >= 0 && age < 45e3 ? Promise.resolve(latest) : collect({ force: has('--force') }))
+  // --saved: the last reading, however old, or null. It is there at once, while asking each AI for its limits takes seconds.
+  (has('--saved') ? Promise.resolve(latest && aged(latest)) : latest && age >= 0 && age < 45e3 ? Promise.resolve(latest) : collect({ force: has('--force'), showProgress: has('--progress') }))
     .then(r => process.stdout.write(has('--csv') ? toCsv(readJson(path.join(DIRS.data, STATE), { files: {} })) : JSON.stringify(r) + '\n'))
     .catch(e => { console.error(e.message); process.exitCode = 1; });
 }

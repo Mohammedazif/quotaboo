@@ -27,7 +27,7 @@ const has = file => { try { return slashes(fs.readFileSync(file, 'utf8').replace
 const wanted = (tool, file) => (!only || only === tool) && (!process.argv.includes('--update') || has(file));
 if (remove && !only) {
   const { setCompact } = require(fs.existsSync(path.join(__dirname, 'compact.js')) ? './compact.js' : '../compact.js');
-  for (const tool of ['claude', 'codex', 'grok']) setCompact(tool, null);
+  for (const tool of ['claude', 'codex', 'grok', 'antigravity']) setCompact(tool, null);
 }
 
 // Saves a copy before the first change to a file that isn't ours.

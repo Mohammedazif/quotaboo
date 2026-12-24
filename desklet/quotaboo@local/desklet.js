@@ -1,3 +1,4 @@
+const Clutter = imports.gi.Clutter;
 const St = imports.gi.St;
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
@@ -22,6 +23,7 @@ class QuotaBooDesklet extends Desklet.Desklet {
     constructor(metadata, deskletId) {
         super(metadata, deskletId);
         this.setHeader('QuotaBoo');
+        this._folder = metadata.path;
         this._script = metadata.path + '/collector.js';
         this._timer = 0;
         this._removed = false;
@@ -32,13 +34,13 @@ class QuotaBooDesklet extends Desklet.Desklet {
         for (let key of ['show-claude', 'show-codex', 'show-grok', 'show-antigravity', 'width', 'font-size', 'opacity', 'show-tokens', 'show-forecast', 'show-offers', 'show-advice', 'show-working', 'show-buddy', 'show-budget'])
             this.settings.bind(key, 'opt_' + key.replace('-', '_'), () => this._applySettings());
         this._applySettings();
-        this._message('Reading usage…');
+        this._loading();
     }
 
     // Cinnamon paints a red box behind a desklet while its settings are open, which hides the real colours.
     highlight() {}
 
-    on_desklet_added_to_desktop() { this._refresh(); }
+    on_desklet_added_to_desktop() { this._refresh(true); }
 
     on_desklet_removed() {
         this._removed = true;
@@ -59,19 +61,34 @@ class QuotaBooDesklet extends Desklet.Desklet {
         this._box.add_child(new St.Label({ text }));
     }
 
-    _refresh() {
+    // Until the first reading is there. That takes some seconds, because each AI is asked for its limits.
+    _loading() {
+        this._box.destroy_all_children();
+        let row = new St.BoxLayout({ width: px(this.opt_width), style: 'spacing: 12px; padding: 6px 0;' });
+        let ghost = new St.Icon({ gicon: new Gio.FileIcon({ file: Gio.File.new_for_path(`${this._folder}/icon.png`) }), icon_size: 48 });
+        // Buddy floats up and down meanwhile.
+        ghost.connect('notify::mapped', () => {
+            if (ghost.mapped) ghost.ease({ translation_y: -px(6), duration: 800, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE, repeatCount: -1, autoReverse: true });
+        });
+        row.add(ghost, { y_fill: false, y_align: St.Align.MIDDLE });
+        row.add(new St.Label({ text: 'Reading your usage…' }), { expand: true, y_fill: false, y_align: St.Align.MIDDLE });
+        this._box.add_child(row);
+    }
+
+    // saved: shows the last reading at once, then gets a new one.
+    _refresh(saved) {
         try {
             let node = GLib.find_program_in_path('node');
             if (!node) throw new Error('Node.js not found');
-            let proc = Gio.Subprocess.new([node, this._script], Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+            let proc = Gio.Subprocess.new([node, this._script, ...(saved ? ['--saved'] : [])], Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
             proc.communicate_utf8_async(null, null, (p, res) => {
                 if (this._removed) return;
                 try {
                     let [, out] = p.communicate_utf8_finish(res);
-                    this._data = JSON.parse(out);
-                    this._render(this._data);
+                    let data = JSON.parse(out);
+                    if (data) this._render(this._data = data);
                 } catch (e) { this._message('Could not load usage'); global.logError(e); }
-                this._schedule();
+                if (saved) this._refresh(); else this._schedule();
             });
         } catch (e) { this._message(e.message); this._schedule(); }
     }
@@ -98,10 +115,10 @@ class QuotaBooDesklet extends Desklet.Desklet {
 
     _render(data) {
         this._box.destroy_all_children();
-        if (this.opt_show_buddy) this._buddy(data.buddy.all);
-        for (let id in data.tools) {
+        let ids = Object.keys(data.tools).filter(id => data.tools[id].installed && !data.tools[id].dormant && this['opt_show_' + id]);
+        if (this.opt_show_buddy) this._buddy(data.buddy[ids.join('+')] || data.buddy.all);
+        for (let id of ids) {
             let t = data.tools[id];
-            if (!t.installed || t.dormant || !this['opt_show_' + id]) continue;
             this._line(t.name, this.opt_show_tokens ? short(t.today.input + t.today.output) + ' tokens today' : '', 'font-weight: bold; padding-top: 4px;');
             if (t.service && !t.service.ok) this._line(`⚠ ${t.name} is ${t.service.text}`, '', 'color: #fbb315;');
             let live = t.limits.filter(l => !l.expired);
@@ -114,21 +131,22 @@ class QuotaBooDesklet extends Desklet.Desklet {
                 this._box.add_child(track);
             }
             if (this.opt_show_budget) for (let l of live) if (l.budget) this._line('Today', `${l.budget.used}% of ${l.budget.budget}% budget`, l.budget.over ? 'color: #fbb315;' : 'color: #cccccc;');
-            if (this.opt_show_forecast) for (let l of live) if (l.forecast && l.forecast.over) this._line(`⚠ ${l.short === '5h' ? '5-hour' : 'Weekly'} ${l.percent >= 100 ? 'limit' : 'runs out'}`, l.forecast.short.replace(/^.*run out |^limit /, ''), 'color: #fbb315;');
+            if (this.opt_show_forecast) for (let l of live) if (l.forecast && l.forecast.over) this._line(`⚠ ${(l.name || l.label).replace(' limit', '')} ${l.percent >= 100 ? 'limit' : 'runs out'}`, l.forecast.short.replace(/^.*run out |^limit /, ''), 'color: #fbb315;');
             if (this.opt_show_offers) for (let x of t.extras) if (!x.none) this._line(x.label, x.value, 'color: #efefef;');
         }
         if (this.opt_show_advice && data.left) for (let [label, items] of data.left.lines.map(l => [l.label, l.items.filter(x => this['opt_show_' + x.id])]).filter(([, items]) => items.length > 1)) {
             // Three or more don't fit beside the label.
-            this._line(label, items.length < 3 ? items.map(x => `${x.name} ${x.left}%`).join(' · ') : '', 'color: #cccccc;');
-            if (items.length > 2) for (let x of items) this._line('    ' + x.name, `${x.left}%`, 'color: #cccccc;');
+            this._line(label, items.length < 3 ? items.map(x => `${x.name} ${x.value}`).join(' · ') : '', 'color: #cccccc;');
+            if (items.length > 2) for (let x of items) this._line('    ' + x.name, x.value, 'color: #cccccc;');
         }
         if (this.opt_show_working) {
             let shown = id => this['opt_show_' + id];
             let names = ids => ids.filter(shown).map(id => data.tools[id].name).join(', ');
-            let active = data.folders.filter(f => f.activeTools.some(shown)).slice(0, 4);
+            let working = f => f.working.some(shown);
+            let active = data.folders.filter(f => f.activeTools.some(shown)).sort((a, b) => working(b) - working(a)).slice(0, 4);
             let recent = active.length ? null : data.folders.find(f => f.tools.some(shown));
-            if (active.length || recent) this._line(active.length ? 'Working now' : 'Last worked in', '', 'font-weight: bold; padding-top: 4px;');
-            for (let f of active) this._line(f.name, names(f.activeTools), 'color: #cccccc;');
+            if (active.length || recent) this._line(active.some(working) ? 'Working now' : active.length ? 'Used recently' : 'Last worked in', '', 'font-weight: bold; padding-top: 4px;');
+            for (let f of active) this._line(f.name, working(f) ? `● ${names(f.working)}` : f.agoLabel, 'color: #cccccc;');
             if (recent) this._line(recent.name, recent.lastLabel, 'color: #cccccc;');
         }
     }

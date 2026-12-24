@@ -8,7 +8,7 @@ const path = require('path');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quotaboo-'));
 const linux = process.platform === 'linux';
 Object.assign(process.env, { QUOTABOO_GEMINI_DIR: `${root}/gemini`, HOME: root, USERPROFILE: root, TMPDIR: `${root}/tmp`, ...(linux ? {} : { QUOTABOO_SILENT: '1' }), CLAUDE_CONFIG_DIR: `${root}/claude`, CODEX_HOME: `${root}/codex`, GROK_HOME: `${root}/grok`, QUOTABOO_DATA_DIR: `${root}/data`, QUOTABOO_OFFLINE: '1' });
-const { shortTime, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, toCsv } = require('../collector.js');
+const { shortTime, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, toCsv, claudeWindow, limitName, markWorking } = require('../collector.js');
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 // Alerts from made-up data must never reach the real desktop.
@@ -207,6 +207,10 @@ test('what is left: compares like with like', () => {
   assert.strictEqual(r.note, null);
   assert.strictEqual(whatIsLeft({ claude: tool('Claude', 29, 100), codex: tool('Codex', 46, 3) }).note, 'Claude is at its limit until Y');
   assert.strictEqual(whatIsLeft({ claude: tool('Claude', 29, 36), grok: tool('Grok', 0, 0, { dormant: true }) }), null);
+  // Percentages of different plans can't be compared, so once it is known, how long each lasts.
+  const lasts = (hours, short) => ({ lasts: { hours, short } });
+  assert.deepStrictEqual(texts(whatIsLeft({ claude: tool('Claude', 60, 72, lasts(1.2, '~1 h')), codex: tool('Codex', 67, 49, lasts(1.5, '~1.5 h')), grok: tool('Grok', 8, 0, lasts(0.3, '~20 min')), antigravity: tool('Antigravity', 0, 0) })),
+    ['Work left: Codex ~1.5 h · Claude ~1 h · Grok ~20 min']);
 });
 
 test('limit is back: only after it was used up, and once', { skip: !linux }, () => {
@@ -251,6 +255,121 @@ test('buddy: worried when one tool runs low, asleep only when all are used up', 
     [['happy', 70], ['worried', 80], ['worried', 80], ['asleep', 0], ['happy', 100]]);
 });
 
+test('headline: judges by how long the rest lasts on each plan, never by a percentage alone', () => {
+  const t = (name, percent, hours, over) => ({ name, limits: [{ short: 'wk', percent, forecast: { over } }], lasts: hours && { hours, text: `about ${hours} h of work` } });
+  const say = (...a) => insights.mood(a).text;
+  assert.deepStrictEqual([say(t('A', 8, 0.5)), say(t('A', 8)), say(t('A', 8), t('B', 30)), say(t('A', 60, 20)), say(t('A', 8, 4)), say(t('A', 8, 0.5), t('B', 60, 2)),
+    say(t('A', 40, 20, true)), say(t('A', 40, 20, true), t('B', 40, 9, true), t('C', 5, 50)), say(t('A', 40, 2, true), t('B', 40, 2, true), t('C', 40, 2, true)), say(t('A', 100), t('B', 8, 0.5), t('C', 60, 4))],
+  ['About 0.5 h of work left', '92% left', 'A has 92% left', 'Plenty left', 'Enough left', 'B has about 2 h of work left',
+    'A may run out early', 'A and B may run out early', '3 AIs may run out early', 'A is used up. C has 40% left']);
+  assert.strictEqual(insights.mood([t('A', 8, 0.5), t('B', 60, 4)]).level, 40); // the tank shows the one that lasts longest
+});
+
+test('how long it lasts: measured from your use, remembered per window, and rough numbers are left out', () => {
+  const now = new Date(2026, 5, 10, 12, 30).getTime();
+  const by = { '2026-06-10 09': 9e5, '2026-06-10 11': 4e5, '2026-06-10 12': 1e5 };
+  const l = (percent, more) => ({ percent, minutes: 300, resetsAt: new Date(2026, 5, 10, 16, 0).getTime(), ...more });
+  const h = () => ({ resetsAt: l(0).resetsAt, from: 0, base: 0 });
+  const seen = {};
+  // 500K used since 11:00 is 10%, so 90% is worth 4.5M: 9 hours at 500K an hour.
+  assert.deepStrictEqual(insights.lasting(l(10), h(), by, 5e5, seen, now), { hours: 9, text: 'about 9 h of work', short: '~9 h' });
+  assert.deepStrictEqual(seen, { [l(0).resetsAt]: 5e4 });
+  assert.strictEqual(insights.lasting(l(4), h(), by, 5e5, {}, now), null); // too little to tell
+  assert.strictEqual(insights.lasting(l(0.4, { exact: 0.4484 }), h(), by, 5e5, {}, now), null);
+  assert.strictEqual(insights.lasting(l(2, { exact: 2 }), h(), by, 5e5, {}, now).hours, 49);
+  assert.strictEqual(insights.lasting(l(0), null, {}, 5e5, seen, now).hours, 10); // a new window uses what earlier ones were worth
+  assert.strictEqual(insights.lasting(l(100), h(), by, 5e5, seen, now), null);
+  // From the first reading on it is exact, whatever was used elsewhere before.
+  const mem = h();
+  insights.lasting(l(40), mem, by, 5e5, {}, now);
+  assert.strictEqual(insights.lasting(l(50), mem, { ...by, '2026-06-10 12': 6e5 }, 5e5, {}, now).hours, 3.75); // 50% at 50K each, at this window's faster pace
+});
+
+test('how long you can go on: until the first limit that runs out before it resets', () => {
+  const l = (hours, reset) => ({ short: '5h', lasts: { hours }, resetsAt: reset * h });
+  const go = (...limits) => (insights.staying({ limits }, 0) || {}).hours;
+  assert.deepStrictEqual([go(l(1, 3), l(40, 90)), go(l(6, 3), l(40, 30)), go(l(6, 3), l(4, 30)), go({ short: 'wk' })], [1, 40, 4, undefined]);
+  const pace = insights.usualPace({ a: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`2026-06-0${1 + (i % 9)} ${10 + i}`, i + 1])), b: { '2026-06-01 09': 500 } }, new Date(2026, 5, 9).getTime());
+  assert.deepStrictEqual([pace('a'), pace('b'), insights.usualPace({ a: { '2026-06-01 09': 5 } }, new Date(2026, 5, 9).getTime())('a')], [6, 7, null]);
+});
+
+test('kinds of limits: a plan can have a 5-hour, daily, weekly or monthly one, or only some', () => {
+  const kind = min => { const w = codexWindow({ used_percent: 10, window_minutes: min, resets_at: 9999999999 }, ts); return [w.label, limitName(w)]; };
+  assert.deepStrictEqual([300, 299, 1440, 10080, 43200, 44640, 4320, 180].map(kind), [['Session (5h)', '5-hour limit'], ['Session (5h)', '5-hour limit'], ['Day', 'Daily limit'], ['Week', 'Weekly limit'],
+    ['Month', 'Monthly limit'], ['Month', 'Monthly limit'], ['3-day', '3-day limit'], ['3-hour', '3-hour limit']]);
+  assert.strictEqual(limitName(codexWindow({ name: 'Mini', used_percent: 1, window_minutes: 10080, resets_at: 9999999999 }, ts)), 'Mini Week');
+  assert.deepStrictEqual(parseClaudeUsage('Current month: 23% used · resets Dec 29, 2:30am (Asia/Kolkata)').map(l => limitName(claudeWindow(l, ts))), ['Monthly limit']);
+});
+
+test('plans with other limits: a monthly plan and one with only a 5-hour limit work everywhere', { skip: !linux }, () => {
+  const soon = Date.now() + 2 * h;
+  const run = (name, windows) => {
+    const dir = `${root}/${name}`;
+    const line = (id, min) => ({ type: 'event_msg', timestamp: new Date(Date.now() - min * 60e3).toISOString(), payload: { type: 'token_count', info: { total_token_usage: { total_tokens: id }, last_token_usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 0 } } } });
+    put(`${dir}/codex/sessions/r.jsonl`, lines([{ timestamp: ts, type: 'session_meta', payload: { id: 'r', cwd: '/srv/one' } }, line(1, 3), line(2, 2)]));
+    put(`${dir}/data/codex-limits.json`, JSON.stringify({ tried: Date.now(), at: ts, plan: 'free', windows }));
+    put(`${dir}/data/claude-limits.json`, JSON.stringify({ limits: [], tried: Date.now() }));
+    const out = require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../collector.js')], { env: { ...process.env, QUOTABOO_SILENT: '1', CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_GEMINI_DIR: `${dir}/gemini`, QUOTABOO_DATA_DIR: `${dir}/data` } });
+    return JSON.parse(out);
+  };
+  const month = run('month', [{ name: '', used_percent: 20, window_minutes: 43200, resets_at: (Date.now() + 10 * 24 * h) / 1000 }]);
+  const m = month.tools.codex;
+  assert.deepStrictEqual([m.free, m.period, m.limits[0].short, m.limits[0].name, m.room], [true, 'month', 'mo', 'Monthly limit', '80% of month left']);
+  assert.deepStrictEqual([m.limits[0].budget.budget > 0, month.folders[0].by.codex.weekShare, month.costs.codex.length], [true, 20, 1]);
+  const day = run('hours', [{ name: '', used_percent: 20, window_minutes: 300, resets_at: soon / 1000 }]);
+  const f = day.tools.codex;
+  assert.deepStrictEqual([f.limits.map(l => l.short), f.room, f.limits[0].budget, day.folders[0].by.codex.weekShare, day.costs.codex, day.buddy.codex.text], [['5h'], '80% of 5h left', undefined, undefined, undefined, '80% left']);
+});
+
+test('saved reading: shown at once, without what is no longer true', { skip: !linux }, () => {
+  const dir = `${root}/kept`;
+  for (const n of ['claude', 'codex']) put(`${dir}/data/${n}-limits.json`, JSON.stringify({ tried: Date.now(), ...(n === 'codex' ? { at: ts, plan: 'plus', windows: [{ name: '', used_percent: 90, window_minutes: 300, resets_at: (Date.now() + h) / 1000 }, { name: '', used_percent: 40, window_minutes: 10080, resets_at: (Date.now() + 50 * h) / 1000 }] } : {}) }));
+  put(`${dir}/codex/sessions/r.jsonl`, lines([{ timestamp: ts, type: 'session_meta', payload: { id: 'r', cwd: '/srv/one' } }, { type: 'event_msg', timestamp: ts, payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 1 }, last_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 0 } } } }]));
+  const env = { ...process.env, QUOTABOO_SILENT: '1', CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_GEMINI_DIR: `${dir}/gemini`, QUOTABOO_DATA_DIR: `${dir}/data` };
+  const run = (...args) => require('child_process').spawnSync(process.execPath, [path.resolve(__dirname, '../collector.js'), ...args], { env, encoding: 'utf8' });
+  assert.strictEqual(JSON.parse(run('--saved').stdout), null);
+  const first = run('--progress');
+  assert.match(first.stderr, /^(progress \d+\n)*progress 100\n$/);
+  assert.strictEqual(JSON.parse(first.stdout).buddy.all.text, 'Codex is running low: 10% left');
+  const file = `${dir}/data/latest-2.json`;
+  const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepStrictEqual(old.folders[0].activeTools, ['codex']);
+  const reset = l => ({ ...l, ...(l.short === '5h' ? { resetsAt: Date.now() - 60e3 } : {}) });
+  fs.writeFileSync(file, JSON.stringify({ ...old, generatedAt: new Date(Date.now() - 3 * h).toISOString(), tools: { ...old.tools, codex: { ...old.tools.codex, limits: old.tools.codex.limits.map(reset) } } }));
+  const now = JSON.parse(run('--saved').stdout);
+  assert.deepStrictEqual([now.tools.codex.limits.map(l => Boolean(l.expired)), now.buddy.all.text, now.folders[0].activeTools, now.folders[0].working], [[true, false], '60% left', [], []]);
+});
+
+test('start-up: Buddy loads the first time, later the last reading shows at once', { skip: !linux }, async () => {
+  const dir = `${root}/start`;
+  const windows = [{ name: '', used_percent: 40, window_minutes: 10080, resets_at: (Date.now() + 50 * h) / 1000 }];
+  for (const n of ['claude', 'codex']) put(`${dir}/data/${n}-limits.json`, JSON.stringify({ tried: Date.now() + h, ...(n === 'codex' ? { at: ts, plan: 'plus', windows } : {}) }));
+  put(`${dir}/data/config.json`, JSON.stringify({ setupDone: true, status: false }));
+  put(`${dir}/codex/sessions/r.jsonl`, lines([{ timestamp: ts, type: 'session_meta', payload: { id: 'r', cwd: '/srv/one' } }, { type: 'event_msg', timestamp: ts, payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 1 }, last_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 0 } } } }]));
+  const env = { ...process.env, QUOTABOO_SILENT: '1', CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_GEMINI_DIR: `${dir}/gemini`, QUOTABOO_DATA_DIR: `${dir}/data` };
+  const start = wait => new Promise((resolve, reject) => require('child_process').execFile(process.execPath, [path.join(__dirname, 'start-extension.js'), String(wait)], { env }, (err, out) => (err ? reject(err) : resolve(out.trim().split('\n')))));
+  assert.deepStrictEqual(await start(0), ['Buddy is loading', 'progress false', 'progress true', 'new: 60% left, sizes false, bar $(graph) Codex wk 40%', 'new: 60% left, sizes true, bar $(graph) Codex wk 40%']);
+  // Three hours later, with a limit check that has a different answer.
+  const file = `${dir}/data/latest-2.json`;
+  const old = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...old, generatedAt: new Date(Date.now() - 3 * h).toISOString() }));
+  put(`${dir}/data/codex-limits.json`, JSON.stringify({ tried: Date.now() + h, at: ts, plan: 'plus', windows: [{ ...windows[0], used_percent: 45 }] }));
+  for (const wait of [0, 1500]) { // the page is ready before or after the data
+    const steps = await start(wait);
+    if (!wait) assert.deepStrictEqual(steps.filter(s => !/^progress/.test(s)), ['Buddy is loading', 'saved: 60% left, sizes true, bar $(graph) Codex wk 40%', 'new: 55% left, sizes true, bar $(graph) Codex wk 45%']);
+    else assert.deepStrictEqual(steps, ['Buddy is loading', 'new: 55% left, sizes true, bar $(graph) Codex wk 45%']);
+  }
+});
+
+test('working now: only where an AI is replying at this moment, others say when', () => {
+  const now = Date.now();
+  const own = last => ({ last, lastLabel: 'earlier' });
+  const folders = [{ path: '/a', last: now, lastLabel: 'x', activeTools: ['claude'], by: { claude: own(now), codex: own(now - 5 * h) } }, { path: '/b', last: now - 4 * 60e3, lastLabel: 'y', activeTools: ['codex'], by: { codex: own(now - 4 * 60e3) } }];
+  markWorking(folders, [{ tool: 'claude', at: '/a', busy: true }, { tool: 'codex', at: '/a', busy: true }, { tool: 'codex', at: '/b', busy: false }]);
+  assert.deepStrictEqual(folders.map(f => [f.working, f.activeTools, f.agoLabel]), [[['claude', 'codex'], ['claude', 'codex'], '1 min ago'], [[], ['codex'], '4 min ago']]);
+  assert.strictEqual(folders[0].by.codex.agoLabel, 'earlier');
+});
+
 test('where it went: folder shares count only this week, and split the used percentage', () => {
   const now = Date.now();
   const st = {};
@@ -269,10 +388,23 @@ test('service status: the worst of the parts that matter', () => {
   assert.deepStrictEqual([s(['Codex API', 'partial_outage'], ['CLI', 'operational']).down, s(['CLI', 'degraded_performance']).down, s(['Sora', 'operational'])], [true, false, null]);
 });
 
+test('service status: Grok and Antigravity from lists of open incidents', () => {
+  const item = (title, ...c) => `<item><title>${title}</title>${c.map(x => `<category>${x}</category>`).join('')}</item>`;
+  const grok = (...items) => { const s = insights.serviceState('grok', `<?xml version="1.0"?><rss version="2.0">${items.join('')}</rss>`); return [s.state, s.down]; };
+  assert.deepStrictEqual(grok(item('[Grok Build: Terminal UI] Down', 'outage', 'resolved'), item('[Grok Bot] Down', 'outage', 'investigating')), ['operational', false]);
+  assert.deepStrictEqual(grok(item('[Grok Build: Terminal UI] Slow', 'disruption', 'monitoring')), ['disruption', false]);
+  assert.deepStrictEqual(grok(item('[Grok API: Chat (Global, api.x.ai)] Errors', 'outage', 'investigating'), item('[Grok API: Chat] Slow', 'disruption', 'monitoring')), ['outage', true]);
+  assert.strictEqual(insights.serviceState('grok', '<html>Not the feed</html>'), null);
+  const google = (...list) => insights.serviceState('antigravity', list.map(([title, status_impact, end]) => ({ affected_products: [{ title }], status_impact, end }))).text;
+  assert.strictEqual(google(['Vertex Gemini API', 'SERVICE_OUTAGE', '2026-02-27T14:35:00+00:00'], ['Cloud SQL', 'SERVICE_OUTAGE']), 'working normally');
+  assert.strictEqual(google(['Vertex Gemini API', 'SERVICE_OUTAGE']), 'possibly down (Google Cloud reports an outage)');
+  assert.strictEqual(insights.serviceState('antigravity', { error: 1 }), null);
+});
+
 test('unused week and new week: reminded once, celebrated for a day', { skip: !linux }, () => {
   const now = by - 300 * h;
   const dir = `${root}/u1`;
-  const at = (hours, used_percent, end) => { const s = runAt(now + hours * h, dir, { windows: [{ name: '', used_percent, window_minutes: 10080, resets_at: (now + end * h) / 1000 }] }); return [s.length, Boolean(JSON.parse(fs.readFileSync(`${dir}/data/latest.json`)).party)]; };
+  const at = (hours, used_percent, end) => { const s = runAt(now + hours * h, dir, { windows: [{ name: '', used_percent, window_minutes: 10080, resets_at: (now + end * h) / 1000 }] }); return [s.length, Boolean(JSON.parse(fs.readFileSync(`${dir}/data/latest-2.json`)).party)]; };
   assert.deepStrictEqual([at(0, 40, 30), at(7, 40, 30), at(8, 41, 30), at(31, 1, 198), at(60, 5, 198)], [[0, false], [1, false], [1, false], [1, true], [1, false]]);
 });
 
@@ -311,7 +443,7 @@ test('hook: tells you about long replies and questions, and can be switched off'
 test('hook: a folder limit warns or stops, for that folder only', { skip: !linux }, () => {
   const dir = `${root}/h2`;
   const set = stop => put(`${dir}/data/config.json`, JSON.stringify({ projects: { '/srv/one': { percent: 20, stop } } }));
-  const latest = age => put(`${dir}/data/latest.json`, JSON.stringify({ generatedAt: new Date(Date.now() - age).toISOString(), folders: [{ path: '/srv/one', name: 'one', weekShare: 21, limit: { percent: 20 } }] }));
+  const latest = age => put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: new Date(Date.now() - age).toISOString(), folders: [{ path: '/srv/one', name: 'one', by: { claude: { weekShare: 21 } } }] }));
   const run = cwd => { const o = claudeCode('hook.js', dir, { hook_event_name: 'UserPromptSubmit', session_id: 's', cwd }); return o ? Object.keys(JSON.parse(o)) : null; };
   latest(0); set(true);
   assert.deepStrictEqual([run('/srv/one/sub'), run('/srv/one-more')], [['decision', 'reason'], null]);
@@ -321,6 +453,10 @@ test('hook: a folder limit warns or stops, for that folder only', { skip: !linux
   assert.strictEqual(run('/srv/one'), null);
   set(true); latest(2 * h);
   assert.strictEqual(run('/srv/one'), null);
+  // Each AI has its own limit. One from an older version was for Claude.
+  const { folderLimits } = require('../settings.js');
+  assert.deepStrictEqual(folderLimits({ projects: { '/a': { percent: 20, stop: true }, '/b': { grok: { percent: 5 }, codex: { percent: 9 } } } }), { '/a': { claude: { percent: 20, stop: true } }, '/b': { grok: { percent: 5 }, codex: { percent: 9 } } });
+  assert.deepStrictEqual(folderLimits(null), {});
 });
 
 test('status line: live numbers first, saved ones otherwise, and never an error', () => {
@@ -328,7 +464,7 @@ test('status line: live numbers first, saved ones otherwise, and never an error'
   const plain = s => s.replace(/\x1b\[[\d;]*m/g, '').trim();
   assert.strictEqual(plain(claudeCode('statusline.js', dir, {})), 'QuotaBoo');
   const later = Date.now() + h;
-  put(`${dir}/data/latest.json`, JSON.stringify({ tools: { claude: { limits: [{ short: '5h', percent: 10, resetsAt: later }, { short: 'wk', percent: 30, resetsAt: later, budget: { used: 3, budget: 12 } }] }, codex: { limits: [{ short: 'wk', percent: 50, resetsAt: later }] } } }));
+  put(`${dir}/data/latest-2.json`, JSON.stringify({ tools: { claude: { limits: [{ short: '5h', percent: 10, resetsAt: later }, { short: 'wk', percent: 30, resetsAt: later, budget: { used: 3, budget: 12 } }] }, codex: { limits: [{ short: 'wk', percent: 50, resetsAt: later }] } } }));
   assert.strictEqual(plain(claudeCode('statusline.js', dir, { rate_limits: { five_hour: { used_percentage: 48.4 } }, context_window: { current_usage: { input_tokens: 5, cache_read_input_tokens: 132995 } } })),
     'Claude 5h 48% · wk 30%  |  today 3/12%  |  chat 133K  |  Codex wk 50%');
 });
@@ -536,7 +672,7 @@ test('compact: asks the window that holds the chat, and says what to do when the
   assert.ok(got.compact && got.pids[0] === process.pid && got.pids.includes(process.ppid));
 });
 
-test('codex: continue-in without a slash, alerts, and no folder limits', { skip: !linux }, async () => {
+test('codex: continue-in without a slash, alerts, and its own folder limit', { skip: !linux }, async () => {
   const dir = `${root}/x1`;
   const bin = `${dir}/bin`;
   const stub = (n, body) => { put(`${bin}/${n}`, `#!/bin/bash\n${body}\n`); fs.chmodSync(`${bin}/${n}`, 0o755); };
@@ -548,7 +684,7 @@ test('codex: continue-in without a slash, alerts, and no folder limits', { skip:
     ...['Paint the boat', 'continue-in claude'].map(text => ({ timestamp: ts, type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text }] } } }))]));
   put(`${dir}/codex/session_index.jsonl`, lines([{ id, thread_name: 'Old name' }, { id, thread_name: 'Boat' }]));
   put(`${dir}/data/config.json`, JSON.stringify({ doneMinutes: 0, projects: { [dir]: { percent: 1, stop: true } } }));
-  put(`${dir}/data/latest.json`, JSON.stringify({ generatedAt: new Date().toISOString(), folders: [{ name: 'x1', path: dir, weekShare: 50, limit: { percent: 1, stop: true } }] }));
+  put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: new Date().toISOString(), folders: [{ name: 'x1', path: dir, by: { claude: { weekShare: 50 }, codex: { weekShare: 7 } } }] }));
   const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: dir, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, QUOTABOO_DATA_DIR: `${dir}/data` };
   const fire = (event, more) => new Promise(resolve => {
     const p = require('child_process').execFile(process.execPath, [path.resolve(__dirname, '../claude-code/hook.js'), 'codex'], { env }, (e, out) => resolve(out ? JSON.parse(out) : null));
@@ -570,6 +706,8 @@ test('codex: continue-in without a slash, alerts, and no folder limits', { skip:
   assert.match(await wait(`${dir}/opened`), /'--model'|--model 'opus'/);
   const note = fs.readFileSync(`${dir}/data/handoffs/${fs.readdirSync(`${dir}/data/handoffs`)[0]}`, 'utf8');
   assert.ok(note.includes('Paint the boat') && !note.includes('continue-in') && note.includes('earlier Codex chat'));
+  put(`${dir}/data/config.json`, JSON.stringify({ projects: { [dir]: { codex: { percent: 7, stop: true } } } }));
+  assert.match((await fire('UserPromptSubmit', { prompt: 'hi' })).reason, /x1 used 7% of your Codex weekly limit \(folder limit 7%\)/);
 });
 
 test('codex setup: adds only its own lines, keeps a chosen status line, and undoes everything', () => {
@@ -819,6 +957,25 @@ test('saving tips: only long chats, high effort and returns after an hour are co
   assert.strictEqual(sum(3), 100e3);
 });
 
+test('saving tips: Grok gets a percentage that fits its model, and a turn counts all its replies', () => {
+  const st = {};
+  const at = h => new Date(Date.now() - h * 3600e3).toISOString();
+  insights.noteCoach(st, at(4), { tool: 'grok', weight: 1e6, size: 300e3, output: 0, replies: 10 });
+  const one = {};
+  insights.noteCoach(one, at(4), { tool: 'grok', weight: 1e6, size: 300e3, output: 0 });
+  const sum = (s, i) => Object.values(s.coach).reduce((n, c) => n + c[i], 0);
+  assert.strictEqual(sum(st, 1), 10 * sum(one, 1));
+  // A turn that ended hours later but began right away was no break.
+  insights.noteCoach(st, at(1), { tool: 'grok', weight: 1, size: 300e3, output: 0, rewritten: 90e3, began: at(3.9) });
+  assert.strictEqual(sum(st, 3), 0);
+  st.at = Date.now() - 4 * 3600e3;
+  insights.noteCoach(st, at(1), { tool: 'grok', weight: 1, size: 300e3, output: 0, rewritten: 90e3, began: at(1.1) });
+  assert.strictEqual(sum(st, 3), 75e3);
+  const files = { 'grok:a': { own: { [today]: [200, 1] }, coach: { [today]: [1000, 220, 0, 0] } } };
+  const [t] = insights.tips(files, { grok: { name: 'Grok', bin: 'x' } }, { grok: { at: null, unit: '%', suggest: 40 } });
+  assert.deepStrictEqual([t.id, t.value, t.unit, t.text], ['compact-grok', 40, '%', 'Auto-compact Grok chats at 40% of the maximum, about 200K tokens.']);
+});
+
 test('cost per chat: subagents count for their chat, and earlier use does not count', () => {
   const now = new Date();
   const hour = `${today} ${String(now.getHours()).padStart(2, '0')}|/srv/one`;
@@ -830,6 +987,7 @@ test('cost per chat: subagents count for their chat, and earlier use does not co
 test('plan check: tight, roomy or fine, and nothing from too few weeks', () => {
   const fit = (...peaks) => { const f = insights.planFit([...peaks.map(peak => ({ peak })), { peak: 100, current: true }], 'X'); return f && f.fit; };
   assert.deepStrictEqual([fit(100, 99, 60, 50), fit(10, 20, 49, 30), fit(60, 70, 96, 20), fit(100, 100, 100)], ['tight', 'roomy', 'good', null]);
+  assert.strictEqual(insights.planFit([10, 20, 49, 30, 5].map(peak => ({ peak })), 'X', true).fit, 'good'); // there is nothing smaller than a free plan
 });
 
 test('switch: only when one is nearly used up and another has room', () => {
@@ -842,6 +1000,12 @@ test('switch: only when one is nearly used up and another has room', () => {
   assert.strictEqual(go([l('5h', 96)], [l('5h', 3, true)]), null); // no current reading
   assert.strictEqual(go([l('5h', 96)], [l('5h', 3)], { service: { down: true } }), null);
   assert.strictEqual(go([l('5h', 96)], [l('5h', 3)], { bin: null }), null);
+  // By how long it lasts, not by percentage: 95% of a small plan can be less than 40% of a big one.
+  const t = (name, percent, hours, free) => ({ name, bin: 'x', free, limits: [l('wk', percent)], lasts: hours && { hours, text: `about ${hours} h of work` } });
+  const to = o => { const m = insights.switchTo({ claude: t('Claude', 96), ...o }, 'claude', 95); return m && [m.to, m.left, m.lasts]; };
+  assert.deepStrictEqual(to({ grok: t('Grok', 5, 0.3, true), codex: t('Codex', 60, 4) }), ['codex', 40, 'about 4 h of work']);
+  assert.strictEqual(to({ grok: t('Grok', 5, 0.3, true) }), null);
+  assert.deepStrictEqual(to({ grok: t('Grok', 5, null, true), codex: t('Codex', 60) }), ['codex', 40, null]);
 });
 
 test('search: sends each chat as it is found, newest first', () => {
@@ -1088,7 +1252,7 @@ test('grok: its own hooks answer, and the Claude ones it also runs stay quiet', 
   const dir = `${root}/gk2`;
   const later = Date.now() + 36e5;
   const week = percent => [{ short: 'wk', percent, resetsAt: later }];
-  put(`${dir}/data/latest.json`, JSON.stringify({ generatedAt: ts, folders: [{ path: dir, name: 'gk2', limit: {}, weekShare: 90 }], tools: { claude: { limits: week(30) }, codex: { dormant: true, limits: week(5) }, grok: { limits: week(12) } } }));
+  put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: ts, folders: [{ path: dir, name: 'gk2', by: { claude: { weekShare: 90 }, grok: { weekShare: 4 } } }], tools: { claude: { limits: week(30) }, codex: { dormant: true, limits: week(5) }, grok: { limits: [{ ...week(12)[0], budget: { used: 9, budget: 6, over: true } }] }, antigravity: { limits: week(1) } }, settings: { showAntigravity: false } }));
   put(`${dir}/data/config.json`, JSON.stringify({ projects: { [dir]: { percent: 10, stop: true } } }));
   const env = { ...process.env, GROK_HOME: `${dir}/grok`, QUOTABOO_DATA_DIR: `${dir}/data`, GROK_HOOK_EVENT: 'x' };
   const run = (f, args, input, e = env) => require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, `../claude-code/${f}`), ...args], { encoding: 'utf8', input: JSON.stringify(input), env: e });
@@ -1097,13 +1261,15 @@ test('grok: its own hooks answer, and the Claude ones it also runs stay quiet', 
   assert.strictEqual(run('hook.js', [], ask), ''); // the limit is a share of the Claude week, so it must not stop Grok
   assert.ok(!fs.existsSync(turn));
   assert.match(run('hook.js', [], ask, { ...env, GROK_HOOK_EVENT: '' }), /"block"/);
-  assert.strictEqual(run('hook.js', ['grok'], ask), '');
+  assert.strictEqual(run('hook.js', ['grok'], ask), ''); // that limit is for Claude only
   assert.ok(fs.existsSync(turn));
+  put(`${dir}/data/config.json`, JSON.stringify({ projects: { [dir]: { grok: { percent: 4, stop: false } } } }));
+  assert.match(JSON.parse(run('hook.js', ['grok'], ask)).systemMessage, /gk2 used 4% of your Grok weekly limit/);
   run('hook.js', ['grok'], { ...ask, hook_event_name: 'StopCancelled' });
   assert.ok(!fs.existsSync(turn));
   for (const prompt of ['continue-in nothing', '/continue-in nothing']) assert.match(JSON.parse(run('hook.js', ['grok'], { ...ask, prompt })).reason, /"nothing" isn't available/);
   const line = run('statusline.js', ['grok'], { context_window: { context_tokens: 212057, context_window_size: 500000 } }).replace(/\x1b\[[\d;]*m/g, '').trim();
-  assert.strictEqual(line, 'Grok wk 12%  |  chat 212K, /compact to shorten  |  Claude wk 30%');
+  assert.strictEqual(line, 'Grok wk 12%  |  today 9/6%  |  chat 212K, /compact to shorten  |  Claude wk 30%');
 });
 
 test('grok: automatic compacting is set in its [session] table and put back', () => {
@@ -1145,6 +1311,41 @@ test('grok: a full chat goes back into Grok in the new folder', async () => {
   assert.deepStrictEqual(shown.map(u => [u.sessionUpdate, u.content.text]), [['user_message_chunk', 'Draw a poster'], ['agent_message_chunk', 'Done.']]);
 });
 
+// Runs the collector on made-up data of its own, away from the other tests.
+const collectIn = (dir, more = {}) => JSON.parse(require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../collector.js'), '--fresh'], { encoding: 'utf8', maxBuffer: 16 << 20,
+  env: { ...process.env, HOME: dir, USERPROFILE: dir, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_GEMINI_DIR: `${dir}/gemini`, QUOTABOO_DATA_DIR: `${dir}/data`, QUOTABOO_OFFLINE: '1', ...more } }));
+
+test('grok: breakdown, daily budget, folder limit, savings and suggestion like the others', () => {
+  const dir = `${root}/gk5`;
+  const cwd = path.join(dir, 'boat');
+  const at = hours => new Date(Date.now() - hours * 3600e3).toISOString();
+  const turn = (hours, modelCalls, inputTokens, cachedReadTokens, outputTokens) => ({ endedAt: at(hours), modelCalls, inputTokens, cachedReadTokens, outputTokens });
+  const chat = (id, turns, more) => {
+    put(`${dir}/grok/sessions/w/${id}/usage.json`, JSON.stringify({ turns }));
+    put(`${dir}/grok/sessions/w/${id}/summary.json`, JSON.stringify({ info: { cwd }, reasoning_effort: 'xhigh', head_branch: 'sails', context_window: 256000, ...more }));
+  };
+  // The second turn began hours after the first ended. The third only took long.
+  chat('aaaaaaaa-1', [turn(6, 100, 23e6, 22e6, 1000), turn(3, 10, 23e5, 20e5, 1000), turn(0.01, 10, 23e5, 20e5, 1000)]);
+  put(`${dir}/grok/sessions/w/aaaaaaaa-1/events.jsonl`, lines([6.1, 3.1, 2.9].map(h => ({ ts: at(h), type: 'turn_started' }))));
+  chat('bbbbbbbb-2', [turn(0.02, 1, 1000, 0, 10)], { session_kind: 'subagent' });
+  put(`${dir}/grok/logs/unified.jsonl`, lines([{ ts: at(0), msg: 'billing: fetched credits config', ctx: { subscriptionTier: 'Free', config: { currentPeriod: { type: 'WEEKLY', end: new Date(Date.now() + 5 * 864e5).toISOString() }, creditUsagePercent: 40, prepaidBalance: { val: 0 } } } }]));
+  put(`${dir}/data/config.json`, JSON.stringify({ budgetGrok: 9, projects: { [cwd]: { grok: { percent: 30, stop: true } } } }));
+  const r = collectIn(dir);
+  const { grok } = r.tools;
+  assert.strictEqual(grok.limits[0].budget.budget, 9);
+  assert.deepStrictEqual(Object.keys(grok.why.size), ['Over 200K', 'Under 50K']);
+  assert.deepStrictEqual([Object.keys(grok.why.effort), Object.keys(grok.why.source).sort(), Object.keys(grok.why.branch)], [['xhigh'], ['Subagents', 'Your chats'], ['boat: sails']]);
+  assert.ok(grok.hours.some(Boolean));
+  const own = r.folders.find(f => f.path === cwd).by.grok;
+  assert.deepStrictEqual([own.weekShare, own.limit], [40, { percent: 30, stop: true, reached: true }]);
+  assert.deepStrictEqual(r.folderLimits, [{ path: cwd, tool: 'grok', name: 'boat', percent: 30, stop: true, used: 40 }]);
+  assert.ok(r.costs.grok[0].share > 39 && r.autoCompact.grok.savings.before.replies === 120);
+  assert.deepStrictEqual([r.autoCompact.grok.max, r.autoCompact.grok.suggest], [256000, 78]);
+  assert.deepStrictEqual(grok.extras, [{ label: 'Credits', value: 'none', none: true }]);
+  const st = JSON.parse(fs.readFileSync(`${dir}/data/state-6.json`, 'utf8')).files['grok:aaaaaaaa-1'];
+  assert.strictEqual(Object.values(st.coach).reduce((n, c) => n + c[3], 0), 215000); // 230K read again, and notes would have been 15K
+});
+
 test('every script can be read, the widget and panel icon included', () => {
   const root = path.resolve(__dirname, '..');
   const files = ['', 'media', 'claude-code', 'applet/quotaboo-panel@local', 'desklet/quotaboo@local'].flatMap(d => fs.readdirSync(path.join(root, d)).filter(n => n.endsWith('.js')).map(n => path.join(root, d, n)));
@@ -1171,12 +1372,14 @@ test('antigravity: tokens, folder, notes and search come from its own files', { 
   // Its database names the chat a little later. Nothing is counted twice.
   const db = new sqlite.DatabaseSync(`${home}/conversation_summaries.db`);
   db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, preview TEXT)');
-  db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?)').run(id, '', JSON.stringify([require('url').pathToFileURL(cwd).href]), 'CASCADE_RUN_STATUS_IDLE', '', 'Paint the\n gate');
+  const row = [JSON.stringify([require('url').pathToFileURL(cwd).href]), 'CASCADE_RUN_STATUS_IDLE', ''];
+  db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?)').run(id, '', ...row, 'Paint the\n gate');
+  db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?)').run('typed-first', '', ...row, 'continue-in claude opus');
   const { about } = require('../antigravity.js');
-  assert.strictEqual(about()[id].name, 'Paint the gate'); // until it has a title
+  assert.deepStrictEqual([about()[id].name, about()['typed-first'].name], ['Paint the gate', '']); // until it has a title
   db.exec("UPDATE conversation_summaries SET title = 'Gate colours'");
   db.close();
-  fs.appendFileSync(log, lines([{ ...steps(cwd, 'x')[3], step_index: 4, output_tokens: 5 }]));
+  fs.appendFileSync(log, lines([{ ...steps(cwd, 'x')[3], step_index: 4, output_tokens: 5 }, { ...steps(cwd, 'x')[0], step_index: 5, content: '<USER_REQUEST>\ncontinue-in claude\n</USER_REQUEST>' }]));
   const r = await collect({ force: true });
   assert.deepStrictEqual(r.tools.antigravity.today, { input: 120, cached: 300, output: 15 });
   assert.strictEqual(r.tools.antigravity.dormant, false);
@@ -1184,7 +1387,7 @@ test('antigravity: tokens, folder, notes and search come from its own files', { 
   const { file } = handoff({ tool: 'antigravity', id, name: 'Gate colours' });
   const text = fs.readFileSync(file, 'utf8');
   assert.match(text, /Antigravity chat[\s\S]*Paint the gate x[\s\S]*The gate is green\.[\s\S]*gate\.txt/);
-  assert.doesNotMatch(text, /hidden detail/);
+  assert.doesNotMatch(text, /hidden detail|continue-in/);
   const { search } = require('../search.js');
   assert.deepStrictEqual(search('gate green', 'antigravity').items.map(c => [c.id, c.name, c.path]), [[id, 'Gate colours', cwd]]);
   assert.match(require('../handoff.js').resume({ tool: 'antigravity', bin: 'agy', id }), /--app_data_dir=antigravity --resume .?abababab/);
@@ -1196,7 +1399,7 @@ test('antigravity: what is left is turned into what is used', () => {
   const answer = groups => `note\n${JSON.stringify({ command: { data: { groups } } })}`;
   const at = Date.parse('2026-12-31T10:00:00Z') / 1000;
   assert.deepStrictEqual(parseLimits(answer([{ name: 'Other Models', buckets: [bucket('weekly', 0.5)] }, { name: 'Gemini Models', buckets: [bucket('weekly', 0.877), bucket('5h', 0), bucket('5h', 1, { disabled: true })] }])).windows, [
-    { name: '', used_percent: 100, window_minutes: 300, resets_at: at }, { name: '', used_percent: 12.3, window_minutes: 10080, resets_at: at }, { name: 'Other', used_percent: 50, window_minutes: 10080, resets_at: at }]);
+    { name: '', used_percent: 100, exact: 100, window_minutes: 300, resets_at: at }, { name: '', used_percent: 12.3, exact: 12.3, window_minutes: 10080, resets_at: at }, { name: 'Other', used_percent: 50, exact: 50, window_minutes: 10080, resets_at: at }]);
   assert.throws(() => parseLimits(answer([{ name: 'Gemini Models', buckets: [{ window: 'weekly' }] }])), /no limits/);
   assert.throws(() => parseLimits('Error: Please sign in'));
 });
@@ -1207,7 +1410,7 @@ test('antigravity: its add-on is added, answers, and is taken out again', { skip
   const theirs = { lint: { Stop: [{ command: './lint.sh' }] } };
   put(`${g}/config/hooks.json`, JSON.stringify(theirs));
   fs.mkdirSync(`${g}/antigravity-cli`, { recursive: true });
-  put(`${dir}/data/latest.json`, JSON.stringify({ generatedAt: ts, folders: [], tools: {} }));
+  put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: ts, folders: [], tools: {} }));
   const env = { ...process.env, QUOTABOO_GEMINI_DIR: g, QUOTABOO_DATA_DIR: `${dir}/data` };
   const node = (f, args, input = '') => require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../claude-code', f), ...args], { encoding: 'utf8', env, input });
   node('setup.js', ['--only=antigravity']);
@@ -1219,21 +1422,120 @@ test('antigravity: its add-on is added, answers, and is taken out again', { skip
   const say = d => JSON.parse(node('hook.js', ['antigravity'], JSON.stringify({ conversationId: 'c1c1c1c1-2', rootConversationId: 'c1c1c1c1-2', cwd: dir, invocationNum: 0, ...d })));
   const stopped = say({ hookEventName: 'PreInvocation', lastUserInput: 'continue-in nothing' });
   assert.strictEqual(stopped.terminationBehavior, 'terminate');
-  assert.match(stopped.injectSteps[0].errorMessage.userMessage, /"nothing" isn't available/);
+  assert.match(stopped.injectSteps[1].errorMessage.userMessage, /"nothing" isn't available/);
+  assert.match(stopped.injectSteps[0].systemMessage.systemMessage, /has answered it\. Ignore it/); // Antigravity keeps the message in the chat
   const inPanel = app => say({ hookEventName: 'PreInvocation', lastUserInput: 'continue-in nothing', transcriptPath: `/x/.gemini/${app}/brain/t.jsonl` });
   assert.match(inPanel('antigravity').injectSteps[0].systemMessage.metadata.user_markdown, /isn't available/);
   assert.strictEqual(inPanel('antigravity').terminationBehavior, 'terminate');
-  assert.ok(inPanel('antigravity-cli').injectSteps[0].errorMessage);
+  assert.ok(inPanel('antigravity-cli').injectSteps[1].errorMessage);
   assert.ok(!fs.existsSync(`${dir}/data/turns/c1c1c1c1-2`));
   assert.deepStrictEqual(say({ hookEventName: 'PreInvocation', lastUserInput: 'paint it' }), {});
   assert.ok(fs.existsSync(`${dir}/data/turns/c1c1c1c1-2`));
   assert.deepStrictEqual(say({ hookEventName: 'Stop', terminationReason: 'USER_CANCELED', fullyIdle: true }), {});
   assert.ok(!fs.existsSync(`${dir}/data/turns/c1c1c1c1-2`));
+  // A folder limit stops the prompt, or only tells you.
+  put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: ts, folders: [{ path: dir, name: 'gem2', by: { antigravity: { weekShare: 30 } } }], tools: {} }));
+  const limit = stop => { put(`${dir}/data/config.json`, JSON.stringify({ projects: { [dir]: { antigravity: { percent: 25, stop } } } })); return say({ hookEventName: 'PreInvocation', lastUserInput: 'paint it' }); };
+  assert.deepStrictEqual([limit(true).terminationBehavior, limit(true).injectSteps[1].errorMessage.userMessage.slice(0, 63)], ['terminate', 'QuotaBoo: gem2 used 30% of your Antigravity weekly limit (folde']);
+  const { injectSteps: [{ systemMessage: told }], ...rest } = limit(false);
+  assert.deepStrictEqual([told.systemMessage, /gem2 used 30%/.test(told.metadata.user_markdown), rest], ['', true, {}]);
   const line = node('statusline.js', ['antigravity'], JSON.stringify({ quota: { 'gemini-5h': { remaining_fraction: 0.75 }, 'gemini-weekly': { remaining_fraction: 0.9 } }, context_window: { current_usage: { input_tokens: 1000, cache_read_input_tokens: 20000 } } })).replace(/\x1b\[[\d;]*m/g, '').trim();
   assert.strictEqual(line, 'Antigravity 5h 25% · wk 10%  |  chat 21K');
   node('setup.js', ['--only=antigravity', '--remove']);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${g}/config/hooks.json`, 'utf8')), theirs);
   assert.ok(!fs.existsSync(`${g}/antigravity-cli/settings.json`));
+});
+
+test('antigravity: a chat that waits for you is shown, told once, and can be compacted in its terminal', { skip: !linux || !sqlite }, async () => {
+  const dir = `${root}/gem4`;
+  const cwd = path.join(dir, 'gate');
+  const g = `${dir}/gemini/antigravity-cli`;
+  const [mine, panel] = ['cdcdcdcd-1111-4222-8333-444444444444', 'efefefef-1111-4222-8333-444444444444'];
+  const db = f => { fs.mkdirSync(path.dirname(f), { recursive: true }); const d = new sqlite.DatabaseSync(f); d.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, status TEXT, has_waiting_steps NUMERIC, last_modified_time TEXT)'); return d; };
+  const add = (d, id, waits) => d.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?)').run(id, 'Gate', JSON.stringify([`file://${cwd}`]), 'CASCADE_RUN_STATUS_RUNNING', waits, `${new Date(Date.now() - 6e4).toISOString().replace('T', ' ').replace('Z', '')}571219+00:00`);
+  const holders = [];
+  try {
+    for (const [home, id, waits, tty] of [[g, mine, 1, true], [`${dir}/gemini/antigravity`, panel, 0, false]]) {
+      put(`${home}/brain/${id}/.system_generated/logs/transcript.jsonl`, lines(steps(cwd, 'x')));
+      const d = db(`${home}/conversation_summaries.db`); add(d, id, waits); d.close();
+      const lock = `${home}/presence/${id}.lock`;
+      put(lock, '');
+      const hold = `flock '${lock}' sleep 20`;
+      holders.push(require('child_process').spawn(tty ? 'script' : 'bash', tty ? ['-qfc', hold, '/dev/null'] : ['-c', hold], { stdio: 'ignore', detached: true }));
+    }
+    const { ino } = fs.statSync(`${g}/presence/${mine}.lock`);
+    for (let i = 0; i < 50 && !fs.readFileSync('/proc/locks', 'utf8').includes(`:${ino} `); i++) await new Promise(ok => setTimeout(ok, 40));
+    const open = () => collectIn(dir).sessions.map(s => [s.id, Boolean(s.waiting), s.busy, Boolean(s.pid)]);
+    assert.deepStrictEqual(open(), [[mine, true, false, true], [panel, false, true, false]]);
+    open();
+    assert.strictEqual(fs.readdirSync(`${dir}/data/reminders`).filter(n => n.startsWith(`ask-antigravity-${mine}`)).length, 1);
+  } finally { for (const p of holders) try { process.kill(-p.pid); } catch { /* ended */ } }
+});
+
+test('antigravity: a full chat moves to another folder, under a new id when its own is taken', { skip: !sqlite }, async () => {
+  const { exportTo, importFrom, plan } = require('../transfer.js');
+  const id = 'babababa-1111-4222-8333-444444444444';
+  const home = `${root}/gemini/antigravity`;
+  const dir = `${root}/sail`;
+  const uri = f => require('url').pathToFileURL(f).href;
+  put(`${dir}/a.txt`, 'x');
+  put(`${home}/brain/${id}/.system_generated/logs/transcript.jsonl`, lines(steps(dir, 'sail')));
+  // One length-prefixed field after another, like the real ones: folder, id, folder, and one nobody knows.
+  const field = (n, v) => { const [b, tag] = [Buffer.isBuffer(v) ? v : Buffer.from(v), n * 8 + 2]; const size = b.length > 127 ? [(b.length % 128) | 128, b.length >> 7] : [b.length]; return Buffer.concat([Buffer.from(tag > 127 ? [(tag % 128) | 128, tag >> 7] : [tag]), Buffer.from(size), b]); };
+  const about = at => Buffer.concat([field(1, field(1, uri(at))), Buffer.from([0x10, 0x05]), field(6, id), field(7, uri(`${at}/src`)), field(15, Buffer.alloc(300, 0xff)), field(18, 'default')]);
+  fs.mkdirSync(`${home}/conversations`, { recursive: true });
+  const db = new sqlite.DatabaseSync(`${home}/conversations/${id}.db`);
+  db.exec('PRAGMA journal_mode = WAL; CREATE TABLE trajectory_meta (cascade_id TEXT); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB); CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB)');
+  db.prepare('INSERT INTO trajectory_meta VALUES (?)').run(id);
+  db.prepare('INSERT INTO steps VALUES (0, ?)').run(Buffer.concat([Buffer.from([0xff, 0x00]), Buffer.from(`Paint ${dir} in ${id}`)]));
+  db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?, ?)').run('main', about(dir));
+  const list = new sqlite.DatabaseSync(`${home}/conversation_summaries.db`);
+  list.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, preview TEXT)');
+  list.prepare('INSERT INTO conversation_summaries (conversation_id, title, workspace_uris) VALUES (?,?,?)').run(id, 'Sail colours', JSON.stringify([uri(dir)]));
+  list.close();
+  const used = async () => (await collect({ force: true })).tools.antigravity.today;
+  const before = await used();
+  assert.ok(plan([dir]).chats[0].bytes > 8192);
+  const target = `${root}/sail.tar.gz`;
+  await exportTo({ target, folders: [dir], ids: [id], full: true }); // while the chat is open
+  db.close();
+  const to = `${root}/new sail`;
+  fs.mkdirSync(`${to}/src`, { recursive: true });
+  const [chat] = (await importFrom({ file: target, into: [{ project: 0, folder: to }] })).chats;
+  assert.ok(chat.native && chat.id !== id && fs.existsSync(chat.notesFile));
+  const copy = new sqlite.DatabaseSync(`${root}/gemini/antigravity-cli/conversations/${chat.id}.db`, { readOnly: true });
+  const real = fs.realpathSync(to);
+  assert.strictEqual(copy.prepare('SELECT cascade_id AS c FROM trajectory_meta').get().c, chat.id);
+  assert.strictEqual(Buffer.from(copy.prepare('SELECT step_payload AS p FROM steps').get().p).toString('latin1', 2), `Paint ${dir} in ${chat.id}`); // what was said stays
+  assert.deepStrictEqual(Buffer.from(copy.prepare('SELECT data FROM trajectory_metadata_blob').get().data), Buffer.from(about(real).toString('latin1').split(id).join(chat.id), 'latin1'));
+  copy.close();
+  assert.deepStrictEqual((({ name, cwd }) => [name, cwd])(require('../antigravity.js').about()[chat.id]), ['Sail colours', real]);
+  assert.strictEqual(JSON.parse(fs.readFileSync(`${root}/data/imported/logs.json`, 'utf8'))[chat.file].offset, fs.statSync(chat.file).size); // its history isn't counted again
+  assert.match(require('../handoff.js').resume({ tool: 'antigravity', bin: 'agy', id: chat.id }), new RegExp(`agy\\S* --resume .?${chat.id}`));
+  assert.deepStrictEqual(await used(), before);
+  // A damaged one still arrives as notes, and leaves nothing behind.
+  const { restoreChat } = require('../antigravity.js');
+  put(`${root}/bad.db`, 'not a database');
+  const kept = fs.readdirSync(`${root}/gemini/antigravity-cli/conversations`).length;
+  assert.strictEqual(restoreChat({ db: `${root}/bad.db`, log: chat.file, id: 'dadadada-1111-4222-8333-444444444444', folder: real, map: (a, b) => b }), null);
+  assert.strictEqual(fs.readdirSync(`${root}/gemini/antigravity-cli/conversations`).length, kept);
+  for (const f of [`${root}/gemini/antigravity-cli/brain/${chat.id}`, `${home}/brain/${id}`]) fs.rmSync(f, { recursive: true });
+});
+
+test('antigravity: its compacting size is saved here and given to chats that open in a terminal', () => {
+  const dir = `${root}/gem5`;
+  fs.mkdirSync(`${dir}/gemini/antigravity-cli`, { recursive: true });
+  put(`${dir}/data/config.json`, JSON.stringify({ popup: 'compact' }));
+  const run = code => JSON.parse(require('child_process').execFileSync(process.execPath, ['-e', `const c=require(${JSON.stringify(path.resolve(__dirname, '../compact.js'))}),h=require(${JSON.stringify(path.resolve(__dirname, '../handoff.js'))});console.log(JSON.stringify(${code}))`], { encoding: 'utf8', env: { ...process.env, QUOTABOO_DATA_DIR: `${dir}/data`, QUOTABOO_GEMINI_DIR: `${dir}/gemini` } }));
+  const line = "h.command({tool:'antigravity',bin:'agy',file:'/n/a.md'}).slice(0,60)";
+  assert.deepStrictEqual(run('[c.variable(),c.status().antigravity.at]'), [null, null]);
+  assert.doesNotMatch(run(line), /AUTO_COMPACT/);
+  run("c.setCompact('antigravity',200)||1");
+  assert.deepStrictEqual(run('[c.variable(),c.status().antigravity.at,c.status().antigravity.since>0]'), ['200K', 200, true]);
+  assert.match(run(line), process.platform === 'win32' ? /^\$env:AGY_CLI_AUTO_COMPACT_OVERRIDE='200K'; & 'agy'/ : /^env AGY_CLI_AUTO_COMPACT_OVERRIDE=200K 'agy' -i/);
+  run("c.setCompact('antigravity',null)||1");
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${dir}/data/config.json`, 'utf8')), { popup: 'compact' });
+  assert.throws(() => run("c.setCompact('antigravity',20)"));
 });
 
 test('antigravity: the list of models is saved, so asking again is instant', { skip: !linux }, () => {

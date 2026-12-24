@@ -1,11 +1,13 @@
 'use strict';
-// How big a chat may get before Claude Code, Codex or Grok replaces its history with a summary by itself.
-// Claude and Codex take a number of tokens. Grok takes a percentage of what the model can hold.
+// How big a chat may get before Claude Code, Codex, Grok or Antigravity replaces its history with a summary by itself.
+// Claude, Codex and Antigravity take a number of tokens. Grok takes a percentage of what the model can hold.
 // The tools' own settings files hold the value. What was there before is kept in config.json, to put back.
+// Antigravity has no setting for it, only a variable that its program reads when it starts in a terminal.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { changeConfig } = require('./settings.js');
+const antigravity = require('./antigravity.js');
 
 const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
 const CONFIG = path.join(DATA, 'config.json');
@@ -14,7 +16,7 @@ const FILES = {
   codex: path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml'),
   grok: path.join(process.env.GROK_HOME || path.join(os.homedir(), '.grok'), 'config.toml'),
 };
-const LIMITS = { claude: [100, 1000], codex: [50, 1000], grok: [20, 95] }; // thousands of tokens; Claude Code accepts no less than 100
+const LIMITS = { claude: [100, 1000], codex: [50, 1000], grok: [20, 95], antigravity: [50, 1000] }; // thousands of tokens; Claude Code accepts no less than 100
 const KEY = 'autoCompactWindow';
 const LINE = /^\s*model_auto_compact_token_limit\s*=\s*([\d_]+)/;
 
@@ -33,6 +35,13 @@ function grokLines(lines) {
   if (table < 0) return { table, at: -1 };
   const next = lines.findIndex((l, n) => n > table && /^\s*\[/.test(l));
   return { table, at: lines.findIndex((l, n) => n > table && (next < 0 || n < next) && GROK_LINE.test(l)) };
+}
+
+// What Antigravity gets in its environment, like "200K", or null to leave it alone.
+const VARIABLE = 'AGY_CLI_AUTO_COMPACT_OVERRIDE';
+function variable() {
+  const n = parse(read(CONFIG)).compactAntigravity;
+  return Number.isInteger(n) && n >= LIMITS.antigravity[0] && n <= LIMITS.antigravity[1] ? `${n}K` : null;
 }
 
 // When the size was first set, for comparing use before and after.
@@ -61,6 +70,7 @@ function status() {
     const n = at < 0 ? null : Number(GROK_LINE.exec(lines[at])[1]);
     out.grok = { unit: '%', at: before('grok') && n ? n : null, since: since('grok'), now: before('grok') && n ? '' : `Now ${n || 85}% of the model's maximum` };
   }
+  if (antigravity.installed()) out.antigravity = { at: variable() ? parseInt(variable(), 10) : null, since: since('antigravity'), now: 'Only for agy in a terminal, not the side panel' };
   return out;
 }
 
@@ -74,9 +84,18 @@ function backup(tool) {
 
 // Sets the size in thousands of tokens, or with null puts back what was there before.
 function setCompact(tool, value) {
-  if (!FILES[tool]) throw new Error('Unknown tool');
+  if (!LIMITS[tool]) throw new Error('Unknown tool');
   const [min, max] = LIMITS[tool];
   if (value !== null && !(Number.isInteger(value) && value >= min && value <= max)) throw new Error(`Enter ${min} to ${max}`);
+  if (tool === 'antigravity') {
+    changeConfig(CONFIG, c => {
+      if (value !== null) { c.compactAntigravity = value; c.compactSince = { antigravity: Date.now(), ...c.compactSince }; return; }
+      delete c.compactAntigravity;
+      if (c.compactSince) delete c.compactSince.antigravity;
+      if (c.compactSince && !Object.keys(c.compactSince).length) delete c.compactSince;
+    });
+    return;
+  }
   const old = before(tool);
   if (value === null && !old) return;
   const text = read(FILES[tool]);
@@ -132,4 +151,4 @@ function setCompact(tool, value) {
   if (value === null) changeConfig(CONFIG, c => { delete c.compactBefore[tool]; if (!Object.keys(c.compactBefore).length) delete c.compactBefore; if (c.compactSince) delete c.compactSince[tool]; if (c.compactSince && !Object.keys(c.compactSince).length) delete c.compactSince; });
 }
 
-module.exports = { status, setCompact };
+module.exports = { status, setCompact, variable, VARIABLE };

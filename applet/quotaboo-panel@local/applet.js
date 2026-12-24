@@ -1,4 +1,5 @@
 const Applet = imports.ui.applet;
+const Clutter = imports.gi.Clutter;
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
 const Mainloop = imports.mainloop;
@@ -25,7 +26,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         this.hide_applet_label(true);
         this._items = new St.BoxLayout({ style: 'spacing: 14px;' });
         this.actor.add(this._items, { y_fill: false, y_align: St.Align.MIDDLE });
-        this._showText('AI');
+        this._items.add(this._ghost(18), { y_fill: false, y_align: St.Align.MIDDLE });
         this.set_applet_tooltip('QuotaBoo');
         this.menuManager = new PopupMenu.PopupMenuManager(this);
         this.menu = new Applet.AppletPopupMenu(this, orientation);
@@ -37,7 +38,24 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         this.settings = new Settings.AppletSettings(this, metadata.uuid, instanceId);
         for (let key of ['show-claude', 'show-codex', 'show-grok', 'show-antigravity', 'limits'])
             this.settings.bind(key, 'opt_' + key.replace('-', '_'), () => { if (this._data) this._render(this._data); });
-        this._refresh([]);
+        this._loading();
+        this._refresh(['--saved']); // the last reading at once, then a new one
+    }
+
+    // Buddy floats up and down until the first reading is there.
+    _ghost(size) {
+        let ghost = new St.Icon({ gicon: new Gio.FileIcon({ file: Gio.File.new_for_path(`${this._path}/icon.png`) }), icon_size: size });
+        ghost.connect('notify::mapped', () => {
+            if (ghost.mapped) ghost.ease({ translation_y: -px(size / 8), duration: 800, mode: Clutter.AnimationMode.EASE_IN_OUT_SINE, repeatCount: -1, autoReverse: true });
+        });
+        return ghost;
+    }
+
+    _loading() {
+        let row = new St.BoxLayout({ width: px(WIDTH), style: 'spacing: 12px;' });
+        row.add(this._ghost(48), { y_fill: false, y_align: St.Align.MIDDLE });
+        row.add(new St.Label({ text: 'Reading your usage…' }), { expand: true, y_fill: false, y_align: St.Align.MIDDLE });
+        this._box.add_child(row);
     }
 
     _showText(text, color) {
@@ -62,10 +80,10 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         try {
             this._run('collector.js', args, out => {
                 try {
-                    this._data = JSON.parse(out);
-                    this._render(this._data);
+                    let data = JSON.parse(out);
+                    if (data) this._render(this._data = data);
                 } catch (e) { this._items.destroy_all_children(); this._showText('AI ?'); global.logError(e); }
-                this._schedule();
+                if (args[0] === '--saved') this._refresh([]); else this._schedule();
             });
         } catch (e) { this._items.destroy_all_children(); this._showText('AI ?'); this.set_applet_tooltip(e.message); this._schedule(); }
     }
@@ -149,7 +167,8 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         this._items.destroy_all_children();
         for (let [text, color] of parts) this._showText(text, color);
         if (!parts.length) this._showText('AI');
-        this.set_applet_tooltip(`5h = 5-hour limit, wk = weekly limit. Updated ${data.updatedLabel}`);
+        let names = new Map(Object.keys(data.tools).filter(id => this._shown(id)).flatMap(id => data.tools[id].limits).filter(l => l.short && l.name).map(l => [l.short, l.name.toLowerCase()]));
+        this.set_applet_tooltip(`${names.size ? `${[...names].map(([short, name]) => `${short} = ${name}`).join(', ')}. ` : ''}Updated ${data.updatedLabel}`);
         if (!this._step) this._renderHome(data); // a refresh must not interrupt a choice
     }
 
@@ -283,18 +302,20 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             for (let l of live) this._limit(this._box, id, l, compact);
             if (!live.length) this._row(this._box, this._label('No current limit data', '', true));
         }
-        let working = compact ? [] : data.folders.filter(f => f.activeTools.some(id => this['opt_show_' + id])).slice(0, 4);
-        if (working.length) {
+        let shown = id => this['opt_show_' + id];
+        let working = f => f.working.some(shown);
+        let active = compact ? [] : data.folders.filter(f => f.activeTools.some(shown)).sort((a, b) => working(b) - working(a)).slice(0, 4);
+        if (active.length) {
             this._line(this._box);
-            this._row(this._box, this._label('Working now', 'font-weight: bold;'));
-            for (let f of working) this._row(this._box, this._label(f.name), this._label(f.activeTools.map(id => data.tools[id].name).join(', '), 'font-size: 90%;', true));
+            this._row(this._box, this._label(active.some(working) ? 'Working now' : 'Used recently', 'font-weight: bold;'));
+            for (let f of active) this._row(this._box, this._label(f.name), this._label(working(f) ? `● ${f.working.filter(shown).map(id => data.tools[id].name).join(', ')}` : f.agoLabel, 'font-size: 90%;', true));
         }
         let left = data.left && !compact ? data.left.lines.map(l => [l.label, l.items.filter(x => this['opt_show_' + x.id])]).filter(([, items]) => items.length > 1) : [];
         if (left.length) this._line(this._box);
         for (let [label, items] of left) {
             let group = new St.BoxLayout({ vertical: true, style: 'spacing: 2px;' });
             group.add_child(this._label(label, 'font-size: 90%;', true));
-            let text = this._label(items.map(x => `${x.name} ${x.left}%`).join(' · '), 'font-weight: bold;');
+            let text = this._label(items.map(x => `${x.name} ${x.value}`).join(' · '), 'font-weight: bold;');
             text.width = px(WIDTH);
             text.clutter_text.line_wrap = true;
             group.add_child(text);
@@ -312,9 +333,10 @@ class QuotaBooApplet extends Applet.TextIconApplet {
     }
 
     _buddy(data) {
+        let b = data.buddy[Object.keys(data.tools).filter(id => this._shown(id)).join('+')] || data.buddy.all;
         let buddy = new St.BoxLayout({ width: px(WIDTH), style: 'spacing: 12px;' });
-        buddy.add(new St.Icon({ gicon: new Gio.FileIcon({ file: Gio.File.new_for_path(data.buddy.all.file) }), icon_size: 48 }), { y_fill: false, y_align: St.Align.MIDDLE });
-        let feeling = this._label(data.buddy.all.text, 'font-weight: bold;');
+        buddy.add(new St.Icon({ gicon: new Gio.FileIcon({ file: Gio.File.new_for_path(b.file) }), icon_size: 48 }), { y_fill: false, y_align: St.Align.MIDDLE });
+        let feeling = this._label(b.text, 'font-weight: bold;');
         feeling.clutter_text.line_wrap = true;
         buddy.add(feeling, { expand: true, y_fill: false, y_align: St.Align.MIDDLE });
         this._box.add_child(buddy);

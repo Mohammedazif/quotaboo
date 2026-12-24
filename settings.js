@@ -5,9 +5,10 @@ const path = require('path');
 // Every choice in the dashboard's settings, with its default and allowed values. Saved in config.json.
 const on = { value: true };
 const number = (value, min, max) => ({ value, min, max });
+const perDay = { ...number(null, 1, 100), optional: true }; // percent of the week, or null for automatic
 const SETTINGS = {
   limits: on, warnAt: number(80, 1, 99), urgentAt: number(95, 2, 100),
-  budget: on, budgetClaude: { ...number(null, 1, 100), optional: true }, budgetCodex: { ...number(null, 1, 100), optional: true },
+  budget: on, budgetClaude: perDay, budgetCodex: perDay, budgetGrok: perDay, budgetAntigravity: perDay,
   longChat: on, longChatAt: number(200, 20, 2000), // thousands of tokens
   done: on, doneMinutes: number(1, 0, 240), ask: on,
   status: on, unused: on, unusedLeft: number(30, 1, 99), resetReminders: on, weekly: on, party: on,
@@ -33,6 +34,9 @@ function readSettings(config) {
   return out;
 }
 
+// Weekly limits for single folders: path -> AI -> { percent, stop }. Older versions had them for Claude only.
+const folderLimits = config => Object.fromEntries(Object.entries((config && config.projects) || {}).filter(([, l]) => l).map(([p, l]) => [p, l.percent ? { claude: l } : l]));
+
 // Why a new value can't be saved, or null when it can.
 function problem(config, key, v) {
   const s = SETTINGS[key];
@@ -53,7 +57,7 @@ function changeConfig(file, change) {
   fs.renameSync(`${file}.tmp`, file);
 }
 
-module.exports = { SETTINGS, readSettings, problem, changeConfig };
+module.exports = { SETTINGS, readSettings, folderLimits, problem, changeConfig };
 
 // The panel icon saves its popup size with: node settings.js popup compact
 if (require.main === module) {

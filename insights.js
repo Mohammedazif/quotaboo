@@ -25,11 +25,11 @@ function note(st, ts, folder, weight, kinds) {
 // st.own: day -> [replies, weight] for the user's own chats, kept longer so that savings can be compared.
 const OWN_MS = 90 * 864e5;
 const dayKey = t => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
-function noteOwn(st, ts, weight) {
+function noteOwn(st, ts, weight, replies = 1) {
   if (!(Date.now() - new Date(ts) < OWN_MS)) return;
   st.own = st.own || {};
   const o = st.own[dayKey(ts)] = st.own[dayKey(ts)] || [0, 0];
-  o[0] += 1; o[1] = Math.round(o[1] + weight);
+  o[0] += replies; o[1] = Math.round(o[1] + weight);
 }
 
 // Use per reply in the 14 days before automatic compacting was turned on, and in the latest 14 days since.
@@ -57,8 +57,10 @@ function savings(files, tool, since, now = Date.now()) {
 
 // What could have been saved, per day: st.coach day -> [all weight, long chats, deep effort's output, returns after a break].
 // Where each tool acts when 200K is set: Claude Code does it about 33K early.
-const COMPACT_AT = { claude: 167e3, codex: 200e3 };
-function noteCoach(st, ts, { tool, weight, size, output, effort, rewritten = 0 }) {
+const COMPACT_AT = { claude: 167e3, codex: 200e3, grok: 200e3, antigravity: 200e3 };
+// replies: Grok only records whole turns, so one entry can stand for many replies of this average size.
+// began: when the reply was asked for. rewritten: what then had to be read again in full; Claude charges more for that.
+function noteCoach(st, ts, { tool, weight, size, output, effort, rewritten = 0, replies = 1, began = ts }) {
   if (!(Date.now() - new Date(ts) < KEEP_MS)) return;
   st.coach = st.coach || {};
   const c = st.coach[dayKey(ts)] = st.coach[dayKey(ts)] || [0, 0, 0, 0];
@@ -66,10 +68,10 @@ function noteCoach(st, ts, { tool, weight, size, output, effort, rewritten = 0 }
   c[0] += weight;
   // After a summary a chat grows again from about 30K, so on average it would have been half-way. Making summaries costs
   // about 1K a reply. A fifth is taken off, because replaying real chats gave a little less.
-  if (size > COMPACT_AT[tool]) c[1] += Math.max(0, 0.8 * (0.1 * (size - (COMPACT_AT[tool] + 30e3) / 2) - 1e3));
+  if (size > COMPACT_AT[tool]) c[1] += replies * Math.max(0, 0.8 * (0.1 * (size - (COMPACT_AT[tool] + 30e3) / 2) - 1e3));
   if (/^(xhigh|max)$/.test(effort || '')) c[2] += 5 * output;
   // After an hour the cached chat is gone and all of it is written again. Notes for a new chat are about 15K.
-  if (st.at && t - st.at > 3600e3 && rewritten > 50e3) c[3] += 1.25 * (rewritten - 15e3);
+  if (st.at && Date.parse(began) - st.at > 3600e3 && rewritten > 50e3) c[3] += (tool === 'claude' ? 1.25 : 1) * (rewritten - 15e3);
   st.at = Math.max(st.at || 0, t);
   st.coach[dayKey(ts)] = c.map(Math.round);
 }
@@ -89,7 +91,7 @@ function tips(files, tools, autoCompact, now = Date.now()) {
     if (replies < 100 || !sum[0] || !t.bin) continue;
     const part = i => Math.round(sum[i] / sum[0] * 100);
     const set = autoCompact[tool];
-    if (part(1) >= 5 && set && set.at === null) out.push({ id: `compact-${tool}`, tool, save: part(1), title: 'Turn on auto-compact', text: `Auto-compact ${t.name} chats at 200K tokens.`, action: 'compact' });
+    if (part(1) >= 5 && set && set.at === null) out.push({ id: `compact-${tool}`, tool, save: part(1), title: 'Turn on auto-compact', text: `Auto-compact ${t.name} chats at ${set.unit ? `${set.suggest}% of the maximum, about ` : ''}200K tokens.`, action: 'compact', value: set.suggest || 200, unit: set.unit || 'K' });
     if (part(3) >= 5) out.push({ id: `return-${tool}`, tool, save: part(3), title: 'Start fresh after a break', text: `Reopening a long ${t.name} chat costs more. Continue in a new one.`, action: 'chats' });
     if (part(2) >= 10) out.push({ id: `effort-${tool}`, tool, save: null, share: part(2), title: 'Lower effort for simple tasks', text: `Highest effort levels made up ${part(2)}% of usage.`, action: 'effort' });
   }
@@ -120,14 +122,14 @@ function chatShares(files, tool, from, percent) {
 }
 
 // Whether the plan suits the way it is used, from the highest point of each finished week.
-function planFit(weeks, name) {
+function planFit(weeks, name, free) {
   const done = weeks.filter(w => !w.current);
   if (done.length < 4) return null;
   const full = done.filter(w => w.peak >= 95).length;
   const top = Math.max(...done.map(w => w.peak));
   const count = `${full} of the last ${done.length} weeks`;
   if (full / done.length >= 0.4) return { fit: 'tight', text: `${name}: ${count} reached 95%. A bigger plan may suit you.` };
-  if (top < 50) return { fit: 'roomy', text: `${name}: peak was ${top}% in ${done.length} weeks. A smaller plan may be enough.` };
+  if (top < 50 && !free) return { fit: 'roomy', text: `${name}: peak was ${top}% in ${done.length} weeks. A smaller plan may be enough.` };
   return { fit: 'good', text: `${name}: your plan fits. ${full ? `${count} reached 95%.` : `Peak was ${top}%.`}` };
 }
 
@@ -136,9 +138,11 @@ function switchTo(tools, id, urgentAt) {
   const live = t => t.limits.filter(l => l.short && !l.expired);
   const full = live(tools[id]).filter(l => l.percent >= urgentAt).sort((a, b) => b.resetsAt - a.resetsAt)[0];
   if (!full) return null;
-  const best = Object.entries(tools).filter(([k, t]) => k !== id && t.bin && live(t).length && !(t.service && t.service.down))
-    .map(([k, t]) => ({ to: k, name: t.name, left: Math.round(100 - Math.max(...live(t).map(l => l.percent))) })).sort((a, b) => b.left - a.left)[0];
-  return best && best.left >= 20 ? { from: id, limit: full.short === '5h' ? '5h limit' : 'week', percent: Math.round(full.percent), resetsAt: full.resetsAt, ...best } : null;
+  // The one that lasts longest. Where that isn't known yet, a paid plan counts as two hours and a free one as half an hour.
+  const hours = t => (t.lasts ? t.lasts.hours : t.free ? 0.5 : 2);
+  const best = Object.entries(tools).filter(([k, t]) => k !== id && t.bin && live(t).length && !(t.service && t.service.down) && roomIn(t) >= 20 && hours(t) >= 0.5)
+    .sort(([, a], [, b]) => hours(b) - hours(a) || roomIn(b) - roomIn(a)).map(([k, t]) => ({ to: k, name: t.name, left: roomIn(t), lasts: t.lasts ? t.lasts.text : null }))[0];
+  return best ? { from: id, limit: { '5h': '5h limit', wk: 'week', mo: 'month' }[full.short] || 'limit', percent: Math.round(full.percent), resetsAt: full.resetsAt, ...best } : null;
 }
 
 // Drops detail that is too old to be shown.
@@ -197,20 +201,100 @@ function dailyBudget(l, h, now = Date.now(), fixed = null) {
   return { budget, used, over: used > budget, text: `Today: ${used}% of ${budget}% daily budget used` };
 }
 
+// ---- How long what is left would last.
+// A percentage alone says little: 90% of a small plan can be less than 30% of a big one. So what 1% is worth is measured
+// from your own use, and compared with what you usually use in an hour of work.
+
+const hourKey = t => `${dayKey(t)} ${pad(new Date(t).getHours())}`;
+// All use per hour: tool -> 'day hour' -> weight.
+function hourly(files) {
+  const out = {};
+  for (const [key, st] of Object.entries(files)) {
+    const tool = key.slice(0, key.indexOf(':'));
+    const by = out[tool] = out[tool] || {};
+    for (const [k, w] of Object.entries(st.hours || {})) by[k.slice(0, 13)] = (by[k.slice(0, 13)] || 0) + w;
+  }
+  return out;
+}
+
+// What an hour of work usually takes: the middle of the last two weeks. An AI you rarely use gets the pace of the others.
+function usualPace(hours, now = Date.now()) {
+  const first = hourKey(now - 14 * 864e5);
+  const lately = by => Object.entries(by).filter(([h]) => h >= first).map(([, w]) => w);
+  const middle = list => (list.length >= 10 ? list.sort((a, b) => a - b)[list.length >> 1] : null);
+  const all = middle(Object.values(hours).flatMap(lately));
+  const own = Object.fromEntries(Object.entries(hours).map(([id, by]) => [id, middle(lately(by))]));
+  return id => own[id] || all;
+}
+
+function workText(h) {
+  if (h >= 100) return { text: 'over 100 h of work', short: '100+ h' };
+  if (h < 0.05) return { text: 'a few minutes of work', short: '<5 min' };
+  const n = h < 0.95 ? `${Math.max(1, Math.round(h * 12)) * 5} min` : `${h < 3 ? Math.round(h * 2) / 2 : h < 10 ? Math.round(h) : Math.round(h / 5) * 5} h`;
+  return { text: `about ${n} of work`, short: `~${n}` };
+}
+
+// l: a limit. h: what is remembered about its window, see track(); null when it hasn't started. by: this AI's use per hour.
+// pace: see usualPace. seen: what 1% was worth in earlier windows on the same plan, by the time they ended.
+function lasting(l, h, by, pace, seen, now = Date.now()) {
+  const percent = l.exact ?? l.percent;
+  const enough = l.exact === undefined ? 5 : 1; // whole percents say little until some are used
+  let each = 0;
+  let fast = 0;
+  if (h) {
+    const start = Math.max(l.resetsAt - l.minutes * 60e3, h.from);
+    const used = Object.entries(by).filter(([k]) => k >= hourKey(start));
+    const weight = used.reduce((n, [, w]) => n + w, 0);
+    const part = percent - h.base;
+    // Exact from the first reading on. Until that says enough, everything since the hour it began in counts.
+    h.mark = h.mark || { percent, weight };
+    const more = percent - h.mark.percent;
+    each = more >= enough ? (weight - h.mark.weight) / more : part >= enough ? weight / part : 0;
+    if (part >= enough * 2) {
+      if (each > 0) seen[h.resetsAt] = Math.round(each);
+      for (const k of Object.keys(seen).sort().slice(0, -6)) delete seen[k];
+    }
+    if (part >= 10) {
+      fast = weight / Math.max(1, Math.min(used.length, (now - start) / 3600e3)); // you may be going faster than usual
+    }
+  }
+  const earlier = Object.values(seen).sort((a, b) => a - b);
+  const worth = each > 0 ? each : earlier[earlier.length >> 1];
+  if (!worth || !pace || percent >= 100) return null;
+  const hours = worth * (100 - percent) / Math.max(pace, fast);
+  return { hours: Math.round(hours * 100) / 100, ...workText(hours) };
+}
+
+// How long you can go on with an AI: until the first limit that is used up before it resets.
+function staying(t, now = Date.now()) {
+  const known = t.limits.filter(l => l.short && !l.expired && l.lasts);
+  const stops = known.filter(l => l.resetsAt && l.lasts.hours * 3600e3 < l.resetsAt - now);
+  const by = (a, b) => a.lasts.hours - b.lasts.hours;
+  const l = stops.sort(by)[0] || known.sort(by).pop();
+  return l ? l.lasts : null;
+}
+
 const roomIn = t => {
   const live = t.limits.filter(l => !l.expired && l.short);
   return live.length ? Math.max(0, Math.round(100 - Math.max(...live.map(l => l.percent)))) : null;
 };
 
-// Buddy's tank holds what is left in the tool with the most room. He only sleeps when every tool is used up.
+// Buddy's tank holds what is left in the AI that would last you the longest. He only sleeps when every AI is used up.
+// "Plenty" and "enough" are about hours of your work, never about a percentage, which means little without the plan.
 function mood(tools, warnAt = 80) {
-  const known = tools.map(t => ({ t, room: roomIn(t) })).filter(x => x.room !== null);
+  const known = tools.map(t => ({ name: t.name, room: roomIn(t), lasts: t.lasts || null, early: t.limits.some(l => l.short && !l.expired && l.forecast && l.forecast.over) })).filter(x => x.room !== null);
   if (!known.length) return { level: 100, mood: 'happy', text: 'No limits in use' };
-  const best = known.reduce((a, b) => (b.room > a.room ? b : a));
+  const hours = x => (!x.room ? -2 : x.lasts ? x.lasts.hours : -1);
+  const best = known.reduce((a, b) => ((hours(b) - hours(a) || b.room - a.room) > 0 ? b : a));
   const worst = known.reduce((a, b) => (b.room < a.room ? b : a));
   if (!best.room) return { level: 0, mood: 'asleep', text: 'All limits used up' };
-  if (worst.room <= 100 - warnAt) return { level: best.room, mood: 'worried', text: worst.room ? `${worst.t.name} is running low: ${worst.room}% left` : `${worst.t.name} is used up. ${best.t.name} has ${best.room}% left` };
-  return { level: best.room, mood: 'happy', text: best.room >= 50 ? 'Plenty left' : 'Enough left' };
+  const say = (text, feeling = 'happy') => ({ level: best.room, mood: feeling, text });
+  if (worst.room <= 100 - warnAt) return say(worst.room ? `${worst.name} is running low: ${worst.room}% left` : `${worst.name} is used up. ${best.name} has ${best.room}% left`, 'worried');
+  const early = known.filter(x => x.early).map(x => x.name);
+  if (early.length) return say(`${early.length > 2 ? `${early.length} AIs` : early.join(' and ')} may run out early`);
+  if (!best.lasts) return say(`${known.length > 1 ? `${best.name} has ` : ''}${best.room}% left`);
+  if (best.lasts.hours >= 3) return say(best.lasts.hours >= 10 ? 'Plenty left' : 'Enough left');
+  return say(`${known.length > 1 ? `${best.name} has ${best.lasts.text}` : `${best.lasts.text[0].toUpperCase()}${best.lasts.text.slice(1)}`} left`);
 }
 
 // The logo's shapes, with the liquid at `level` percent and a face to match.
@@ -221,7 +305,7 @@ function buddySvg({ level, mood: m }) {
   const wave = (y, a) => `M40 ${y + a * 0.2}C70 ${y - a} 98 ${y - a} 128 ${y}S188 ${y + a} 216 ${y - a * 0.2}V230H40Z`;
   const eyes = m === 'asleep'
     ? '<g fill="none" stroke="white" stroke-width="7" stroke-linecap="round"><path d="M89 114Q102 126 115 114"/><path d="M141 114Q154 126 167 114"/></g><g fill="none" stroke="white" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M150 66H166L150 84H166"/><path d="M174 80H184L174 92H184" stroke-width="5"/></g>'
-    : `<g fill="white"><ellipse cx="102" cy="112" rx="13" ry="18"/><ellipse cx="154" cy="112" rx="13" ry="18"/></g><g fill="#14102b"><circle cx="${m === 'worried' ? 102 : 106}" cy="${m === 'worried' ? 119 : 116}" r="7.5"/><circle cx="${m === 'worried' ? 154 : 158}" cy="${m === 'worried' ? 119 : 116}" r="7.5"/></g>`
+    : `<g class="eyes"><g fill="white"><ellipse cx="102" cy="112" rx="13" ry="18"/><ellipse cx="154" cy="112" rx="13" ry="18"/></g><g class="look" fill="#14102b"><circle cx="${m === 'worried' ? 102 : 106}" cy="${m === 'worried' ? 119 : 116}" r="7.5"/><circle cx="${m === 'worried' ? 154 : 158}" cy="${m === 'worried' ? 119 : 116}" r="7.5"/></g></g>`
       + (m === 'worried' ? '<g fill="none" stroke="white" stroke-width="7" stroke-linecap="round"><path d="M86 88L108 80"/><path d="M170 88L148 80"/><path d="M118 152Q128 142 138 152"/></g><path d="M184 84C190 94 192 98 188 103C184 107 177 104 177 98C177 94 181 90 184 84Z" fill="#8fdcff"/>' : '');
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="28 27 200 200" width="200" height="200"><defs>`
     + '<linearGradient id="qb-glass" x1="0" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="#5a5083"/><stop offset=".64" stop-color="#3d355f"/></linearGradient>'
@@ -237,11 +321,25 @@ function buddySvg({ level, mood: m }) {
 const STATES = ['operational', 'under_maintenance', 'degraded_performance', 'partial_outage', 'major_outage'];
 const STATE_TEXT = { operational: 'working normally', under_maintenance: 'under maintenance', degraded_performance: 'slower than usual', partial_outage: 'partly down', major_outage: 'down' };
 const PARTS = { claude: ['Claude Code'], codex: ['Codex API', 'CLI', 'VS Code extension'] };
+// xAI and Google publish lists of incidents instead. What is still open there and touches the tool counts.
+// Google's list is only about its Cloud products, so what it says about Antigravity is a hint.
+const FEEDS = {
+  grok: text => (/<rss[\s>]/.test(text) ? [...text.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(m => m[1]).filter(i => /<title>(?:<!\[CDATA\[)?\[Grok (?:Build: Terminal UI|API: Chat)/.test(i))
+    .map(i => [...i.matchAll(/<category[^>]*>([^<]*)</g)].map(m => m[1].trim().toLowerCase())).filter(c => c.length && !c.includes('resolved')).map(c => c.find(x => x === 'outage' || x === 'disruption')) : null),
+  antigravity: list => (Array.isArray(list) ? list.filter(i => !i.end && (i.affected_products || []).some(p => /antigravity|gemini api/i.test(p.title))).map(i => ({ SERVICE_OUTAGE: 'outage', SERVICE_DISRUPTION: 'disruption' })[i.status_impact]) : null),
+};
+const FEED_TEXT = { grok: { outage: 'down', disruption: 'having problems' }, antigravity: { outage: 'possibly down (Google Cloud reports an outage)', disruption: 'possibly having problems (Google Cloud reports some)' } };
 function serviceState(tool, summary) {
+  if (FEEDS[tool]) {
+    const open = FEEDS[tool](summary);
+    if (!open) return null;
+    const state = ['outage', 'disruption'].find(s => open.includes(s));
+    return { state: state || 'operational', text: state ? FEED_TEXT[tool][state] : STATE_TEXT.operational, ok: !state, down: state === 'outage' };
+  }
   const found = (summary.components || []).filter(c => PARTS[tool].includes(c.name) && STATES.includes(c.status));
   if (!found.length) return null;
   const state = found.map(c => c.status).sort((a, b) => STATES.indexOf(b) - STATES.indexOf(a))[0];
   return { state, text: STATE_TEXT[state], ok: state === 'operational', down: STATES.indexOf(state) >= 3 };
 }
 
-module.exports = { weigh, sizeOf, note, noteOwn, noteCoach, tips, chatOf, chatShares, planFit, switchTo, savings, prune, whereItWent, folderShares, dailyBudget, mood, buddySvg, serviceState };
+module.exports = { hourly, usualPace, lasting, staying, weigh, sizeOf, note, noteOwn, noteCoach, tips, chatOf, chatShares, planFit, switchTo, savings, prune, whereItWent, folderShares, dailyBudget, mood, buddySvg, serviceState };

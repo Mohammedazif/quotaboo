@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 // Exports the chats of one or more projects, and their files if wanted, as one .tar.gz, and imports it on this or
-// another computer. Full Claude and Codex chats go back into those tools, so their resume lists show them.
-// Others are kept as notes, which any tool can carry on from.
+// another computer. Full chats go back into their own tool, so its resume list shows them. Notes are kept too, which any
+// tool can carry on from.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -26,7 +26,7 @@ const madeAgain = (name, abs, beside) => AGAIN.has(name)
 // Files that usually hold passwords or keys.
 const PRIVATE = /^(\.env(\.(?!example$|sample$|template$).*)?|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|jks|keystore))$/i;
 const BIGGEST = 8 * 1024 ** 3 - 1; // what the size field of a tar entry can hold
-const CHAT_FILE = /^chats\/((claude|codex|grok|antigravity)-[\w-]{8,})\.(md|jsonl)$/;
+const CHAT_FILE = /^chats\/((claude|codex|grok|antigravity)-[\w-]{8,})\.(md|jsonl|db)$/;
 // Windows writes one folder in several ways: either slash, and any case.
 const plain = process.platform === 'win32' ? f => path.normalize(f).toLowerCase() : f => f;
 const inside = (dir, f) => { const [d, x] = [plain(dir), plain(f)]; return x === d || x.startsWith(d.endsWith(path.sep) ? d : d + path.sep); };
@@ -91,6 +91,10 @@ function projects() {
   return Object.values(out).sort((a, b) => b.at - a.at);
 }
 
+const rootOfChat = id => (antigravity.transcripts().find(x => x.id === id) || {}).root;
+// While a chat is open, its newest part is in a second file.
+const databaseSize = c => ['', '-wal'].reduce((n, end) => { try { return n + fs.statSync(antigravity.databaseOf(rootOfChat(c.id), c.id) + end).size; } catch { return n; } }, 0);
+
 // The chats of these folders, each one once. project: which folder it goes with, first of all the one it began in.
 function chatsIn(folders) {
   const names = chatNames();
@@ -103,7 +107,7 @@ function chatsIn(folders) {
       const cwd = [began, ...(worked[c.id] || [])].find(d => folders.some(f => holds(f, d)));
       if (!cwd) continue;
       const project = folders.findIndex(f => holds(f, cwd));
-      const bytes = fs.statSync(c.file).size;
+      const bytes = fs.statSync(c.file).size + (c.tool === 'antigravity' ? databaseSize(c) : 0);
       let name = names[c.id];
       if (!name && bytes < 5e6) { // small ones are quick to read, and often hold no messages at all
         const [first] = readChat(c.tool, c.file).turns;
@@ -258,7 +262,11 @@ function room(dir, bytes) {
 const fileName = (name, or) => String(name || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/^\.+|[. ]+$/g, '').slice(0, 80) || or;
 
 // ids: the chosen chats. full: their whole logs too, not only notes. files: 'none', 'clean' or 'exact'.
-async function exportTo({ target, folders: chosen, ids = [], full = false, files = 'none', size = 'normal' }) {
+async function exportTo(wanted) {
+  const temp = path.join(os.tmpdir(), `quotaboo-${crypto.randomUUID()}`); // for copies of databases, which may be in use
+  try { return await write({ ...wanted, temp }); } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+}
+async function write({ target, folders: chosen, ids = [], full = false, files = 'none', size = 'normal', temp }) {
   const folders = outermost(chosen);
   const about = { quotaboo: 2, at: Date.now(), full, exact: files === 'exact', projects: [], chats: [], bytes: 0 };
   const taken = new Set();
@@ -281,6 +289,11 @@ async function exportTo({ target, folders: chosen, ids = [], full = false, files
     const text = Buffer.from(notes({ tool: c.tool, name, log: full ? `${key}.jsonl` : null, chat, size }));
     parts.push([`chats/${key}.md`, { text }, text.length]);
     if (full) parts.push([`chats/${key}.jsonl`, { from: c.file }, Math.min(fs.statSync(c.file).size, BIGGEST)]);
+    if (full && c.tool === 'antigravity') {
+      const db = path.join(temp, `${key}.db`);
+      fs.mkdirSync(temp, { recursive: true, mode: 0o700 });
+      try { if (antigravity.copyChat({ root: rootOfChat(c.id), id: c.id }, db)) parts.push([`chats/${key}.db`, { from: db }, fs.statSync(db).size]); } catch { /* the notes and the log are still there */ }
+    }
     const model = c.tool === 'grok' ? readJson(path.join(path.dirname(c.file), 'summary.json'), {}).current_model_id : null;
     chats.push({ tool: c.tool, id: c.id, name, at: c.at, project: c.project, ...(model ? { model } : {}) });
   }
@@ -303,7 +316,7 @@ async function exportTo({ target, folders: chosen, ids = [], full = false, files
   parts.unshift(['quotaboo.json', { text: first }, first.length]);
   const partial = `${target}.part`;
   let skipped = 0;
-  async function* write() {
+  async function* content() {
     for (const [name, { text, from, type, link }, planned, mode, at] of parts) {
       let size = planned;
       if (type) { yield* head(name, 0, mode, at, type, link); continue; }
@@ -327,7 +340,7 @@ async function exportTo({ target, folders: chosen, ids = [], full = false, files
     yield Buffer.alloc(1024);
   }
   try {
-    await require('stream/promises').pipeline(Readable.from(write(), { objectMode: false }), zlib.createGzip({ level: files === 'exact' ? 1 : 5 }), fs.createWriteStream(partial, { mode: 0o600 }));
+    await require('stream/promises').pipeline(Readable.from(content(), { objectMode: false }), zlib.createGzip({ level: files === 'exact' ? 1 : 5 }), fs.createWriteStream(partial, { mode: 0o600 }));
     fs.renameSync(partial, target);
   } catch (e) {
     fs.rmSync(partial, { force: true });
@@ -360,8 +373,12 @@ async function peek(file) {
 // Not worth carrying over: records of single requests, undo copies that stayed behind, costs, and the permissions
 // chosen elsewhere. The account a chat belongs to is left as it is, so the tool can still refuse another one.
 const LEAVE_OUT = /^(api-request|file-history-snapshot|cost-state|permission-mode)/;
-function restore({ tool, id, log, folder, map, name, at, model }) {
-  if (tool === 'antigravity') return null; // it keeps chats in its own database, so only the notes come across
+function restore({ tool, id, log, db, folder, map, name, at, model }) {
+  if (tool === 'antigravity') {
+    const back = antigravity.restoreChat({ db, log, id, folder: fs.realpathSync(folder), map });
+    if (back && name) back.counted.name = name;
+    return back;
+  }
   if (!fs.existsSync(path.join(DIRS[tool], tool === 'claude' ? 'projects' : 'sessions'))) return null;
   const real = fs.realpathSync(folder);
   const to = findLog(tool, id) || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? crypto.randomUUID() : id;
@@ -508,9 +525,11 @@ async function importFrom({ file, into, files: unpack = false }) {
         if (inside(folder, at) && fs.existsSync(at)) dir = at;
         return text.replace(/^- Folder: .*$/m, () => `- Folder: ${dir}`);
       };
-      const back = fs.existsSync(log) && restore({ ...c, log, folder, map: mapper(root) });
+      const db = f.replace(/md$/, 'db');
+      const back = fs.existsSync(log) && restore({ ...c, log, db, folder, map: mapper(root) });
+      fs.rmSync(db, { force: true });
       if (back) {
-        restored.push(c.tool === 'grok' ? path.dirname(back.file) : back.file);
+        restored.push(...(back.made || [c.tool === 'grok' ? path.dirname(back.file) : back.file]));
         if (c.at) fs.utimesSync(back.file, new Date(c.at), new Date(c.at));
         if (back.counted) fs.writeFileSync(logs, JSON.stringify({ ...readJson(logs, {}), [back.file]: back.counted }), { mode: 0o600 });
         fs.rmSync(log); // the tool has the chat itself now

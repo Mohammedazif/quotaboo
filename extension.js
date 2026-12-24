@@ -5,12 +5,13 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
-const { problem, changeConfig: writeConfig } = require('./settings.js');
+const { problem, folderLimits, changeConfig: writeConfig } = require('./settings.js');
 const { command: chatCommand, resume, compact, ancestors, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
 const { WIN, findBin, socketOf, callOf } = require('./platform.js');
 const { KEPT } = require('./search.js');
 const net = require('net');
-const { setCompact } = require('./compact.js');
+const { setCompact, variable, VARIABLE } = require('./compact.js');
+const { buddySvg } = require('./insights.js');
 
 const REFRESH_MS = 60e3;
 const DATA_DIR = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
@@ -22,6 +23,9 @@ function activate(context) {
   let running = null;
   let panel = null;
   let openAt = null; // the page a new dashboard starts on
+  let stale = false; // showing the last saved reading, until the first new one is there
+  let measured = false; // the first result comes without the storage sizes
+  let progress = 0; // of reading the logs, while there is nothing to show yet
 
   const status = vscode.window.createStatusBarItem('quotaboo.status', vscode.StatusBarAlignment.Right, 90);
   status.name = 'QuotaBoo';
@@ -45,7 +49,7 @@ function activate(context) {
     return true;
   }
 
-  const publish = more => { for (const w of webviews) w.postMessage({ data, error, ...more }); };
+  const publish = more => { for (const w of webviews) w.postMessage({ data, error, old: stale, ...more }); };
 
   // The scripts beside this file run in their own process, with VS Code's own Node.
   const run = (script, args, options = {}) => new Promise((resolve, reject) => {
@@ -57,23 +61,41 @@ function activate(context) {
   function refresh(force, fresh) {
     if (running) return running;
     running = new Promise(resolve => {
-      const args = [path.join(context.extensionPath, 'collector.js'), ...(force ? ['--force'] : fresh ? ['--fresh'] : [])];
-      execFile(process.execPath, args, { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, maxBuffer: 16 << 20, timeout: 5 * 60e3 }, (err, stdout, stderr) => {
+      const args = [path.join(context.extensionPath, 'collector.js'), '--progress', ...(force ? ['--force'] : fresh ? ['--fresh'] : [])];
+      const child = execFile(process.execPath, args, { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, maxBuffer: 16 << 20, timeout: 5 * 60e3 }, (err, stdout, stderr) => {
         try { data = JSON.parse(stdout); error = null; }
-        catch { error = (stderr || (err && err.message) || 'No data').trim().split('\n')[0]; }
+        catch { error = (stderr.replace(/^progress \d+\n/gm, '') || (err && err.message) || 'No data').trim().split('\n')[0]; }
         running = null;
+        stale = false;
         updateStatus();
         publish();
         resolve();
         if (data && !error) afterRefresh();
+        if (data && !data.storage && !measured) { measured = true; refresh(false, true); }
         outdated();
+      });
+      child.stderr.on('data', text => {
+        const lines = String(text).match(/^progress \d+$/gm);
+        if (data || !lines) return;
+        progress = Number(lines.pop().slice(9));
+        for (const w of webviews) w.postMessage({ progress });
       });
     });
     return running;
   }
 
+  // Antigravity takes its auto-compact size from its environment, so new terminals in VS Code get it.
+  function passCompactSize() {
+    const env = context.environmentVariableCollection;
+    const [now, size] = [env.get(VARIABLE), variable()];
+    if (size === (now ? now.value : null)) return;
+    env.description = 'Auto-compact size for Antigravity';
+    if (size) env.replace(VARIABLE, size); else env.delete(VARIABLE);
+  }
+
   // Small jobs that need a fresh reading.
   function afterRefresh() {
+    passCompactSize();
     if (!data.setup.done && !context.globalState.get('setupShown')) {
       context.globalState.update('setupShown', true);
       show('setup');
@@ -99,7 +121,7 @@ function activate(context) {
     fs.mkdirSync(path.dirname(mark), { recursive: true, mode: 0o700 });
     try { fs.closeSync(fs.openSync(mark, 'wx')); } catch { return; }
     const button = `Continue in ${m.name}`;
-    const text = `${NAMES[m.from]}: ${m.percent}% of your ${m.limit} is used. ${m.name} has ${m.left}% left. Chat notes will be sent to ${data.company[m.to]}.`;
+    const text = `${NAMES[m.from]}: ${m.percent}% of your ${m.limit} is used. ${m.name} has ${m.left}% left${m.lasts ? `, ${m.lasts}` : ''}. Chat notes will be sent to ${data.company[m.to]}.`;
     if (await vscode.window.showWarningMessage(text, button) === button) moveChat(m);
   }
   function moveChat(m) {
@@ -252,7 +274,7 @@ function activate(context) {
       }
       if (!chats.length && !p.exact.files) { vscode.window.showInformationMessage('Nothing to export.'); return; }
       const how = chats.length ? await vscode.window.showQuickPick([
-        { label: 'Full chats', description: sized(chats.reduce((n, c) => n + c.bytes, 0)), detail: 'Shows in /resume in Claude, Codex and Grok. May contain passwords and private code.', full: true },
+        { label: 'Full chats', description: sized(chats.reduce((n, c) => n + c.bytes, 0)), detail: 'Can be resumed in the same AI. May contain passwords and private code.', full: true },
         { label: 'Short notes', detail: 'Continue in any AI. Known password formats are removed.' }], { title: 'Export: what to save' }) : {};
       if (!how) return;
       const size = x => `${plural(x.files, 'file')}, ${sized(x.bytes)}`;
@@ -276,7 +298,7 @@ function activate(context) {
       const about = JSON.parse(await run('transfer.js', [JSON.stringify({ peek: file[0].fsPath })]));
       const count = i => ({ chats: about.chats.filter(c => c.project === i).length, files: about.projects[i].files });
       const title = about.projects.length === 1 ? `"${about.projects[0].name}"` : `${about.projects.length} projects`;
-      if (await vscode.window.showWarningMessage(`Import ${title}?`, { modal: true, detail: `${both({ chats: about.chats.length, files: about.files })}, ${sized(about.bytes)}. Exported ${about.label}.${about.full ? ' Full chats are added to Claude and Codex.' : ''}\n\nOnly import files you trust.` }, 'Import') !== 'Import') return;
+      if (await vscode.window.showWarningMessage(`Import ${title}?`, { modal: true, detail: `${both({ chats: about.chats.length, files: about.files })}, ${sized(about.bytes)}. Exported ${about.label}.${about.full ? ' Full chats are added to their own AI.' : ''}\n\nOnly import files you trust.` }, 'Import') !== 'Import') return;
       let chosen = about.projects.map((p, i) => ({ ...p, project: i }));
       if (chosen.length > 1) {
         const picks = await vscode.window.showQuickPick(chosen.map(p => ({ label: p.name, description: both(count(p.project)), picked: true, p })), { title: 'Import: select projects', canPickMany: true });
@@ -311,7 +333,7 @@ function activate(context) {
       if (!pick.c.native) { continueChat(pick.c); return; }
       const as = await vscode.window.showQuickPick([
         { label: 'Same account', detail: 'Continues the full chat.' },
-        { label: 'Different account', detail: 'Continues in a copy. Some team accounts may block this.', copy: true },
+        ...(pick.c.tool === 'antigravity' ? [] : [{ label: 'Different account', detail: 'Continues in a copy. Some team accounts may block this.', copy: true }]),
         { label: 'New chat from notes', detail: 'Starts fresh in any account and any AI.', notes: true }], { title: `Open "${pick.c.name}"` });
       if (as) { if (as.notes) continueChat({ ...pick.c, notes: true, file: pick.c.notesFile }); else reopen(pick.c.id, as.copy); }
     } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: import failed: ${e.message}`); }
@@ -376,9 +398,11 @@ function activate(context) {
 
   async function addFolderLimit() {
     if (!data) return;
-    const pick = await vscode.window.showQuickPick(data.folders.filter(f => f.weekShare !== undefined && !f.limit).sort((a, b) => b.weekShare - a.weekShare)
-      .map(f => ({ label: f.name, description: f.parent, detail: `${f.weekShare}% of your Claude weekly limit used`, path: f.path })), { title: 'Select a folder', matchOnDescription: true });
-    if (pick) folderLimit(pick.path);
+    const free = data.folders.flatMap(f => Object.entries(f.by).filter(([, own]) => own.weekShare !== undefined && !own.limit)
+      .map(([id, own]) => ({ label: f.name, description: `${NAMES[id]} · ${f.parent}`, detail: `${own.weekShare}% of your ${NAMES[id]} ${data.tools[id].period}ly limit used`, share: own.weekShare, path: f.path, tool: id })));
+    if (!free.length) { vscode.window.showInformationMessage('No folder can have a limit yet.'); return; }
+    const pick = await vscode.window.showQuickPick(free.sort((a, b) => b.share - a.share), { title: 'Select a folder and AI', matchOnDescription: true });
+    if (pick) folderLimit(pick.path, pick.tool);
   }
 
   // Moves a chat to a new one: notes are made from its log, then the chosen tool opens in a terminal and reads them.
@@ -485,12 +509,23 @@ function activate(context) {
     } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: couldn't continue this chat: ${e.message}`); }
   }
 
-  async function folderLimit(folder) {
-    const f = data && data.folders.find(x => x.path === folder);
-    if (!f) return;
+  // A weekly limit for one folder is a share of one AI's week, so each AI has its own.
+  async function folderLimit(folder, tool) {
+    if (!data) return;
+    const f = data.folders.find(x => x.path === folder);
+    const title = f ? f.name : path.basename(folder);
+    const list = Object.keys(data.tools).map(id => ({ id, limit: data.folderLimits.find(l => l.path === folder && l.tool === id), share: ((f && f.by[id]) || {}).weekShare })).filter(x => x.limit || x.share !== undefined);
+    let own = list.find(x => x.id === tool) || (list.length === 1 && list[0]);
+    if (!own && list.length) {
+      const pick = await vscode.window.showQuickPick(list.map(x => ({ label: NAMES[x.id], description: x.limit ? `Limit ${x.limit.percent}%` : '', detail: `${x.share || 0}% of your ${data.tools[x.id].period}ly limit used here`, x })), { title: `Limit for ${title}` });
+      own = pick && pick.x;
+    }
+    if (!own) return;
+    const name = NAMES[own.id];
+    const { period } = data.tools[own.id];
     const value = await vscode.window.showInputBox({
-      title: `Weekly Claude limit for ${f.name}`, value: f.limit ? String(f.limit.percent) : '',
-      prompt: `Percent of your Claude weekly limit. ${f.weekShare}% used. Leave empty for no limit.`, placeHolder: '30',
+      title: `${name} limit for ${title}`, value: own.limit ? String(own.limit.percent) : '',
+      prompt: `Percent of your ${name} ${period}ly limit. ${own.share || 0}% used. Leave empty for no limit.`, placeHolder: '30',
       validateInput: v => (!v || (/^\d{1,3}$/.test(v) && v >= 1 && v <= 100) ? null : 'Enter 1 to 100'),
     });
     if (value === undefined) return;
@@ -498,15 +533,18 @@ function activate(context) {
     if (value) {
       const pick = await vscode.window.showQuickPick([
         { label: 'Warn me', description: 'New prompts still work', stop: false },
-        { label: 'Block new prompts', description: 'Until the weekly reset', stop: true },
-      ], { title: `When ${f.name} reaches ${value}%` });
+        { label: 'Block new prompts', description: `Until the ${period}ly reset`, stop: true },
+      ], { title: `When ${title} reaches ${value}%` });
       if (!pick) return;
       stop = pick.stop;
     }
     await saveConfig(c => {
-      c.projects = c.projects || {};
-      if (value) c.projects[folder] = { percent: Number(value), stop }; else delete c.projects[folder];
+      c.projects = folderLimits(c);
+      const limits = { ...c.projects[folder] };
+      if (value) limits[own.id] = { percent: Number(value), stop }; else delete limits[own.id];
+      if (Object.keys(limits).length) c.projects[folder] = limits; else delete c.projects[folder];
     });
+    if (stop && !data.setup[own.id] && await vscode.window.showInformationMessage(`Blocking needs the QuotaBoo add-on in ${name}.`, 'Open setup')) show('setup');
   }
 
   function updateStatus() {
@@ -535,7 +573,7 @@ function activate(context) {
     };
     const nonce = crypto.randomBytes(16).toString('hex');
     webview.onDidReceiveMessage(m => {
-      if (m === 'ready') { webview.postMessage({ data, error, ...(openAt ? { view: openAt } : {}) }); openAt = null; }
+      if (m === 'ready') { webview.postMessage(data || error ? { data, error, old: stale, ...(openAt ? { view: openAt } : {}) } : { progress, ...(openAt ? { view: openAt } : {}) }); openAt = null; }
       if (m === 'cleanup') findLeftovers(webview);
       if (m && Array.isArray(m.cleanup)) deleteLeftovers(webview, m.cleanup);
       const shown = m && m.reveal && leftovers.find(i => i.id === m.reveal);
@@ -549,7 +587,8 @@ function activate(context) {
       if (m === 'move' && data && data.move) moveChat(data.move);
       if (m && m.hideTip) hideTip(m.hideTip);
       if (m === 'showTips') saveConfig(c => { delete c.hiddenTips; });
-      if (m === 'copyEffort') vscode.env.clipboard.writeText('/effort high').then(() => vscode.window.showInformationMessage('Copied. Paste it in a Claude Code chat.'));
+      const effort = m && { claude: '/effort high', grok: '/effort high', codex: '/model' }[m.copyEffort];
+      if (effort) vscode.env.clipboard.writeText(effort).then(() => vscode.window.showInformationMessage(`Copied. Paste it in a ${NAMES[m.copyEffort]} chat.`));
       if (m && typeof m.picture === 'string') savePicture(m.picture);
       if (m && m.setUp) setUp(m.setUp, Boolean(m.on));
       if (m === 'setupDone') saveConfig(c => { c.setupDone = true; });
@@ -559,7 +598,7 @@ function activate(context) {
       if (m && m.exportFolder && data && data.folders.some(f => f.path === m.exportFolder)) exportChats(m.exportFolder);
       const old = m && m.exportChat && found.find(c => c.id === m.exportChat && !c.notes);
       if (old) exportChats(old.path, old.id);
-      if (m && m.folderLimit) folderLimit(m.folderLimit);
+      if (m && m.folderLimit) folderLimit(m.folderLimit, m.tool);
       if (m && m.continueChat) continueChat(m.continueChat);
       const long = m && m.compact && data && data.sessions.find(s => s.id === m.compact && s.pid);
       if (long) compactChat(long);
@@ -574,7 +613,7 @@ function activate(context) {
     webview.html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'">
 <meta name="viewport" content="width=device-width"><link rel="stylesheet" href="${uri('dashboard.css')}"></head>
-<body><main id="app"><p class="muted">Reading usage logs. The first scan can take a little while.</p></main>
+<body><main id="app"><div class="loading"><div class="buddy">${buddySvg({ level: 100, mood: 'happy' })}</div><p>Reading your usage…</p></div></main>
 <script nonce="${nonce}" src="${uri('dashboard.js')}"></script></body></html>`;
     webviews.add(webview);
   }
@@ -642,6 +681,15 @@ function activate(context) {
       },
     }),
   );
+  // The last reading shows at once. A new one takes some seconds, because each AI is asked for its limits.
+  run('collector.js', ['--saved']).then(out => {
+    const saved = JSON.parse(out);
+    if (!saved || data) return;
+    data = saved;
+    stale = true;
+    updateStatus();
+    publish();
+  }).catch(() => {});
   refresh(false);
 }
 
@@ -680,13 +728,15 @@ function hoverCard(tools, { updatedLabel, folders, left, settings }, error) {
   const lines = !left || compact ? [] : left.lines.map(l => ({ ...l, items: l.items.filter(x => ids.includes(x.id)) })).filter(l => l.items.length > 1);
   if (lines.length) {
     const note = (left.note || '').split('. ').filter(n => tools.some(([, t]) => n.startsWith(`${t.name} `))).join('. ');
-    blocks.push(`<table>${lines.map(l => `<tr><td>${l.label}&nbsp;&nbsp;</td><td><b>${escape(l.items.map(x => `${x.name} ${x.left}%`).join(' · '))}</b></td></tr>`).join('')}</table>${note ? `\n\n$(warning) ${escape(note)}` : ''}`);
+    blocks.push(`<table>${lines.map(l => `<tr><td>${l.label}&nbsp;&nbsp;</td><td><b>${escape(l.items.map(x => `${x.name} ${x.value}`).join(' · '))}</b></td></tr>`).join('')}</table>${note ? `\n\n$(warning) ${escape(note)}` : ''}`);
   }
   const active = folders.map(f => ({ ...f, activeTools: f.activeTools.filter(id => ids.includes(id)) })).filter(f => f.activeTools.length);
   if (active.length && !compact) {
-    const names = active.slice(0, 4).map(f => `${escape(f.name)} ${muted(`(${f.activeTools.map(id => NAMES[id]).join(', ')})`)}`);
+    const working = f => f.working.filter(id => ids.includes(id)).length > 0;
+    active.sort((a, b) => working(b) - working(a));
+    const names = active.slice(0, 4).map(f => `${escape(f.name)} ${muted(`(${f.activeTools.map(id => NAMES[id]).join(', ')}${working(f) ? '' : `, ${f.agoLabel}`})`)}`);
     if (active.length > 4) names.push(muted(`and ${active.length - 4} more`));
-    blocks.push(`$(folder) <b>Working now</b><br>${names.join('<br>')}`);
+    blocks.push(`$(folder) <b>${active.some(working) ? 'Working now' : 'Used recently'}</b><br>${names.join('<br>')}`);
   }
   md.appendMarkdown(blocks.join('\n\n---\n\n') || 'Nothing to show. Choose the AIs in Settings.');
   const link = (icon, text, id, title) => `[$(${icon})${compact ? '' : ` ${text}`}](command:quotaboo.${id} "${title}")`;

@@ -7,7 +7,7 @@ const path = require('path');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quotaboo-'));
 const linux = process.platform === 'linux';
-Object.assign(process.env, { QUOTABOO_GEMINI_DIR: `${root}/gemini`, HOME: root, USERPROFILE: root, TMPDIR: `${root}/tmp`, ...(linux ? {} : { QUOTABOO_SILENT: '1' }), CLAUDE_CONFIG_DIR: `${root}/claude`, CODEX_HOME: `${root}/codex`, GROK_HOME: `${root}/grok`, QUOTABOO_DATA_DIR: `${root}/data`, QUOTABOO_OFFLINE: '1' });
+Object.assign(process.env, { QUOTABOO_GEMINI_DIR: `${root}/gemini`, HOME: root, USERPROFILE: root, ...Object.fromEntries(['TMPDIR', 'TEMP', 'TMP'].map(k => [k, path.join(root, 'tmp')])), ...(linux ? {} : { QUOTABOO_SILENT: '1' }), CLAUDE_CONFIG_DIR: `${root}/claude`, CODEX_HOME: `${root}/codex`, GROK_HOME: `${root}/grok`, QUOTABOO_DATA_DIR: `${root}/data`, QUOTABOO_OFFLINE: '1' });
 const { shortTime, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, toCsv, claudeWindow, limitName, markWorking } = require('../collector.js');
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 

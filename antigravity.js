@@ -10,7 +10,7 @@ const { fileURLToPath, pathToFileURL } = require('url');
 const { execFile } = require('child_process');
 const { findBin, launch } = require('./platform.js');
 
-const HOME = process.env.QUOTABOO_GEMINI_DIR || path.join(os.homedir(), '.gemini');
+const HOME = path.resolve(process.env.QUOTABOO_GEMINI_DIR || path.join(os.homedir(), '.gemini'));
 const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
 const ROOTS = ['antigravity', 'antigravity-cli', 'antigravity-ide'];
 const installed = () => ROOTS.some(r => fs.existsSync(path.join(HOME, r)));

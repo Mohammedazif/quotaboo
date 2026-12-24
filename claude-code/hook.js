@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Claude Code, Codex and Grok (the last two with their name as argument) run this when you send a prompt, when a reply is finished
+// Claude Code, Codex, Grok and Antigravity (all but the first with their name as argument) run this when you send a prompt, when a reply is finished
 // and when they need an answer. It must never get in their way: any problem ends quietly with no output.
 const fs = require('fs');
 const os = require('os');
@@ -11,8 +11,8 @@ const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const CODEX = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const GROK = process.env.GROK_HOME || path.join(os.homedir(), '.grok');
-const TOOL = ['codex', 'grok'].includes(process.argv[2]) ? process.argv[2] : 'claude';
-const NAME = { claude: 'Claude', codex: 'Codex', grok: 'Grok' }[TOOL];
+const TOOL = ['codex', 'grok', 'antigravity'].includes(process.argv[2]) ? process.argv[2] : 'claude';
+const NAME = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' }[TOOL];
 const TURNS = path.join(DATA, 'turns');
 const ASKS = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog', 'agent_needs_input'];
 const readJson = (f, other) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return other; } };
@@ -22,6 +22,7 @@ function notify(title, body) {
 }
 
 function sessionName(id) {
+  if (TOOL === 'antigravity') return (shared('antigravity.js').about()[id] || {}).name || null;
   if (TOOL === 'codex') {
     let name = null;
     try { for (const l of fs.readFileSync(path.join(CODEX, 'session_index.jsonl'), 'utf8').split('\n')) if (l.includes(id)) name = JSON.parse(l).thread_name || name; } catch { /* unnamed */ }
@@ -70,6 +71,21 @@ async function continueIn(d, words) {
   return `${to ? `"${to}" isn't available. ` : ''}Continue this chat in:\n${rows.join('\n')}\nOptional model, example: ${COMMAND} claude sonnet\nTo shorten this chat: /compact`;
 }
 
+// Antigravity has its own events and answers. An empty answer changes nothing. It is only asked about messages and
+// finished replies, never about tools, because there an answer would count as your approval.
+async function antigravity(d) {
+  if (d.rootConversationId && d.rootConversationId !== d.conversationId) return {}; // a subagent
+  const same = { session_id: d.conversationId, cwd: d.cwd || (d.workspacePaths || [])[0] };
+  if (d.hookEventName === 'PreInvocation' && !d.invocationNum) {
+    const prompt = shared('antigravity.js').asked(d.lastUserInput);
+    const out = await main({ ...same, hook_event_name: 'UserPromptSubmit', prompt });
+    if (out && out.decision === 'block') return { injectSteps: [{ errorMessage: { userMessage: out.reason } }], terminationBehavior: 'terminate' };
+  } else if (d.hookEventName === 'Stop' && d.fullyIdle !== false) {
+    await main({ ...same, hook_event_name: /CANCEL|ERROR|HOOK/.test(d.terminationReason || '') ? 'StopCancelled' : 'Stop' });
+  }
+  return {};
+}
+
 async function main(d) {
   const config = readJson(path.join(DATA, 'config.json'), {});
   const id = String(d.session_id || '').replace(/[^\w-]/g, '');
@@ -111,6 +127,12 @@ async function main(d) {
 
 let input = '';
 process.stdin.on('data', c => { input += c; }).on('end', async () => {
+  if (TOOL === 'antigravity') {
+    let out = {};
+    try { if (!process.env.QUOTABOO_CHECK) out = await antigravity(JSON.parse(input)); } catch { /* never disturb it */ }
+    process.stdout.write(JSON.stringify(out));
+    return;
+  }
   if (process.env.QUOTABOO_CHECK) return; // the monitor's own limit check
   if (TOOL === 'claude' && process.env.GROK_HOOK_EVENT) return; // Grok runs Claude Code's hooks too, but has its own
   try {

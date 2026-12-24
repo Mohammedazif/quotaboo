@@ -1,6 +1,6 @@
 {
   "uuid": "quotaboo-panel@local",
   "name": "QuotaBoo panel icon",
-  "description": "Know what's left. Claude, Codex and Grok limits in the panel",
+  "description": "Know what's left. Claude, Codex, Grok and Antigravity limits in the panel",
   "max-instances": 1
 }

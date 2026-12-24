@@ -12,6 +12,7 @@ const insights = require('./insights.js');
 const { readSettings } = require('./settings.js');
 const compacting = require('./compact.js');
 const { storage } = require('./storage.js');
+const antigravity = require('./antigravity.js');
 const { findBin, launch, notify, alive } = require('./platform.js');
 
 const HOME = os.homedir();
@@ -19,11 +20,12 @@ const DIRS = {
   claude: process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude'),
   codex: process.env.CODEX_HOME || path.join(HOME, '.codex'),
   grok: process.env.GROK_HOME || path.join(HOME, '.grok'),
+  antigravity: antigravity.HOME,
   data: process.env.QUOTABOO_DATA_DIR || path.join(HOME, '.local', 'share', 'quotaboo'),
 };
 const APP = '0.1.0'; // keep in step with package.json
 // Tells apart copies of the same version, so one never shows results that another one worded or counted differently.
-const BUILD = require('crypto').createHash('sha256').update(['collector', 'insights', 'compact', 'storage'].map(f => fs.readFileSync(path.join(__dirname, `${f}.js`), 'utf8')).join('')).digest('hex').slice(0, 12);
+const BUILD = require('crypto').createHash('sha256').update(['collector', 'insights', 'compact', 'storage', 'antigravity'].map(f => fs.readFileSync(path.join(__dirname, `${f}.js`), 'utf8')).join('')).digest('hex').slice(0, 12);
 const VERSION = 6;
 const STATE = 'state-6.json';
 const ACTIVE_MS = 10 * 60e3;
@@ -199,6 +201,44 @@ function scanLogs(state, tool, files, keyOf, onLine) {
   }
 }
 
+// One line per step. Replies carry their own tokens, with cached input counted apart.
+function antigravityLine(st, line, source) {
+  if (!line.includes('"output_tokens"')) return;
+  const d = parse(line);
+  if (!d || d.source !== 'MODEL' || !(d.step_index > (st.step ?? -1))) return;
+  st.step = d.step_index;
+  const [input, cached, output] = [d.input_tokens || 0, d.cache_read_tokens || 0, d.output_tokens || 0];
+  const effort = (/-(low|medium|high|xhigh)$/.exec(d.model || '') || [])[1];
+  const size = input + cached;
+  const weight = insights.weigh(input, 0, cached, output);
+  st.ctx = size;
+  if (!st.sub) insights.noteOwn(st, d.created_at, weight);
+  insights.noteCoach(st, d.created_at, { tool: 'antigravity', weight, size, output, effort });
+  insights.note(st, d.created_at, st.cwd, weight, { size: insights.sizeOf(size), effort: effort || 'not recorded', source: st.sub ? 'Subagents' : 'Your chats' });
+  add(st, d.created_at, source, d.model, st.cwd, input, cached, output);
+}
+function scanAntigravity(state) {
+  const chats = antigravity.transcripts();
+  if (!chats.length) return {};
+  const about = antigravity.about();
+  for (const c of chats) {
+    const key = `antigravity:${c.id}`;
+    const { name, cwd, sub } = about[c.id] || {};
+    let st = state.files[key];
+    let size;
+    try { size = fs.statSync(c.file).size; } catch { continue; }
+    // The folder is written a little after the first reply, so such a chat is read again once it is known.
+    if (!st || size < st.offset || (cwd && !st.cwd)) st = { offset: 0, rows: {}, ids: [], cwd: cwd || '', sub: Boolean(sub) };
+    if (name) st.name = name;
+    if (size > st.offset) {
+      try { st.offset = readLines(c.file, st.offset, l => antigravityLine(st, l, c.root === 'antigravity-cli' ? 'cli' : 'extension')); } catch { continue; }
+    }
+    insights.prune(st);
+    state.files[key] = st;
+  }
+  return about;
+}
+
 function scanGrok(state) {
   for (const file of walk(path.join(DIRS.grok, 'sessions'), n => n === 'usage.json')) {
     let mtime;
@@ -303,6 +343,17 @@ function checkCodex() {
     send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'quotaboo', version: APP } } });
     send({ method: 'initialized' });
     send({ id: 1, method: 'account/rateLimits/read' });
+  });
+}
+
+// Antigravity's own usage command. It makes no model call, so it uses no tokens. Signed out, it only says so.
+function checkAntigravity() {
+  const bin = findBin('antigravity');
+  if (!bin) return Promise.reject(new Error('agy command not found'));
+  return new Promise((resolve, reject) => {
+    execFile(...launch(bin, ['usage', '--json'], { cwd: DIRS.data, env: { ...process.env, QUOTABOO_CHECK: '1' }, timeout: 30e3 }), (err, stdout) => {
+      try { resolve(antigravity.parseLimits(String(stdout))); } catch { reject(new Error('agy could not read limits')); }
+    }).stdin.end();
   });
 }
 
@@ -804,7 +855,7 @@ function costs(tools, sessions, state) {
   return out;
 }
 
-const NAMES = { claude: 'Claude', codex: 'Codex', grok: 'Grok' };
+const NAMES = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' };
 // One saving tip a week, from Tuesday 10 am, so it doesn't arrive together with Monday's summary.
 function weeklyTip(tips, now = new Date()) {
   const weekday = (now.getDay() + 6) % 7;
@@ -816,7 +867,7 @@ function weeklyTip(tips, now = new Date()) {
 // Whether the tools' own settings already hold QuotaBoo's hooks, for the setup page.
 function hooked(id) {
   const ours = JSON.stringify(path.join(DIRS.data, 'claude-code')).slice(1, -1);
-  try { const t = fs.readFileSync(path.join(DIRS[id], { claude: 'settings.json', codex: 'hooks.json', grok: 'hooks/quotaboo.json' }[id]), 'utf8'); return t.includes(ours) || t.includes(path.join(DIRS.data, 'claude-code').split(path.sep).join('/')); } catch { return false; }
+  try { const t = fs.readFileSync(path.join(DIRS[id], { claude: 'settings.json', codex: 'hooks.json', grok: 'hooks/quotaboo.json', antigravity: 'config/hooks.json' }[id]), 'utf8'); return t.includes(ours) || t.includes(path.join(DIRS.data, 'claude-code').split(path.sep).join('/')); } catch { return false; }
 }
 
 // The last whole line of a log that may be very long.
@@ -832,7 +883,7 @@ function lastEvent(file) {
 }
 
 // Sessions that are open right now. Names come from the tools themselves.
-function openSessions(state) {
+function openSessions(state, gemini = {}) {
   const cache = new Map();
   const out = [];
   const push = (id, tool, name, cwd, busy, last, st, pid) => out.push({
@@ -878,14 +929,15 @@ function openSessions(state) {
     push(s.session_id, 'grok', about.generated_title || about.session_summary, s.cwd, busy, latest(st) || Date.parse(s.opened_at),
       { ctx: size.contextTokensUsed, ctxMax: size.contextWindowTokens }, s.pid);
   }
-  return out.sort((a, b) => b.busy - a.busy || b.last - a.last);
-}
 
-// Tools that keep no readable token counts on this computer: only recent activity can be shown.
-function otherTools() {
-  const files = walk(path.join(HOME, '.gemini', 'antigravity', 'conversations'), n => n.endsWith('.db'));
-  const times = files.map(f => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } }).filter(t => Date.now() - t < 30 * 864e5);
-  return times.length ? [{ name: 'Antigravity', conversations: times.length, lastLabel: dayTime(Math.max(...times)) }] : [];
+  // Antigravity opens its latest chats again by itself, so one that hasn't been used for a day is left out.
+  for (const c of antigravity.transcripts()) {
+    const st = state.files[`antigravity:${c.id}`];
+    const age = st ? Date.now() - latest(st) : Infinity;
+    if (!st || st.sub || age > 864e5 || !(process.platform === 'linux' ? antigravity.held(c.root, c.id) : age < 30 * 60e3)) continue;
+    push(c.id, 'antigravity', st.name, st.cwd, (gemini[c.id] || {}).busy && age < ACTIVE_MS, latest(st), st);
+  }
+  return out.sort((a, b) => b.busy - a.busy || b.last - a.last);
 }
 
 function toCsv(state) {
@@ -942,7 +994,8 @@ function finish(tools, state) {
     }
     for (const d of t.daily) d.label = day(Date.parse(`${d.date}T12:00:00`));
     // Nothing used for 30 days and no current limit: hidden until it is used again.
-    t.dormant = !(t.d30.input + t.d30.cached + t.d30.output) && !t.limits.some(l => !l.expired);
+    // Antigravity always reports limits, also when it is only installed.
+    t.dormant = !(t.d30.input + t.d30.cached + t.d30.output) && (id === 'antigravity' || !t.limits.some(l => !l.expired));
   }
   writeJson(file, history);
   cleanMarks();
@@ -962,12 +1015,15 @@ async function collect({ force = false } = {}) {
   const servicesPending = checkServices(['claude', 'codex'].filter(id => fs.existsSync(DIRS[id])));
   const codexPending = fs.existsSync(DIRS.codex) ? cachedCheck('codex', force, checkCodex) : null;
 
+  const geminiPending = antigravity.installed() ? cachedCheck('antigravity', force, checkAntigravity) : null;
+
   const isJsonl = n => n.endsWith('.jsonl');
   const claudeRoot = path.join(DIRS.claude, 'projects');
   scanLogs(state, 'claude', walk(claudeRoot, isJsonl), f => path.relative(claudeRoot, f).split(path.sep).join('/'), claudeLine);
   const codexFiles = ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), isJsonl));
   scanLogs(state, 'codex', codexFiles, f => path.basename(f), codexLine);
   scanGrok(state);
+  const gemini = scanAntigravity(state);
   if (old && old.files) {
     for (const [k, st] of Object.entries(old.files)) if (!state.files[k]) state.files[k] = st;
     for (const k of ['codexLimits', 'grokLimits']) if (!state[k] && old[k]) state[k] = old[k];
@@ -975,8 +1031,8 @@ async function collect({ force = false } = {}) {
   writeJson(stateFile, state);
 
   const tools = {};
-  for (const [id, name] of [['claude', 'Claude'], ['codex', 'Codex'], ['grok', 'Grok']]) {
-    tools[id] = { name, installed: fs.existsSync(DIRS[id]), bin: findBin(id) || null, limits: [], extras: [], ...summarize(state, id) };
+  for (const [id, name] of [['claude', 'Claude'], ['codex', 'Codex'], ['grok', 'Grok'], ['antigravity', 'Antigravity']]) {
+    tools[id] = { name, installed: id === 'antigravity' ? antigravity.installed() : fs.existsSync(DIRS[id]), bin: findBin(id) || null, limits: [], extras: [], ...summarize(state, id) };
   }
   if (claudePending) {
     const c = await claudePending;
@@ -995,6 +1051,10 @@ async function collect({ force = false } = {}) {
     const g = state.grokLimits;
     const resetsAt = Date.parse(g.end);
     Object.assign(tools.grok, { plan: g.plan, limitsAt: g.at, limits: [{ label: g.weekly ? 'Week' : 'Period', percent: g.percent, minutes: g.weekly ? 10080 : null, resetsAt, expired: resetsAt < now }] });
+  }
+  if (geminiPending) {
+    const g = await geminiPending;
+    Object.assign(tools.antigravity, { limitsAt: g.at, limitsError: g.error, limits: (g.windows || []).map(w => codexWindow(w, g.at)) });
   }
   // Dates the user entered, for tools that don't report one.
   const plans = readJson(path.join(DIRS.data, 'plan-dates.json'), {});
@@ -1026,7 +1086,7 @@ async function collect({ force = false } = {}) {
   }
   const autoCompact = compacting.status();
   for (const [id, a] of Object.entries(autoCompact)) a.savings = id === 'grok' ? null : insights.savings(state.files, id, a.at === null ? null : a.since);
-  const sessions = openSessions(state);
+  const sessions = openSessions(state, gemini);
   markLongChats(sessions);
   const weeks = costs(tools, sessions, state);
   const tipList = insights.tips(state.files, { claude: tools.claude, codex: tools.codex }, autoCompact).filter(t => !(config.hiddenTips || []).includes(t.id));
@@ -1038,11 +1098,11 @@ async function collect({ force = false } = {}) {
   // Offered only for chats in use, so a limit reached hours ago doesn't come up again.
   const move = !settings.switch ? null : Object.keys(tools).map(id => insights.switchTo(tools, id, settings.urgentAt)).find(Boolean) || null;
   if (move) Object.assign(move, { key: `switch-${move.from}-${move.resetsAt}`, chats: sessions.filter(s => s.tool === move.from && (s.busy || now - s.last < 3600e3)).map(s => s.id) });
-  const hooks = { claude: hooked('claude'), codex: hooked('codex'), grok: hooked('grok') };
+  const hooks = { claude: hooked('claude'), codex: hooked('codex'), grok: hooked('grok'), antigravity: hooked('antigravity') };
   const result = {
     app: APP, build: BUILD, hiddenTips: (config.hiddenTips || []).length, generatedAt: new Date().toISOString(), updatedLabel: dayTime(now), tools, folders, limitWeeks,
-    left: whatIsLeft(tools), sessions, company: { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI' }, others: otherTools(), party: settings.party ? party : null, buddy: drawBuddy(tools),
-    costs: weeks, tips: tipList, move, setup: { done: Boolean(config.setupDone || hooks.claude || hooks.codex || hooks.grok), ...hooks },
+    left: whatIsLeft(tools), sessions, company: { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI', antigravity: 'Google' }, party: settings.party ? party : null, buddy: drawBuddy(tools),
+    costs: weeks, tips: tipList, move, setup: { done: Boolean(config.setupDone || hooks.claude || hooks.codex || hooks.grok || hooks.antigravity), ...hooks },
     settings, storage: storage(Object.fromEntries(Object.entries(tools).map(([id, t]) => [id, t.bin])), force), autoCompact, folderLimits: Object.entries(config.projects || {}).map(([p, l]) => {
       const f = folders.find(x => x.path === p);
       return { path: p, name: path.basename(p), percent: l.percent, stop: Boolean(l.stop), used: f ? f.weekShare : 0 };

@@ -10,9 +10,10 @@ const MAC = process.platform === 'darwin';
 const HOME = os.homedir();
 
 // Programs started from the desktop often miss the folders that a terminal knows, so the usual ones are added.
-const PLACES = [['.local', 'bin'], ['.grok', 'bin'], ['.codex', 'bin'], ['.claude', 'local'], ['.bun', 'bin'], ['.volta', 'bin']].map(p => path.join(HOME, ...p))
+const PLACES = [['.local', 'bin'], ['.grok', 'bin'], ['.codex', 'bin'], ['.gemini', 'bin'], ['.claude', 'local'], ['.bun', 'bin'], ['.volta', 'bin']].map(p => path.join(HOME, ...p))
   .concat(WIN ? [path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'npm')] : ['/usr/local/bin', ...(MAC ? ['/opt/homebrew/bin'] : [])]);
-function findBin(name) {
+function findBin(tool) {
+  const name = tool === 'antigravity' ? 'agy' : tool; // its command has another name
   const names = WIN ? [`${name}.exe`, `${name}.cmd`] : [name];
   for (const d of [...(process.env.PATH || '').split(path.delimiter).filter(Boolean), ...PLACES]) {
     for (const n of names) {

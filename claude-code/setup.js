@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// Adds QuotaBoo's hooks and status line to Claude Code, Codex and Grok, and the /continue-in command to Claude Code.
-// --remove takes them out again. --only=claude, codex or grok leaves the others alone. --update changes only the tools
+// Adds QuotaBoo's hooks and status line to Claude Code, Codex, Grok and Antigravity, and the /continue-in command to Claude Code.
+// --remove takes them out again. --only=claude, codex, grok or antigravity leaves the others alone. --update changes only the tools
 // that already have them.
 // Everything else in those files is kept, and a copy is saved before any change.
 const fs = require('fs');
@@ -19,6 +19,8 @@ const ours = c => typeof c === 'string' && slashes(c).includes(slashes(BIN));
 const CODEX = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const GROK = process.env.GROK_HOME || path.join(os.homedir(), '.grok');
 const GROK_HOOKS = path.join(GROK, 'hooks', 'quotaboo.json');
+const GEMINI = process.env.QUOTABOO_GEMINI_DIR || path.join(os.homedir(), '.gemini');
+const GEMINI_HOOKS = path.join(GEMINI, 'config', 'hooks.json');
 const remove = process.argv.includes('--remove');
 const only = (process.argv.find(a => a.startsWith('--only=')) || '').slice(7);
 const has = file => { try { return slashes(fs.readFileSync(file, 'utf8').replace(/\\\\/g, '\\')).includes(slashes(BIN)); } catch { return false; } };
@@ -66,6 +68,7 @@ function setHooks(file, argument, events, more = () => {}) {
 if (wanted('claude', FILE)) claude();
 if (fs.existsSync(CODEX) && wanted('codex', path.join(CODEX, 'hooks.json'))) codex();
 if (fs.existsSync(GROK) && wanted('grok', GROK_HOOKS)) grok();
+if (['antigravity', 'antigravity-cli', 'antigravity-ide'].some(d => fs.existsSync(path.join(GEMINI, d))) && wanted('antigravity', GEMINI_HOOKS)) antigravity();
 
 function claude() {
 if (!setHooks(FILE, '', [['UserPromptSubmit'], ['Stop'], ['PreToolUse', 'AskUserQuestion'], ['Notification', 'permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input']], settings => {
@@ -77,8 +80,8 @@ if (!setHooks(FILE, '', [['UserPromptSubmit'], ['Stop'], ['PreToolUse', 'AskUser
 // The hook answers this command itself. The text below only reaches Claude if the hook isn't running.
 const COMMAND = path.join(path.dirname(FILE), 'commands', 'continue-in.md');
 const TEXT = `---
-description: "Continue this chat in a new one, in Claude, Codex or Grok (QuotaBoo)"
-argument-hint: "[claude|codex|grok] [model]"
+description: "Continue this chat in a new one, in Claude, Codex, Grok or Antigravity (QuotaBoo)"
+argument-hint: "[claude|codex|grok|antigravity] [model]"
 disable-model-invocation: true
 ---
 QuotaBoo normally handles this command before it reaches you, but its hook did not run. Don't do anything else: just tell the user in one sentence to start a new Claude Code session and try again, or to run QuotaBoo's install.sh if that doesn't help.
@@ -131,4 +134,24 @@ function grok() {
     const text = (before || '').replace(/\n*$/, '');
     write(file, before, `${text}${text ? '\n\n' : ''}[ui.status_line]\ntype = "command"\ncommand = ${JSON.stringify(`${command('statusline.js')} grok`)}\nrefresh_interval = 60\n`);
   } else if (!mine) console.log('Grok: you already have a status line, so it was left as it is.');
+}
+
+// Antigravity keeps hooks by name, for its app, extension and command line together. The status line is only for the last.
+function antigravity() {
+  const change = (file, edit) => {
+    const before = read(file);
+    const d = JSON.parse(before || '{}'); // a broken file stops here, untouched
+    edit(d);
+    if (JSON.stringify(d) === JSON.stringify(JSON.parse(before || '{}'))) return;
+    if (!Object.keys(d).length) { fs.rmSync(file); console.log(`${file} removed.`); } // it only held our part
+    else write(file, before, `${JSON.stringify(d, null, 2)}\n`);
+  };
+  const hook = [{ type: 'command', command: `${command('hook.js')} antigravity`, timeout: 10 }];
+  change(GEMINI_HOOKS, d => { if (remove) delete d.quotaboo; else d.quotaboo = { PreInvocation: hook, Stop: hook }; });
+  change(path.join(GEMINI, 'antigravity-cli', 'settings.json'), d => {
+    const mine = d.statusLine && ours(d.statusLine.command);
+    if (remove) { if (mine) delete d.statusLine; }
+    else if (d.statusLine && !mine) console.log('Antigravity: you already have a status line, so it was left as it is.');
+    else d.statusLine = { type: 'command', command: `${command('statusline.js')} antigravity`, stack_with_default: true };
+  });
 }

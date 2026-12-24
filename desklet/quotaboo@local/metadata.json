@@ -1,7 +1,7 @@
 {
   "uuid": "quotaboo@local",
   "name": "QuotaBoo",
-  "description": "Know what's left. Claude, Codex and Grok limits and today's tokens",
+  "description": "Know what's left. Claude, Codex, Grok and Antigravity limits and today's tokens",
   "prevent-decorations": true,
   "max-instances": "1"
 }

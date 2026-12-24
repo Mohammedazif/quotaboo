@@ -40,6 +40,16 @@ const TOOLS = {
     versions: [path.join(process.env.GROK_HOME || path.join(HOME, '.grok'), 'downloads')],
     extension: /^xai\./i,
   },
+  antigravity: {
+    home: process.env.QUOTABOO_GEMINI_DIR || path.join(HOME, '.gemini'),
+    inner: /^antigravity(-|$)/, // folders with a mix of kinds in them
+    temp: ['logs', 'log', 'cache', 'crashes', 'cli.log'],
+    chats: ['conversations', 'brain', 'media_cas', 'presence', 'annotations', /^conversation_summaries/],
+    programs: ['bin', 'builtin', 'updater'],
+    caches: ['antigravity'],
+    versions: [],
+    extension: /^google\.google-antigravity-/i,
+  },
 };
 
 const list = dir => { try { return fs.readdirSync(dir); } catch { return []; } };
@@ -84,9 +94,10 @@ function measure(bins = {}) {
       for (const name of names) sum[known && !inUse(name) ? 'old' : 'programs'] += size(path.join(dir, name));
     }
     for (const dir of EXTENSIONS) for (const name of list(dir)) if (t.extension.test(name)) sum[removed[dir][name] ? 'old' : 'programs'] += size(path.join(dir, name));
-    for (const name of list(t.home)) {
+    for (const file of list(t.home).flatMap(n => (t.inner && t.inner.test(n) ? list(path.join(t.home, n)).map(x => path.join(n, x)) : [n]))) {
+      const name = path.basename(file);
       const kind = ['temp', 'chats', 'programs'].find(k => t[k].some(x => (x instanceof RegExp ? x.test(name) : x === name))) || 'other';
-      sum[kind] += size(path.join(t.home, name));
+      sum[kind] += size(path.join(t.home, file));
     }
     const total = Object.values(sum).reduce((a, b) => a + b, 0);
     if (total) tools[id] = { ...sum, total };

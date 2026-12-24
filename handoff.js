@@ -10,11 +10,12 @@ const net = require('net');
 const { execFile } = require('child_process');
 const { readSettings } = require('./settings.js');
 const { DIRS, walk, readLines, readJson, dayTime } = require('./collector.js');
+const antigravity = require('./antigravity.js');
 const { findBin, launch, ancestors, socketOf, quote, callOf, openTerminal } = require('./platform.js');
 
 const DIR = path.join(DIRS.data, 'handoffs');
 const SIZES = { short: 24e3, normal: 60e3, long: 90e3 }; // characters, about four to a token
-const TOOLS = { claude: 'Claude', codex: 'Codex', grok: 'Grok' };
+const TOOLS = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' };
 const parse = l => { try { return JSON.parse(l.toString('utf8')); } catch { return null; } };
 
 // Things that should never travel, in case one was pasted into the chat.
@@ -116,11 +117,29 @@ function readGrok(file, r) {
   });
 }
 
+function readAntigravity(file, r) {
+  r.chat.cwd = (antigravity.about()[antigravity.idOf(file)] || {}).cwd || '';
+  readLines(file, 0, line => {
+    const d = parse(line);
+    if (!d) return;
+    if (d.type === 'USER_INPUT') r.ask(antigravity.asked(d.content), d.created_at);
+    else if (d.type === 'PLANNER_RESPONSE') {
+      r.say(d.content);
+      for (const c of d.tool_calls || []) {
+        if (!/write|edit|replace|create|delete/i.test(c.name)) continue;
+        const f = (c.args || {}).Path || (c.args || {}).TargetFile; // written as JSON inside JSON
+        if (typeof f === 'string') r.file(f.startsWith('"') ? parse(f) : f);
+      }
+    }
+  });
+}
+
 function findLog(tool, id) {
   if (!/^[\w-]{8,}$/.test(id)) return null;
   if (tool === 'claude') return walk(path.join(DIRS.claude, 'projects'), n => n === `${id}.jsonl`)[0];
   if (tool === 'codex') return ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), n => n.endsWith(`${id}.jsonl`)))[0];
   if (tool === 'grok') return walk(path.join(DIRS.grok, 'sessions'), n => n === 'chat_history.jsonl').find(f => path.basename(path.dirname(f)) === id);
+  if (tool === 'antigravity') return (antigravity.transcripts().find(c => c.id === id) || {}).file;
   return null;
 }
 
@@ -161,7 +180,7 @@ function notes({ tool, name, log, chat, size, busy }) {
 
 function readChat(tool, log) {
   const r = reader();
-  ({ claude: readClaude, codex: readCodex, grok: readGrok })[tool](log, r);
+  ({ claude: readClaude, codex: readCodex, grok: readGrok, antigravity: readAntigravity })[tool](log, r);
   return r.chat;
 }
 function writeNotes(file, { tool, name, log, chat, size, busy }) {
@@ -193,6 +212,10 @@ async function models(tool) {
     const list = readJson(path.join(DIRS.codex, 'models_cache.json'), {}).models || [];
     return { models: list.filter(m => m.visibility === 'list').sort((a, b) => a.priority - b.priority).map(m => ({ id: m.slug, label: m.display_name || m.slug })) };
   }
+  if (tool === 'antigravity' && findBin(tool)) {
+    const out = await new Promise(resolve => { execFile(...launch(findBin(tool), ['models'], { timeout: 15e3 }), (e, stdout, stderr) => resolve(`${stdout}\n${stderr}`)).stdin.end(); });
+    return { signedOut: /please sign in/i.test(out), models: [...out.matchAll(/^([\w.-]+)\t(.+)$/gm)].map(m => ({ id: m[1], label: m[2].trim() })) };
+  }
   const bin = findBin('grok');
   if (tool !== 'grok' || !bin) return { models: [] };
   const text = await new Promise(resolve => { execFile(...launch(bin, ['models'], { timeout: 15e3 }), (e, stdout, stderr) => resolve(`${stdout}\n${stderr}`)).stdin.end(); });
@@ -204,6 +227,7 @@ async function models(tool) {
 function command({ tool, bin, model, file, from }) {
   if (model && !/^[\w.:/[\]-]+$/.test(model)) throw new Error('Invalid model name.');
   const ask = `Read all of ${file}. It holds notes from my earlier chat.${from ? ` That chat worked in ${from}; this one works in the current folder.` : ''} Then tell me in a few lines where things stand and what is still open, and wait for my next message. Don't start any work yet.`;
+  if (tool === 'antigravity') return [callOf(bin || 'agy'), '-i', quote(ask), ...(model ? ['--model', quote(model)] : []), '--add-dir', quote(path.dirname(file))].join(' ');
   return [callOf(bin || tool), quote(ask), ...(model ? [tool === 'claude' ? '--model' : '-m', quote(model)] : []), ...(tool === 'codex' ? [] : ['--add-dir', quote(path.dirname(file))])].join(' ');
 }
 
@@ -251,7 +275,7 @@ async function start({ tool, id, name, busy, cwd, to, model }) {
   const bin = TOOLS[to] && findBin(to);
   if (!bin) throw new Error(`${TOOLS[to] || `"${to}"`} was not found on this computer.`);
   const offer = await models(to);
-  if (offer.signedOut) throw new Error(`You are signed out of ${TOOLS[to]}. Run "${to} login" in a terminal, then try again.`);
+  if (offer.signedOut) throw new Error(`You are signed out of ${TOOLS[to]}. Run "${to === 'antigravity' ? 'agy' : to} login" in a terminal, then try again.`);
   const chosen = findModel(offer.models, model, to);
   const made = handoff({ tool, id, name, busy, size: readSettings(readJson(path.join(DIRS.data, 'config.json'), {})).notesSize });
   const folder = [cwd, made.cwd].find(d => d && fs.existsSync(d)) || os.homedir();
@@ -271,6 +295,11 @@ async function compact({ pid, busy }) {
 // copy: carry on in a copy, which is what the tools offer for a chat from another account.
 function resume({ tool, bin, id, copy }) {
   if (!/^[\w-]{8,}$/.test(id)) throw new Error('This chat can\'t be opened from here.');
+  if (tool === 'antigravity') {
+    // The app, the extension and the command line each keep their own chats.
+    const c = antigravity.transcripts().find(x => x.id === id);
+    return [callOf(bin), ...(c && c.root !== 'antigravity-cli' ? [`--app_data_dir=${c.root}`] : []), '--resume', quote(id)].join(' ');
+  }
   return [callOf(bin), ...(tool === 'codex' ? [copy ? 'fork' : 'resume'] : ['--resume']), quote(id), ...(copy && tool !== 'codex' ? ['--fork-session'] : [])].join(' ');
 }
 

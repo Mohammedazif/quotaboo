@@ -7,7 +7,7 @@ const path = require('path');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quotaboo-'));
 const linux = process.platform === 'linux';
-Object.assign(process.env, { HOME: root, USERPROFILE: root, TMPDIR: `${root}/tmp`, ...(linux ? {} : { QUOTABOO_SILENT: '1' }), CLAUDE_CONFIG_DIR: `${root}/claude`, CODEX_HOME: `${root}/codex`, GROK_HOME: `${root}/grok`, QUOTABOO_DATA_DIR: `${root}/data`, QUOTABOO_OFFLINE: '1' });
+Object.assign(process.env, { QUOTABOO_GEMINI_DIR: `${root}/gemini`, HOME: root, USERPROFILE: root, TMPDIR: `${root}/tmp`, ...(linux ? {} : { QUOTABOO_SILENT: '1' }), CLAUDE_CONFIG_DIR: `${root}/claude`, CODEX_HOME: `${root}/codex`, GROK_HOME: `${root}/grok`, QUOTABOO_DATA_DIR: `${root}/data`, QUOTABOO_OFFLINE: '1' });
 const { shortTime, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, toCsv } = require('../collector.js');
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -358,8 +358,8 @@ const { handoff, command, hide } = require('../handoff.js');
 
 test('settings: defaults, bad values ignored, and alerts must be in order', () => {
   assert.deepStrictEqual([readSettings(null).warnAt, readSettings({ warnAt: 70 }).warnAt, readSettings({ warnAt: 'x', done: 1 }).warnAt, readSettings({ done: 1 }).done], [80, 70, 80, true]);
-  assert.deepStrictEqual([problem({}, 'warnAt', 70), problem({}, 'budgetClaude', 12), problem({ budgetClaude: 12 }, 'budgetClaude', null), problem({}, 'notesSize', 'long')], [null, null, null, null]);
-  for (const [k, v] of [['warnAt', 95], ['warnAt', null], ['warnAt', 0], ['urgentAt', 50], ['budgetClaude', 1.5], ['done', 1], ['notesSize', 'huge'], ['projects', {}], ['__proto__', 1]]) assert.ok(problem({}, k, v), `${k} ${v}`);
+  assert.deepStrictEqual([problem({}, 'warnAt', 70), problem({}, 'budgetClaude', 12), problem({ budgetClaude: 12 }, 'budgetClaude', null), problem({}, 'notesSize', 'long'), problem({}, 'showAntigravity', false), problem({}, 'barLimits', 'wk')], [null, null, null, null, null, null]);
+  for (const [k, v] of [['warnAt', 95], ['warnAt', null], ['warnAt', 0], ['urgentAt', 50], ['budgetClaude', 1.5], ['done', 1], ['notesSize', 'huge'], ['showGrok', 'no'], ['barLimits', 'day'], ['projects', {}], ['__proto__', 1]]) assert.ok(problem({}, k, v), `${k} ${v}`);
 });
 
 test('settings: own alert levels and own daily budget are used', { skip: !linux }, () => {
@@ -1143,4 +1143,88 @@ test('grok: a full chat goes back into Grok in the new folder', async () => {
   assert.deepStrictEqual([s.info, s.generated_title, s.current_model_id], [{ id, cwd: fs.realpathSync(to) }, 'Poster', 'grok-4.7']);
   const shown = fs.readFileSync(path.join(path.dirname(back.file), 'updates.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).params.update);
   assert.deepStrictEqual(shown.map(u => [u.sessionUpdate, u.content.text]), [['user_message_chunk', 'Draw a poster'], ['agent_message_chunk', 'Done.']]);
+});
+
+test('every script can be read, the widget and panel icon included', () => {
+  const root = path.resolve(__dirname, '..');
+  const files = ['', 'media', 'claude-code', 'applet/quotaboo-panel@local', 'desklet/quotaboo@local'].flatMap(d => fs.readdirSync(path.join(root, d)).filter(n => n.endsWith('.js')).map(n => path.join(root, d, n)));
+  assert.ok(files.length > 15);
+  for (const f of files) new (require('vm').Script)(`(function () {${fs.readFileSync(f, 'utf8').replace(/^#!.*/, '')}\n})`, { filename: f });
+});
+
+const steps = (cwd, id) => [
+  { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at: ts, content: `<USER_REQUEST>\nPaint the gate ${id}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nhidden detail\n</ADDITIONAL_METADATA>` },
+  { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: ts, model: 'gemini-9-test-high', input_tokens: 100, cache_read_tokens: 40, output_tokens: 7, tool_calls: [{ name: 'edit_file', args: { Path: JSON.stringify(`${cwd}/gate.txt`) } }] },
+  { step_index: 2, source: 'MODEL', type: 'GENERIC', created_at: ts, content: 'tool output' },
+  { step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: ts, model: 'gemini-9-test-high', input_tokens: 10, cache_read_tokens: 130, output_tokens: 3, content: 'The gate is green.' }];
+let sqlite = null;
+try { sqlite = require('node:sqlite'); } catch { /* older Node */ }
+
+test('antigravity: tokens, folder, notes and search come from its own files', { skip: !sqlite }, async () => {
+  const id = 'abababab-1111-4222-8333-444444444444';
+  const home = `${root}/gemini/antigravity`;
+  const log = `${home}/brain/${id}/.system_generated/logs/transcript.jsonl`;
+  const cwd = path.join(root, 'gate');
+  put(log, lines(steps(cwd, 'x')));
+  const first = (await collect({ force: true })).tools.antigravity;
+  assert.deepStrictEqual(first.today, { input: 110, cached: 170, output: 10 });
+  // Its database names the chat a little later. Nothing is counted twice.
+  const db = new sqlite.DatabaseSync(`${home}/conversation_summaries.db`);
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, status TEXT, parent_conversation_id TEXT)');
+  db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?)').run(id, 'Gate colours', JSON.stringify([require('url').pathToFileURL(cwd).href]), 'CASCADE_RUN_STATUS_IDLE', '');
+  db.close();
+  fs.appendFileSync(log, lines([{ ...steps(cwd, 'x')[3], step_index: 4, output_tokens: 5 }]));
+  const r = await collect({ force: true });
+  assert.deepStrictEqual(r.tools.antigravity.today, { input: 120, cached: 300, output: 15 });
+  assert.strictEqual(r.tools.antigravity.dormant, false);
+  assert.ok(r.folders.some(f => f.path === cwd));
+  const { file } = handoff({ tool: 'antigravity', id, name: 'Gate colours' });
+  const text = fs.readFileSync(file, 'utf8');
+  assert.match(text, /Antigravity chat[\s\S]*Paint the gate x[\s\S]*The gate is green\.[\s\S]*gate\.txt/);
+  assert.doesNotMatch(text, /hidden detail/);
+  const { search } = require('../search.js');
+  assert.deepStrictEqual(search('gate green', 'antigravity').items.map(c => [c.id, c.name, c.path]), [[id, 'Gate colours', cwd]]);
+  assert.match(require('../handoff.js').resume({ tool: 'antigravity', bin: 'agy', id }), /--app_data_dir=antigravity --resume .?abababab/);
+});
+
+test('antigravity: what is left is turned into what is used', () => {
+  const { parseLimits } = require('../antigravity.js');
+  const bucket = (window, remaining_fraction, more) => ({ window, remaining_fraction, reset_time: '2026-12-31T10:00:00Z', ...more });
+  const answer = groups => `note\n${JSON.stringify({ command: { data: { groups } } })}`;
+  const at = Date.parse('2026-12-31T10:00:00Z') / 1000;
+  assert.deepStrictEqual(parseLimits(answer([{ name: 'Other Models', buckets: [bucket('weekly', 0.5)] }, { name: 'Gemini Models', buckets: [bucket('weekly', 0.877), bucket('5h', 0), bucket('5h', 1, { disabled: true })] }])).windows, [
+    { name: '', used_percent: 100, window_minutes: 300, resets_at: at }, { name: '', used_percent: 12.3, window_minutes: 10080, resets_at: at }, { name: 'Other', used_percent: 50, window_minutes: 10080, resets_at: at }]);
+  assert.throws(() => parseLimits(answer([{ name: 'Gemini Models', buckets: [{ window: 'weekly' }] }])), /no limits/);
+  assert.throws(() => parseLimits('Error: Please sign in'));
+});
+
+test('antigravity: its add-on is added, answers, and is taken out again', { skip: !linux }, () => {
+  const dir = `${root}/gem2`;
+  const g = `${dir}/gemini`;
+  const theirs = { lint: { Stop: [{ command: './lint.sh' }] } };
+  put(`${g}/config/hooks.json`, JSON.stringify(theirs));
+  fs.mkdirSync(`${g}/antigravity-cli`, { recursive: true });
+  put(`${dir}/data/latest.json`, JSON.stringify({ generatedAt: ts, folders: [], tools: {} }));
+  const env = { ...process.env, QUOTABOO_GEMINI_DIR: g, QUOTABOO_DATA_DIR: `${dir}/data` };
+  const node = (f, args, input = '') => require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../claude-code', f), ...args], { encoding: 'utf8', env, input });
+  node('setup.js', ['--only=antigravity']);
+  const hooks = JSON.parse(fs.readFileSync(`${g}/config/hooks.json`, 'utf8'));
+  assert.deepStrictEqual(hooks.lint, theirs.lint);
+  // A tool hook would count as your approval, so there must never be one.
+  assert.deepStrictEqual(Object.keys(hooks.quotaboo), ['PreInvocation', 'Stop']);
+  assert.match(JSON.parse(fs.readFileSync(`${g}/antigravity-cli/settings.json`, 'utf8')).statusLine.command, /statusline\.js" antigravity$/);
+  const say = d => JSON.parse(node('hook.js', ['antigravity'], JSON.stringify({ conversationId: 'c1c1c1c1-2', rootConversationId: 'c1c1c1c1-2', cwd: dir, invocationNum: 0, ...d })));
+  const stopped = say({ hookEventName: 'PreInvocation', lastUserInput: 'continue-in nothing' });
+  assert.strictEqual(stopped.terminationBehavior, 'terminate');
+  assert.match(stopped.injectSteps[0].errorMessage.userMessage, /"nothing" isn't available/);
+  assert.ok(!fs.existsSync(`${dir}/data/turns/c1c1c1c1-2`));
+  assert.deepStrictEqual(say({ hookEventName: 'PreInvocation', lastUserInput: 'paint it' }), {});
+  assert.ok(fs.existsSync(`${dir}/data/turns/c1c1c1c1-2`));
+  assert.deepStrictEqual(say({ hookEventName: 'Stop', terminationReason: 'USER_CANCELED', fullyIdle: true }), {});
+  assert.ok(!fs.existsSync(`${dir}/data/turns/c1c1c1c1-2`));
+  const line = node('statusline.js', ['antigravity'], JSON.stringify({ quota: { 'gemini-5h': { remaining_fraction: 0.75 }, 'gemini-weekly': { remaining_fraction: 0.9 } }, context_window: { current_usage: { input_tokens: 1000, cache_read_input_tokens: 20000 } } })).replace(/\x1b\[[\d;]*m/g, '').trim();
+  assert.strictEqual(line, 'Antigravity 5h 25% · wk 10%  |  chat 21K');
+  node('setup.js', ['--only=antigravity', '--remove']);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${g}/config/hooks.json`, 'utf8')), theirs);
+  assert.ok(!fs.existsSync(`${g}/antigravity-cli/settings.json`));
 });

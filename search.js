@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 'use strict';
-// Finds an old Claude, Codex or Grok chat by its words, and keeps short notes of Claude chats that are about
+// Finds an old Claude, Codex, Grok or Antigravity chat by its words, and keeps short notes of Claude chats that are about
 // to be deleted. Chats are read when you search. No copy or index of them is made, except the notes, if you turn them on.
 const fs = require('fs');
 const path = require('path');
 const { DIRS, walk, readJson, dayTime, chatNames } = require('./collector.js');
+const antigravity = require('./antigravity.js');
 const { readChat, writeNotes, hide } = require('./handoff.js');
 
 const KEPT = path.join(DIRS.data, 'kept');
@@ -20,6 +21,7 @@ function allChats() {
     ...from('claude', walk(path.join(DIRS.claude, 'projects'), n => n.endsWith('.jsonl')).filter(f => !f.split(path.sep).includes('subagents')), f => path.basename(f, '.jsonl')),
     ...from('codex', ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), n => n.endsWith('.jsonl'))), f => path.basename(f, '.jsonl').slice(-36)),
     ...from('grok', walk(path.join(DIRS.grok, 'sessions'), n => n === 'chat_history.jsonl'), f => path.basename(path.dirname(f))),
+    ...from('antigravity', antigravity.transcripts().map(c => c.file), antigravity.idOf),
   ].sort((a, b) => b.at - a.at);
 }
 
@@ -60,7 +62,7 @@ function search(query, tool = null, max = 50, onFound = () => {}) {
   }
   // Notes of chats that are gone by now, or were imported.
   for (const f of [...walk(IMPORTED, n => n.endsWith('.md')), ...walk(KEPT, n => n.endsWith('.md'))]) {
-    const [, from, id] = /^(claude|codex|grok)-(.+)\.md$/.exec(path.basename(f)) || [];
+    const [, from, id] = /^(claude|codex|grok|antigravity)-(.+)\.md$/.exec(path.basename(f)) || [];
     if (!id || (tool && tool !== from) || seen.has(`${from}-${id}`)) continue;
     seen.add(`${from}-${id}`);
     const text = fs.readFileSync(f, 'utf8');

@@ -1,7 +1,7 @@
 {
   "name": "quotaboo",
   "displayName": "QuotaBoo",
-  "description": "Know what's left. Claude Code, Codex and Grok limits and token usage, read from local logs.",
+  "description": "Know what's left. Claude Code, Codex, Grok and Antigravity limits and token usage, read from local logs.",
   "version": "0.1.0",
   "publisher": "local",
   "icon": "media/logo.png",

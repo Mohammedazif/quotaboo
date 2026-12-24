@@ -1,7 +1,7 @@
-:root { --claude:#f47230; --codex:#257de0; --grok:#00b894; --warn:#fbb315; --crit:#dc3c3d;
+:root { --claude:#f47230; --codex:#257de0; --grok:#00b894; --antigravity:#8250df; --warn:#fbb315; --crit:#dc3c3d;
   --bg:var(--vscode-editor-background); --fg:var(--vscode-foreground); --muted:var(--vscode-descriptionForeground);
   --line:var(--vscode-widget-border, rgba(128,128,128,.3)); --track:rgba(128,128,128,.2); }
-.vscode-dark { --claude:#e76624; --codex:#338ced; --grok:#00a888; }
+.vscode-dark { --claude:#e76624; --codex:#338ced; --grok:#00a888; --antigravity:#9b6cf0; }
 .vscode-high-contrast { --line:var(--vscode-contrastBorder); }
 * { box-sizing:border-box; }
 body { margin:0; padding:16px; color:var(--fg); font:var(--vscode-font-size)/1.45 var(--vscode-font-family); }

@@ -9,7 +9,7 @@ const Settings = imports.ui.settings;
 
 const REFRESH_SECONDS = 60;
 let WIDTH = 300; // 220 when compact
-const COLORS = { claude: '#e76624', codex: '#338ced', grok: '#00a888' };
+const COLORS = { claude: '#e76624', codex: '#338ced', grok: '#00a888', antigravity: '#9b6cf0' };
 // St sizes are in physical pixels, so scale them for HiDPI screens.
 const px = n => Math.round(n * global.ui_scale);
 
@@ -35,7 +35,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         this.menu.connect('open-state-changed', (menu, open) => { if (open && this._data) { this._step = null; this._renderHome(this._data); } });
         this._data = null;
         this.settings = new Settings.AppletSettings(this, metadata.uuid, instanceId);
-        for (let key of ['show-claude', 'show-codex', 'show-grok', 'limits'])
+        for (let key of ['show-claude', 'show-codex', 'show-grok', 'show-antigravity', 'limits'])
             this.settings.bind(key, 'opt_' + key.replace('-', '_'), () => { if (this._data) this._render(this._data); });
         this._refresh([]);
     }
@@ -141,7 +141,9 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             let t = data.tools[id];
             if (!this._shown(id)) continue;
             let live = t.limits.filter(l => !l.expired);
-            let main = live.filter(l => l.short && (this.opt_limits === 'both' || this.opt_limits === l.short));
+            // An AI without the chosen limit, like Grok without a 5-hour one, shows the limit it does have.
+            let all = this.opt_limits === 'both' || !t.limits.some(l => l.short === this.opt_limits);
+            let main = live.filter(l => l.short && (all || this.opt_limits === l.short));
             if (main.length) parts.push([`${live.some(l => l.level) ? '⚠ ' : ''}${t.name} ${main.map(l => `${l.short} ${Math.round(l.percent)}%`).join(' · ')}`, COLORS[id]]);
         }
         this._items.destroy_all_children();
@@ -287,9 +289,16 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             this._row(this._box, this._label('Working now', 'font-weight: bold;'));
             for (let f of working) this._row(this._box, this._label(f.name), this._label(f.activeTools.map(id => data.tools[id].name).join(', '), 'font-size: 90%;', true));
         }
-        if (data.left && !compact && this.opt_show_claude && this.opt_show_codex) {
-            this._line(this._box);
-            for (let l of data.left.lines) this._row(this._box, this._label(l.label), this._label(l.text, 'font-weight: bold;'));
+        let left = data.left && !compact ? data.left.lines.map(l => [l.label, l.items.filter(x => this['opt_show_' + x.id])]).filter(([, items]) => items.length > 1) : [];
+        if (left.length) this._line(this._box);
+        for (let [label, items] of left) {
+            let group = new St.BoxLayout({ vertical: true, style: 'spacing: 2px;' });
+            group.add_child(this._label(label, 'font-size: 90%;', true));
+            let text = this._label(items.map(x => `${x.name} ${x.left}%`).join(' · '), 'font-weight: bold;');
+            text.width = px(WIDTH);
+            text.clutter_text.line_wrap = true;
+            group.add_child(text);
+            this._box.add_child(group);
         }
         this._line(this._box);
         let buttons = new St.BoxLayout({ style: 'spacing: 8px;' });

@@ -29,6 +29,22 @@ function activate(context) {
   status.text = '$(graph) QuotaBoo…';
   status.show();
 
+  // An update replaces the files of a window that is still running the old code, so the two no longer fit together.
+  const codeNow = () => {
+    try { return crypto.createHash('sha1').update(['extension.js', 'settings.js', 'media/dashboard.js'].map(f => fs.readFileSync(path.join(context.extensionPath, f), 'utf8')).join('')).digest('hex'); } catch { return null; }
+  };
+  const codeAtStart = codeNow();
+  let told = false;
+  function outdated(ask) {
+    const now = codeNow();
+    if (!now || now === codeAtStart) return false;
+    if (ask || !told) {
+      told = true;
+      vscode.window.showInformationMessage('QuotaBoo was updated. Reload this window to use it.', 'Reload').then(x => { if (x) vscode.commands.executeCommand('workbench.action.reloadWindow'); });
+    }
+    return true;
+  }
+
   const publish = more => { for (const w of webviews) w.postMessage({ data, error, ...more }); };
 
   // The scripts beside this file run in their own process, with VS Code's own Node.
@@ -50,6 +66,7 @@ function activate(context) {
         publish();
         resolve();
         if (data && !error) afterRefresh();
+        outdated();
       });
     });
     return running;
@@ -129,7 +146,7 @@ function activate(context) {
     if (await vscode.window.showInformationMessage(`Picture saved to ${target.fsPath}`, 'Show it') === 'Show it') vscode.commands.executeCommand('revealFileInOS', target);
   }
 
-  // Adds QuotaBoo's hooks to Claude Code, Codex or Grok, or takes them out. The scripts are copied to the data folder first,
+  // Adds QuotaBoo's hooks to one of the tools, or takes them out. The scripts are copied to the data folder first,
   // because this extension's own folder changes with every update.
   async function setUp(tool, on) {
     if (!NAMES[tool]) return;
@@ -137,7 +154,7 @@ function activate(context) {
     try {
       const dir = path.join(DATA_DIR, 'claude-code');
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      for (const f of ['collector.js', 'insights.js', 'settings.js', 'compact.js', 'storage.js', 'handoff.js', 'platform.js', 'search.js', 'media/logo.png', 'claude-code/hook.js', 'claude-code/setup.js', 'claude-code/statusline.js']) fs.copyFileSync(path.join(context.extensionPath, f), path.join(dir, path.basename(f)));
+      for (const f of ['collector.js', 'insights.js', 'settings.js', 'compact.js', 'storage.js', 'handoff.js', 'platform.js', 'search.js', 'antigravity.js', 'media/logo.png', 'claude-code/hook.js', 'claude-code/setup.js', 'claude-code/statusline.js']) fs.copyFileSync(path.join(context.extensionPath, f), path.join(dir, path.basename(f)));
       await run('claude-code/setup.js', [`--only=${tool}`, ...(on ? [] : ['--remove'])]);
       vscode.window.showInformationMessage(!on ? `Removed from ${NAMES[tool]}.` : tool === 'codex' ? 'Added to Codex. Approve the hooks when Codex next starts.' : `Added to ${tool === 'claude' ? 'Claude Code' : NAMES[tool]}. Applies to new chats.`);
     } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${NAMES[tool]} settings not changed: ${e.message}`); }
@@ -352,6 +369,7 @@ function activate(context) {
   function setOption(key, value) {
     let wrong = null;
     changeConfig(c => { wrong = problem(c, key, value); if (!wrong) c[key] = value; });
+    if (wrong && outdated(true)) return;
     if (wrong) { vscode.window.showWarningMessage(`QuotaBoo: ${wrong}.`); publish({ saved: true }); return; }
     saveConfig(() => {});
   }
@@ -429,7 +447,7 @@ function activate(context) {
       s = pick.s;
     }
     const tools = Object.entries(data.tools).filter(([, t]) => t.bin);
-    if (!tools.length) { vscode.window.showWarningMessage('QuotaBoo: Claude, Codex or Grok was not found on this computer.'); return; }
+    if (!tools.length) { vscode.window.showWarningMessage('QuotaBoo: No supported AI was found on this computer.'); return; }
     const chosen = into && tools.find(([tool]) => tool === into);
     let other = null; // another folder to carry on in
     let to;
@@ -493,9 +511,11 @@ function activate(context) {
 
   function updateStatus() {
     if (!data) { status.text = '$(warning) QuotaBoo'; status.tooltip = error; return; }
-    const tools = Object.entries(data.tools).filter(([, t]) => t.installed && !t.dormant);
+    const chosen = data.settings.barLimits;
+    const tools = Object.entries(data.tools).filter(([, t]) => t.installed && !t.dormant && data.settings[`show${t.name}`] !== false);
     const parts = tools.map(([, t]) => {
-      const main = t.limits.filter(l => l.short && !l.expired);
+      const all = !chosen || chosen === 'both' || !t.limits.some(l => l.short === chosen); // Grok has no 5-hour limit
+      const main = t.limits.filter(l => l.short && !l.expired && (all || chosen === l.short));
       return main.length && `${t.name} ${main.map(l => `${l.short} ${Math.round(l.percent)}%`).join(' · ')}`;
     }).filter(Boolean);
     const high = tools.some(([, t]) => t.limits.some(l => l.level));
@@ -625,8 +645,8 @@ function activate(context) {
   refresh(false);
 }
 
-const NAMES = { claude: 'Claude', codex: 'Codex', grok: 'Grok' };
-const COLORS = { claude: '#e76624', codex: '#338ced', grok: '#00a888' };
+const NAMES = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' };
+const COLORS = { claude: '#e76624', codex: '#338ced', grok: '#00a888', antigravity: '#9b6cf0' };
 const escape = s => String(s).replace(/[&<>"|\\`*_[\]$]/g, c => `&#${c.charCodeAt(0)};`);
 const image = (svg, width, height) => `<img src="data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${svg}</svg>`).toString('base64')}" width="${width}" height="${height}">`;
 
@@ -639,6 +659,7 @@ function bar(percent, color) {
 // The status bar hover. VS Code only allows simple HTML here, so bars are small inline images.
 function hoverCard(tools, { updatedLabel, folders, left, settings }, error) {
   const compact = settings.popup === 'compact';
+  const ids = tools.map(([id]) => id);
   const md = new vscode.MarkdownString('', true);
   md.supportHtml = true;
   md.isTrusted = { enabledCommands: ['quotaboo.open', 'quotaboo.refresh', 'quotaboo.continueChat', 'quotaboo.settings'] };
@@ -647,7 +668,7 @@ function hoverCard(tools, { updatedLabel, folders, left, settings }, error) {
     const rows = t.limits.filter(l => !l.expired).map(l => {
       const p = Math.round(l.percent);
       const color = l.level === 'urgent' ? '#dc3c3d' : l.level ? '#fbb315' : COLORS[id];
-      return `<tr><td>${escape(l.short === '5h' ? '5h' : l.name || l.label)}&nbsp;&nbsp;</td><td>${bar(p, color)}</td><td align="right">&nbsp;&nbsp;<b>${p}%</b>&nbsp;&nbsp;</td><td>${muted(l.idle ? 'not started' : `${compact ? '' : 'resets '}${escape(l.resetShort)}`)}</td></tr>`;
+      return `<tr><td>${escape(l.short === '5h' ? '5h' : l.name || l.label)}&nbsp;&nbsp;</td><td>${bar(p, color)}</td><td align="right">&nbsp;&nbsp;<b>${p}%</b>&nbsp;&nbsp;</td><td>${muted(l.idle ? 'not started' : !l.resetShort ? '' : `${compact ? '' : 'resets '}${escape(l.resetShort)}`)}</td></tr>`;
     });
     const notes = [...(t.service && !t.service.ok ? [`$(warning) ${escape(t.name)} is ${escape(t.service.text)}`] : []),
       ...t.limits.filter(l => l.budget && (l.budget.over || !compact)).map(l => `${l.budget.over ? '$(warning) ' : ''}${escape(l.budget.text)}`),
@@ -656,14 +677,18 @@ function hoverCard(tools, { updatedLabel, folders, left, settings }, error) {
     const plan = t.plan && !compact ? `&nbsp;&nbsp;${muted(escape(`${t.plan[0].toUpperCase()}${t.plan.slice(1)}${t.planEndsLabel ? `, until ${t.planEndsLabel}` : ''}`))}` : '';
     return [`${dot}&nbsp;&nbsp;<b>${t.name}</b>${plan}`, rows.length ? `<table>${rows.join('')}</table>` : muted('No current limit data'), notes.join('<br>')].filter(Boolean).join('\n\n');
   });
-  if (left && !compact) blocks.push(`<table>${left.lines.map(l => `<tr><td>${l.label}&nbsp;&nbsp;</td><td><b>${escape(l.text)}</b></td></tr>`).join('')}</table>${left.note ? `\n\n$(warning) ${escape(left.note)}` : ''}`);
-  const active = folders.filter(f => f.activeTools.length);
+  const lines = !left || compact ? [] : left.lines.map(l => ({ ...l, items: l.items.filter(x => ids.includes(x.id)) })).filter(l => l.items.length > 1);
+  if (lines.length) {
+    const note = (left.note || '').split('. ').filter(n => tools.some(([, t]) => n.startsWith(`${t.name} `))).join('. ');
+    blocks.push(`<table>${lines.map(l => `<tr><td>${l.label}&nbsp;&nbsp;</td><td><b>${escape(l.items.map(x => `${x.name} ${x.left}%`).join(' · '))}</b></td></tr>`).join('')}</table>${note ? `\n\n$(warning) ${escape(note)}` : ''}`);
+  }
+  const active = folders.map(f => ({ ...f, activeTools: f.activeTools.filter(id => ids.includes(id)) })).filter(f => f.activeTools.length);
   if (active.length && !compact) {
     const names = active.slice(0, 4).map(f => `${escape(f.name)} ${muted(`(${f.activeTools.map(id => NAMES[id]).join(', ')})`)}`);
     if (active.length > 4) names.push(muted(`and ${active.length - 4} more`));
     blocks.push(`$(folder) <b>Working now</b><br>${names.join('<br>')}`);
   }
-  md.appendMarkdown(blocks.join('\n\n---\n\n') || 'No recent usage found');
+  md.appendMarkdown(blocks.join('\n\n---\n\n') || 'Nothing to show. Choose the AIs in Settings.');
   const link = (icon, text, id, title) => `[$(${icon})${compact ? '' : ` ${text}`}](command:quotaboo.${id} "${title}")`;
   const links = [link('graph', 'Dashboard', 'open', 'Open the dashboard'), link('arrow-swap', 'Continue', 'continueChat', 'Continue a chat'), link('gear', 'Settings', 'settings', 'Settings'), link('refresh', 'Refresh', 'refresh', 'Refresh now')];
   const when = muted(error ? `Refresh failed: ${escape(error)}` : `Updated ${updatedLabel.split(', ')[1]}`);

@@ -329,6 +329,7 @@ const CLOUD = {
   claude: ['Not shown by Anthropic', '30 days, or up to 5 years if training is allowed', 'https://claude.ai/settings/data-privacy-controls', 'Privacy settings'],
   codex: ['Shown only in ChatGPT', 'Until you delete them', 'https://chatgpt.com', 'ChatGPT > Settings > Storage'],
   grok: ['Not known', 'Not known', 'https://grok.com', 'Grok settings'],
+  antigravity: ['Not known', 'Not known', 'https://myactivity.google.com/product/gemini', 'Google activity'],
 };
 // The clean-up page: what can be deleted, what is in it, and what is still in use.
 let cleanup = null; // { items } or { error }, or null while looking
@@ -412,12 +413,13 @@ function setupPage(data) {
       found.some(([, t]) => t.installed && !t.bin) ? el('p', { className: 'muted small note' }, 'Live limits need the command-line program.') : null),
     section('Privacy', null, el('ul', { className: 'plain' },
       el('li', {}, 'Saves token counts, limits, dates, and model, folder and chat names on this computer.'),
-      el('li', {}, 'Checks limits with your existing Claude and Codex login. Uses no tokens.'),
+      el('li', {}, 'Checks limits with your existing Claude, Codex and Antigravity logins. Uses no tokens.'),
       el('li', {}, 'Chat notes are sent to another AI only when you choose Continue in…'))),
     el('section', { className: 'card settings' }, el('h2', {}, 'Options'),
       has('claude') ? pick(data.setup.claude, hook('claude'), 'Add to Claude Code', 'Alerts, status line, folder limits and /continue-in. Edits settings.json and saves a backup.') : null,
       has('codex') ? pick(data.setup.codex, hook('codex'), 'Add to Codex', 'Alerts, status line and continue-in. Edits hooks.json and config.toml and saves a backup. Codex will ask for approval.') : null,
       has('grok') ? pick(data.setup.grok, hook('grok'), 'Add to Grok', 'Alerts, status line and continue-in. Adds a hooks file, edits config.toml and saves a backup.') : null,
+      has('antigravity') ? pick(data.setup.antigravity, hook('antigravity'), 'Add to Antigravity', 'Reply alerts, status line and continue-in. Edits hooks.json and settings.json and saves a backup.') : null,
       pick(s.status, v => save('status', v), 'Service status', 'Checks the public status pages every 5 minutes.'),
       pick(s.keepNotes, v => save('keepNotes', v), 'Save notes from expiring Claude chats', 'Claude deletes chats after about 30 days. Notes include parts of the chat and stay on this computer.')),
   ];
@@ -467,6 +469,9 @@ function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTip
         group('Folder limits', folderLimits.length ? table(['Folder', 'Limit', 'Used', 'At the limit', ''], folderLimits.map(f => [el('span', { title: f.path }, f.name), `${f.percent}%`, `${f.used}%`, f.stop ? 'Block new prompts' : 'Warns',
           el('button', { className: 'link', onclick: () => vscode.postMessage({ folderLimit: f.path }) }, 'Change')])) : hint('No folder limits yet.'),
           el('button', { onclick: () => vscode.postMessage('addFolderLimit') }, 'Add folder limit')),
+        group('Show',  ...Object.values(tools).filter(t => t.installed).map(t => check(`show${t.name}`, t.name)),
+          line('Limits in the status bar', select('Limits in the status bar', s.barLimits, [['both', '5-hour and weekly'], ['5h', '5-hour only'], ['wk', 'Weekly only']], v => save('barLimits', v))),
+          hint('Applies to the dashboard, status bar and popup. Alerts stay on.')),
         group('Appearance', line('Popup size', select('Popup size', s.popup, [['normal', 'Normal'], ['compact', 'Compact']], v => save('popup', v))),
           hint('Compact shows only limits and warnings.'),
           check('party', 'Confetti on weekly reset'),
@@ -476,7 +481,7 @@ function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTip
     group('Long chats', part('Auto-compact'), shorten('claude', 'Claude'), shorten('codex', 'Codex'), shorten('grok', 'Grok'),
       hint('Replaces older messages with a summary, so some detail is lost. 200K is recommended for Claude and Codex. Applies to new and resumed chats.'),
       part('Continue in a new chat'), line('Notes size', select('Size of the notes', s.notesSize, [['short', 'Short, up to 6K tokens'], ['normal', 'Normal, up to 15K tokens'], ['long', 'Long, up to 22K tokens']], v => save('notesSize', v))),
-      hint('Notes are sent to the AI you choose. In a chat, type /continue-in (Claude) or continue-in (Codex and Grok).')),
+      hint('Notes are sent to the AI you choose. In a chat, type /continue-in (Claude) or continue-in (Codex, Grok and Antigravity).')),
   ];
 }
 
@@ -484,9 +489,37 @@ function toggle(label, on, fn) {
   return el('button', { 'aria-pressed': String(on), onclick: () => { fn(); remember(); render(); } }, label);
 }
 
+// A folder's figures for some of its AIs only.
+function folderFor(f, ids) {
+  const parts = ids.map(id => f.by[id]).filter(Boolean);
+  if (!parts.length) return null;
+  const sum = list => list.reduce((a, b) => ({ input: a.input + b.input, cached: a.cached + b.cached, output: a.output + b.output }), { input: 0, cached: 0, output: 0 });
+  const models = {};
+  for (const p of parts) for (const [m, n] of Object.entries(p.models)) models[m] = sum([n, ...(models[m] ? [models[m]] : [])]);
+  const latest = parts.reduce((a, b) => (b.last > a.last ? b : a));
+  return { ...f, ...Object.fromEntries(['today', 'd7', 'd30'].map(k => [k, sum(parts.map(p => p[k]))])), daily: parts[0].daily.map((_, i) => sum(parts.map(p => p.daily[i]))), models,
+    last: latest.last, lastLabel: latest.lastLabel, tools: f.tools.filter(id => ids.includes(id)), activeTools: f.activeTools.filter(id => ids.includes(id)) };
+}
+// The data without the AIs that are switched off in the settings.
+function withoutHidden(data) {
+  const ids = Object.keys(data.tools).filter(id => data.settings[`show${data.tools[id].name}`] !== false);
+  if (ids.length === Object.keys(data.tools).length) return data;
+  const names = ids.map(id => data.tools[id].name);
+  const used = id => Math.max(-1, ...data.tools[id].limits.filter(l => !l.expired).map(l => l.percent));
+  const lowest = ids.filter(id => data.buddy[id]).sort((a, b) => used(b) - used(a))[0];
+  return { ...data,
+    folders: data.folders.map(f => folderFor(f, ids)).filter(Boolean).sort((a, b) => b.last - a.last),
+    sessions: data.sessions.filter(s => ids.includes(s.tool)),
+    left: data.left && { ...data.left, note: (data.left.note || '').split('. ').filter(n => names.some(x => n.startsWith(`${x} `))).join('. ') },
+    move: data.move && ids.includes(data.move.from) && ids.includes(data.move.to) ? data.move : null,
+    party: data.party && names.includes(data.party.name) ? data.party : null,
+    buddy: { ...data.buddy, all: data.buddy[lowest] || data.buddy.all } };
+}
+
 function render() {
   if (!last) return;
-  const { data, error } = last;
+  const { error } = last;
+  const data = last.data && withoutHidden(last.data);
   hideTip();
   if (!data) {
     if (error) app.replaceChildren(el('p', {}, `Couldn't load usage: ${error}`));
@@ -498,8 +531,10 @@ function render() {
     confetti();
   }
   const installed = Object.entries(data.tools).filter(([, t]) => t.installed);
-  if (!installed.length) { app.replaceChildren(el('p', {}, 'No Claude, Codex or Grok data found.')); return; }
-  const shown = installed.some(([, t]) => !t.dormant) ? installed.filter(([, t]) => !t.dormant) : installed;
+  if (!installed.length) { app.replaceChildren(el('p', {}, 'No Claude, Codex, Grok or Antigravity data found.')); return; }
+  const chosen = installed.filter(([, t]) => data.settings[`show${t.name}`] !== false);
+  const shown = installed.some(([, t]) => !t.dormant) ? chosen.filter(([, t]) => !t.dormant) : chosen;
+  const nothing = () => [section('Nothing to show', null, el('p', {}, 'Every AI is switched off.'), el('button', { onclick: () => go('settings') }, 'Choose AIs'))];
   if (only && !shown.some(([id]) => id === only)) only = null;
   const tools = only ? shown.filter(([id]) => id === only) : shown;
   const folders = only ? data.folders.filter(f => f.by[only]).map(f => ({ ...f, ...f.by[only], tools: [only], activeTools: f.activeTools.filter(id => id === only) })).sort((a, b) => b.last - a.last) : data.folders;
@@ -514,6 +549,7 @@ function render() {
     settings: () => settingsPage(data),
     cleanup: cleanupPage,
   };
+  if (!shown.length) for (const p of ['overview', 'chats', 'folders', 'usage']) pages[p] = nothing;
   if (!pages[view]) view = 'overview';
   // Redrawing must not lose the keyboard's place in the tabs.
   const place = document.activeElement && document.activeElement.dataset.place;
@@ -582,7 +618,7 @@ function savingsSection({ autoCompact }, tools) {
 
 // A picture of the last 7 days to share. It holds totals only: no folder, chat or account names.
 let picture = null; // the finished PNG
-const HEX = { claude: '#f07a3a', codex: '#4a9df5', grok: '#1fc09a' };
+const HEX = { claude: '#f07a3a', codex: '#4a9df5', grok: '#1fc09a', antigravity: '#a987f5' };
 function drawPicture(data, tools) {
   const text = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const sum = u => u.input + u.output;
@@ -636,7 +672,6 @@ function usageTab(data, tools) {
     el('div', { className: 'split' }, hourSection(tools), weekSection(tools, data.limitWeeks)),
     section('Models, last 30 days', null,
       models.length ? table(['Model', 'Input', 'Cached', 'Output'], models.map(({ id, m, u }) => [el('span', {}, key(id), m), fmt(u.input), fmt(u.cached), fmt(u.output)])) : el('p', { className: 'muted' }, 'No usage.')),
-    ...(only ? [] : data.others).map(o => el('p', { className: 'muted small' }, `${o.name}: ${o.conversations} conversation${o.conversations === 1 ? '' : 's'} in 30 days, last ${o.lastLabel}. Token counts unavailable.`)),
   ].filter(Boolean);
 }
 

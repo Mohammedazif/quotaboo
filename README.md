@@ -2,7 +2,7 @@
 
 **Know what's left.**
 
-QuotaBoo shows your Claude Code, Codex and Grok limits and token use, from the command line and the editor extensions. It runs on your computer and needs no account of its own.
+QuotaBoo shows your Claude Code, Codex, Grok and Google Antigravity (Gemini) limits and token use, from the command line and the editor extensions. It runs on your computer and needs no account of its own.
 
 - [Install](#install)
 - [Where you see it](#where-you-see-it)
@@ -12,13 +12,13 @@ QuotaBoo shows your Claude Code, Codex and Grok limits and token use, from the c
 - [Continue a chat](#continue-a-chat)
 - [Export and import](#export-and-import)
 - [Clean up](#clean-up)
-- [Add-ons for Claude Code, Codex and Grok](#add-ons-for-claude-code-codex-and-grok)
+- [Add-ons](#add-ons)
 - [Data and privacy](#data-and-privacy)
 - [Development](#development)
 
 ## Install
 
-You need VS Code, Node.js, and at least one of Claude Code, Codex or Grok.
+You need VS Code, Node.js, and at least one of Claude Code, Codex, Grok or Antigravity.
 
 **Linux**
 
@@ -74,7 +74,7 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 | **Folders** | Tokens, models and weekly limit for each folder |
 | **Usage** | Tokens per day, usage breakdown, auto-compact savings, busy hours, weekly peaks, models, CSV and weekly picture |
 | **Storage** | Disk space used by each AI, cloud storage rules and **Clean up** |
-| **Settings** | Alerts, budgets, folder limits, popup size and long chats |
+| **Settings** | Alerts, budgets, folder limits, which AIs to show, and long chats |
 
 The buttons at the top show one AI or all of them.
 
@@ -96,12 +96,12 @@ Change or turn off any of these under **Settings > Alerts**.
 | Service outage | On |
 | Weekly summary, saving tips and monthly plan check | On |
 
-VS Code or the widget must be running. The reply and input alerts also need the [add-ons](#add-ons-for-claude-code-codex-and-grok).
+VS Code or the widget must be running. The reply and input alerts also need the [add-ons](#add-ons).
 
 ## Use fewer tokens
 
-- **Auto-compact:** **Settings > Long chats** sets the size at which Claude, Codex or Grok summarizes a chat by itself. It's off by default. 200K is recommended for Claude and Codex; Grok uses a percentage of the model's maximum.
-- **Compact:** the link beside a long Claude or Grok chat types `/compact` in its terminal. You press Enter. In Codex, type `/compact` yourself.
+- **Auto-compact:** **Settings > Long chats** sets the size at which Claude, Codex or Grok summarizes a chat by itself. It's off by default. 200K is recommended for Claude and Codex; Grok uses a percentage of the model's maximum. Antigravity has no such setting.
+- **Compact:** the link beside a long Claude or Grok chat types `/compact` in its terminal. You press Enter. In Codex and Antigravity, type `/compact` yourself.
 - **Daily budget:** splits the remaining weekly limit across the days left, or uses your own percentage.
 - **Folder limits:** warn, or block new prompts, when a folder uses too much of your Claude week.
 - **Saving tips:** suggestions based on your last 14 days.
@@ -110,12 +110,12 @@ Compacting replaces older messages with a summary, so some detail is lost.
 
 ## Continue a chat
 
-Start a new chat in Claude, Codex or Grok, with any model, from notes about the old one. The old chat doesn't change.
+Start a new chat in Claude, Codex, Grok or Antigravity, with any model, from notes about the old one. The old chat doesn't change.
 
 - **Dashboard:** click **Continue in…** beside a chat. **Change folder…** starts it somewhere else.
 - **Panel icon:** click **Continue a chat**.
 - **Claude Code:** type `/continue-in codex`. You can add a model, as in `/continue-in claude sonnet`.
-- **Codex and Grok:** type `continue-in claude`, without a slash.
+- **Codex, Grok and Antigravity:** type `continue-in claude`, without a slash.
 
 Making the notes uses no tokens; the new chat uses some to read them. The notes cover recent messages, earlier requests and changed files, but not images or command output.
 
@@ -144,7 +144,7 @@ An exact copy leaves out folders that can be made again, such as `node_modules`,
 - **Different account:** continues in a copy. Account and organization rules still apply.
 - **New chat from notes:** works with any account and any AI.
 
-For Grok, only messages and the title are restored on screen, not the steps between them. Sign-ins are never exported, so sign in on the other computer.
+Antigravity chats are imported as notes only. For Grok, only messages and the title are restored on screen, not the steps between them. Sign-ins are never exported, so sign in on the other computer.
 
 > The file isn't encrypted. Full chats and exact copies can contain passwords and keys. Import only files you trust.
 
@@ -157,17 +157,23 @@ For Grok, only messages and the title are restored on screen, not the steps betw
 - Saved chats, settings and projects are never listed.
 - Deleted files don't go to the trash.
 
-## Add-ons for Claude Code, Codex and Grok
+## Add-ons
 
 Add these from the setup page. A backup of each changed file is saved first.
 
-| | Claude Code | Codex | Grok |
-|---|---|---|---|
-| Alerts | Reply finished, needs input | Reply finished, needs approval | Reply finished, needs input |
-| Status line | Limits, daily budget and chat size | Codex limits and chat size | Limits and chat size |
-| Continue a chat | `/continue-in` | `continue-in` | `continue-in` |
-| Folder limits | Yes | No | No |
-| Files changed | `~/.claude/settings.json`, `~/.claude/commands/continue-in.md` | `~/.codex/hooks.json`, `~/.codex/config.toml` | `~/.grok/hooks/quotaboo.json`, `~/.grok/config.toml` |
+| | Claude Code | Codex | Grok | Antigravity |
+|---|---|---|---|---|
+| Alerts | Reply finished, needs input | Reply finished, needs approval | Reply finished, needs input | Reply finished |
+| Status line | Limits, daily budget and chat size | Codex limits and chat size | Limits and chat size | Limits and chat size, in the command line only |
+| Continue a chat | `/continue-in` | `continue-in` | `continue-in` | `continue-in` |
+| Folder limits | Yes | No | No | No |
+
+Files changed:
+
+- **Claude Code:** `~/.claude/settings.json`, `~/.claude/commands/continue-in.md`
+- **Codex:** `~/.codex/hooks.json`, `~/.codex/config.toml`
+- **Grok:** `~/.grok/hooks/quotaboo.json`, `~/.grok/config.toml`
+- **Antigravity:** `~/.gemini/config/hooks.json`, `~/.gemini/antigravity-cli/settings.json`
 
 They work in chats started afterwards. Codex asks you to approve its hooks first. A status line you already have is kept.
 
@@ -186,8 +192,10 @@ node claude-code/setup.js --remove
 | Claude | `~/.claude/projects` | Claude Code's `/usage` |
 | Codex | `~/.codex/sessions` | Codex's local app server, or its logs |
 | Grok | `~/.grok/sessions` | Grok's log, as of its last check |
+| Antigravity | `~/.gemini/antigravity*/brain` | `agy usage` |
 
 - Checking limits uses no tokens.
+- Names and folders of Antigravity chats need a VS Code version that includes Node.js 22.13 or later.
 - Tokens count this computer only. Limits cover your whole account.
 - Cached tokens are left out unless you turn on **Include cached tokens**.
 - Usage by chat, usage breakdown and savings are estimates, because the formula behind the limits isn't published.
@@ -206,7 +214,7 @@ Everything is in `~/.local/share/quotaboo`:
 
 **What leaves your computer**
 
-- Limits are checked through Claude Code and Codex, with your existing sign-in.
+- Limits are checked through Claude Code, Codex and Antigravity, with your existing sign-in.
 - Service status comes from the public Claude and OpenAI status pages. Nothing about you is sent.
 - Chat notes go to another AI only when you choose to continue there.
 
@@ -233,7 +241,8 @@ npm test
 | `platform.js` | Differences between Linux, Windows and macOS |
 | `extension.js`, `media/` | VS Code extension and dashboard |
 | `desklet/`, `applet/` | Cinnamon widget and panel icon |
-| `claude-code/` | Add-ons for Claude Code, Codex and Grok |
+| `antigravity.js` | Reads Antigravity's chats and limits |
+| `claude-code/` | Add-ons for all four tools |
 | `logo-options/` | Logo artwork |
 
 Every push runs the tests on Linux, Windows and macOS.

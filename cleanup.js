@@ -14,7 +14,7 @@ const HOME = os.homedir();
 const SMALL = 1024 ** 2; // smaller things aren't worth a line
 const RECENT = 60 * 60e3;
 const MARGIN = 10 * 60e3;
-const NAMES = { claude: 'Claude', codex: 'Codex', grok: 'Grok' };
+const NAMES = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' };
 const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/;
 
 const list = dir => { try { return fs.readdirSync(dir); } catch { return []; } };

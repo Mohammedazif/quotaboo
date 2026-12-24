@@ -7,7 +7,7 @@ const Desklet = imports.ui.desklet;
 const Settings = imports.ui.settings;
 
 const REFRESH_SECONDS = 60;
-const COLORS = { claude: '#e76624', codex: '#338ced', grok: '#00a888' };
+const COLORS = { claude: '#e76624', codex: '#338ced', grok: '#00a888', antigravity: '#9b6cf0' };
 
 function short(n) {
     for (let [size, unit] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']])
@@ -29,7 +29,7 @@ class QuotaBooDesklet extends Desklet.Desklet {
         this.setContent(this._box);
         this._data = null;
         this.settings = new Settings.DeskletSettings(this, metadata.uuid, deskletId);
-        for (let key of ['show-claude', 'show-codex', 'show-grok', 'width', 'font-size', 'opacity', 'show-tokens', 'show-forecast', 'show-offers', 'show-advice', 'show-working', 'show-buddy', 'show-budget'])
+        for (let key of ['show-claude', 'show-codex', 'show-grok', 'show-antigravity', 'width', 'font-size', 'opacity', 'show-tokens', 'show-forecast', 'show-offers', 'show-advice', 'show-working', 'show-buddy', 'show-budget'])
             this.settings.bind(key, 'opt_' + key.replace('-', '_'), () => this._applySettings());
         this._applySettings();
         this._message('Reading usage…');
@@ -70,7 +70,7 @@ class QuotaBooDesklet extends Desklet.Desklet {
                     let [, out] = p.communicate_utf8_finish(res);
                     this._data = JSON.parse(out);
                     this._render(this._data);
-                } catch (e) { this._message('Couldn't load usage'); global.logError(e); }
+                } catch (e) { this._message('Could not load usage'); global.logError(e); }
                 this._schedule();
             });
         } catch (e) { this._message(e.message); this._schedule(); }
@@ -114,10 +114,14 @@ class QuotaBooDesklet extends Desklet.Desklet {
                 this._box.add_child(track);
             }
             if (this.opt_show_budget) for (let l of live) if (l.budget) this._line('Today', `${l.budget.used}% of ${l.budget.budget}% budget`, l.budget.over ? 'color: #fbb315;' : 'color: #cccccc;');
-            if (this.opt_show_forecast) for (let l of live) if (l.forecast && l.forecast.over) this._line('⚠ ' + (l.name || l.label) + ': ' + l.forecast.text.replace('R', 'r'), '', 'color: #fbb315;');
+            if (this.opt_show_forecast) for (let l of live) if (l.forecast && l.forecast.over) this._line(`⚠ ${l.short === '5h' ? '5-hour' : 'Weekly'} ${l.percent >= 100 ? 'limit' : 'runs out'}`, l.forecast.short.replace(/^.*run out |^limit /, ''), 'color: #fbb315;');
             if (this.opt_show_offers) for (let x of t.extras) if (!x.none) this._line(x.label, x.value, 'color: #efefef;');
         }
-        if (this.opt_show_advice && this.opt_show_claude && this.opt_show_codex && data.left) for (let l of data.left.lines) this._line(l.label, l.text, 'color: #cccccc;');
+        if (this.opt_show_advice && data.left) for (let [label, items] of data.left.lines.map(l => [l.label, l.items.filter(x => this['opt_show_' + x.id])]).filter(([, items]) => items.length > 1)) {
+            // Three or more don't fit beside the label.
+            this._line(label, items.length < 3 ? items.map(x => `${x.name} ${x.left}%`).join(' · ') : '', 'color: #cccccc;');
+            if (items.length > 2) for (let x of items) this._line('    ' + x.name, `${x.left}%`, 'color: #cccccc;');
+        }
         if (this.opt_show_working) {
             let shown = id => this['opt_show_' + id];
             let names = ids => ids.filter(shown).map(id => data.tools[id].name).join(', ');

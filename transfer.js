@@ -12,6 +12,7 @@ const { execFileSync } = require('child_process');
 const { pipeline, Readable } = require('stream');
 const { DIRS, STATE, projectOf, readJson, readLines, chatNames, dayTime } = require('./collector.js');
 const { chatOf } = require('./insights.js');
+const antigravity = require('./antigravity.js');
 const { allChats, IMPORTED } = require('./search.js');
 const { readChat, notes, hide, findLog, TOOLS } = require('./handoff.js');
 
@@ -25,7 +26,7 @@ const madeAgain = (name, abs, beside) => AGAIN.has(name)
 // Files that usually hold passwords or keys.
 const PRIVATE = /^(\.env(\.(?!example$|sample$|template$).*)?|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|jks|keystore))$/i;
 const BIGGEST = 8 * 1024 ** 3 - 1; // what the size field of a tar entry can hold
-const CHAT_FILE = /^chats\/((claude|codex|grok)-[\w-]{8,})\.(md|jsonl)$/;
+const CHAT_FILE = /^chats\/((claude|codex|grok|antigravity)-[\w-]{8,})\.(md|jsonl)$/;
 // Windows writes one folder in several ways: either slash, and any case.
 const plain = process.platform === 'win32' ? f => path.normalize(f).toLowerCase() : f => f;
 const inside = (dir, f) => { const [d, x] = [plain(dir), plain(f)]; return x === d || x.startsWith(d.endsWith(path.sep) ? d : d + path.sep); };
@@ -35,6 +36,7 @@ const inside = (dir, f) => { const [d, x] = [plain(dir), plain(f)]; return x ===
 // The folder a chat began in, from the first part of its log. '' for chats another chat started.
 function folderOf(c) {
   if (c.tool === 'grok') { const { info } = readJson(path.join(path.dirname(c.file), 'summary.json'), {}); return (info && info.cwd) || ''; }
+  if (c.tool === 'antigravity') { const a = antigravity.about()[c.id]; return a && !a.sub ? a.cwd : ''; }
   const fd = fs.openSync(c.file, 'r');
   try {
     const buf = Buffer.alloc(256 << 10);
@@ -359,6 +361,7 @@ async function peek(file) {
 // chosen elsewhere. The account a chat belongs to is left as it is, so the tool can still refuse another one.
 const LEAVE_OUT = /^(api-request|file-history-snapshot|cost-state|permission-mode)/;
 function restore({ tool, id, log, folder, map, name, at, model }) {
+  if (tool === 'antigravity') return null; // it keeps chats in its own database, so only the notes come across
   if (!fs.existsSync(path.join(DIRS[tool], tool === 'claude' ? 'projects' : 'sessions'))) return null;
   const real = fs.realpathSync(folder);
   const to = findLog(tool, id) || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? crypto.randomUUID() : id;

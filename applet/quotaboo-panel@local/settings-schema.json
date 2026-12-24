@@ -14,6 +14,11 @@
   "default": true,
   "description": "Show Grok"
  },
+ "show-antigravity": {
+  "type": "switch",
+  "default": true,
+  "description": "Show Antigravity"
+ },
  "limits": {
   "type": "combobox",
   "default": "both",

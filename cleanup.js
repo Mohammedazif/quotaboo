@@ -96,7 +96,7 @@ function oldVersions(items, programs, hosts) {
       const names = list(dir).filter(n => { try { return !fs.lstatSync(path.join(dir, n)).isSymbolicLink(); } catch { return false; } });
       const mine = n => { const p = real(path.join(dir, n)); return p && current && inside(current, p); };
       if (!names.some(mine)) continue; // the version in use isn't known, so nothing can be called old
-      for (const n of names.filter(x => !mine(x))) items.push({ tool, kind: 'old', name: `${NAMES[tool]} command-line program ${(/\d+(\.\d+)+/.exec(n) || ['(older copy)'])[0]}`, paths: [path.join(dir, n)], busy: commands.some(c => inside(c, real(path.join(dir, n)) || dir)) ? 'Yes, one of your commands starts it' : null });
+      for (const n of names.filter(x => !mine(x))) items.push({ tool, kind: 'old', name: `${NAMES[tool]} command-line program ${(/\d+(\.\d+)+/.exec(n) || ['(older copy)'])[0]}`, paths: [path.join(dir, n)], busy: commands.some(c => inside(c, real(path.join(dir, n)) || dir)) ? 'Yes, used by a command' : null });
     }
   }
   const dir = path.join(HOME, '.vscode', 'extensions');
@@ -113,7 +113,7 @@ function oldVersions(items, programs, hosts) {
       const late = hosts.filter(at => at === null || at < replaced + MARGIN).length;
       items.push({
         tool, kind: 'old', name: `${/audio/.test(n) ? 'Codex audio' : NAMES[tool]} extension for VS Code ${(/-(\d+(\.\d+)+)/.exec(n) || ['', ''])[1]}`, paths: [path.join(dir, n)], replaced,
-        busy: late ? `Maybe. ${count(late, 'VS Code window')} ${late === 1 ? 'was' : 'were'} opened before the update. Reload ${late === 1 ? 'it' : 'them'} first` : null,
+        busy: late ? `Maybe. Reload ${count(late, 'VS Code window')}` : null,
       });
     }
   }
@@ -174,8 +174,8 @@ function claudeTemp(items) {
     const using = [...users].filter(u => open.has(u));
     const title = chat && ((open.get(chat) || {}).name || (logs.has(chat) && chatTitle(logs.get(chat))));
     items.push({
-      tool: 'claude', kind: 'temp', paths, name: title ? `Files from the chat “${title}”` : 'Files from a chat that can\'t be identified',
-      busy: using.length ? (using.includes(chat) ? 'Yes, this chat is open' : 'Yes, by another open chat') : null,
+      tool: 'claude', kind: 'temp', paths, name: title ? `Files from the chat “${title}”` : 'Files from an unknown chat',
+      busy: using.length ? (using.includes(chat) ? 'Yes, chat is open' : 'Yes, another chat is open') : null,
     });
   }
 }
@@ -195,7 +195,7 @@ function find({ programs = running(), hosts } = {}) {
     else if (busy && item.kind === 'temp') inUse = busy;
     else if (users.length) inUse = `Yes, by ${count(users.length, 'running program')} (${names.slice(0, 3).join(', ')})`;
     else if (busy) inUse = busy;
-    else if (item.kind === 'temp' && Date.now() - seen.newest < RECENT) inUse = 'Maybe. It changed in the last hour';
+    else if (item.kind === 'temp' && Date.now() - seen.newest < RECENT) inUse = 'Maybe. Changed in the last hour';
     return {
       ...item, id: item.paths[0], inUse, bytes: seen.bytes, files: seen.files, parts: seen.parts, more: seen.more, repo: item.kind === 'temp' && seen.repo,
       when: replaced ? `Replaced ${dayTime(replaced)}` : seen.newest ? `${item.kind === 'old' ? 'From' : 'Last changed'} ${dayTime(seen.newest)}` : '',
@@ -224,7 +224,7 @@ function remove(ids, options = {}) {
   const out = { deleted: [], kept: [], freed: 0 };
   for (const id of new Set(ids)) {
     const item = now.find(i => i.id === id);
-    if (!item) { out.kept.push({ name: path.basename(String(id)), why: 'It is already gone or can\'t be cleaned up' }); continue; }
+    if (!item) { out.kept.push({ name: path.basename(String(id)), why: 'already deleted' }); continue; }
     if (item.inUse) { out.kept.push({ name: item.name, why: `in use? ${item.inUse}` }); continue; }
     try {
       if (!item.paths.every(allowed)) throw new Error('it is not in a place QuotaBoo cleans up');

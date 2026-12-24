@@ -11,6 +11,7 @@ const SETTINGS = {
   longChat: on, longChatAt: number(200, 20, 2000), // thousands of tokens
   done: on, doneMinutes: number(1, 0, 240), ask: on,
   status: on, unused: on, unusedLeft: number(30, 1, 99), resetReminders: on, weekly: on, party: on,
+  switch: on, coach: on, planCheck: on, keepNotes: { value: false },
   popup: { value: 'normal', options: ['normal', 'compact'] },
   notesSize: { value: 'normal', options: ['short', 'normal', 'long'] },
 };
@@ -34,9 +35,9 @@ function readSettings(config) {
 function problem(config, key, v) {
   const s = SETTINGS[key];
   if (!s) return 'Unknown setting';
-  if (!valid(key, v)) return s.min !== undefined ? `Use a whole number from ${s.min} to ${s.max}` : 'That choice is not available';
+  if (!valid(key, v)) return s.min !== undefined ? `Enter ${s.min} to ${s.max}` : 'That choice is not available';
   const now = { ...readSettings(config), [key]: v };
-  if ((key === 'warnAt' || key === 'urgentAt') && now.urgentAt <= now.warnAt) return 'The second alert has to be higher than the first';
+  if ((key === 'warnAt' || key === 'urgentAt') && now.urgentAt <= now.warnAt) return 'The second alert must be higher than the first';
   return null;
 }
 

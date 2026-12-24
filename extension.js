@@ -4,9 +4,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const { problem, changeConfig: writeConfig } = require('./settings.js');
-const { command: chatCommand, compact, ancestors, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
+const { command: chatCommand, resume, compact, ancestors, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
+const { WIN, findBin, socketOf, callOf } = require('./platform.js');
+const { KEPT } = require('./search.js');
 const net = require('net');
 const { setCompact } = require('./compact.js');
 
@@ -47,9 +49,99 @@ function activate(context) {
         updateStatus();
         publish();
         resolve();
+        if (data && !error) afterRefresh();
       });
     });
     return running;
+  }
+
+  // Small jobs that need a fresh reading.
+  function afterRefresh() {
+    if (!data.setup.done && !context.globalState.get('setupShown')) {
+      context.globalState.update('setupShown', true);
+      show('setup');
+    }
+    if (data.move && data.move.chats.length) offerMove(data.move);
+    const last = path.join(KEPT, '.checked');
+    let checked = 0;
+    try { checked = fs.statSync(last).mtimeMs; } catch { /* never */ }
+    if (data.settings.keepNotes && Date.now() - checked > 864e5) {
+      fs.mkdirSync(KEPT, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(last, '');
+      run('search.js', ['{"keep":true}']).catch(() => {});
+    }
+  }
+
+  // A tool is nearly used up and another has room. Only one window asks, once per limit: the one with the chat, or the one in front.
+  async function offerMove(m) {
+    const chats = data.sessions.filter(s => m.chats.includes(s.id));
+    let here = vscode.window.state.focused;
+    for (const s of chats) if (!here && s.pid) here = Boolean(await terminalOf(ancestors(s.pid)));
+    if (!here) return;
+    const mark = path.join(DATA_DIR, 'reminders', m.key);
+    fs.mkdirSync(path.dirname(mark), { recursive: true, mode: 0o700 });
+    try { fs.closeSync(fs.openSync(mark, 'wx')); } catch { return; }
+    const button = `Continue in ${m.name}`;
+    const text = `${NAMES[m.from]}: ${m.percent}% of your ${m.limit} is used. ${m.name} has ${m.left}% left. Chat notes will be sent to ${data.company[m.to]}.`;
+    if (await vscode.window.showWarningMessage(text, button) === button) moveChat(m);
+  }
+  function moveChat(m) {
+    const [only, more] = m.chats;
+    continueChat(more ? null : only, m.to, m.from);
+  }
+
+  // Chats found by the last search. Only these can be opened again from the page.
+  let found = [];
+  let searcher = null; // the running search; a new one replaces it
+  function searchChats(webview, query) {
+    if (searcher) searcher.kill();
+    const child = searcher = spawn(process.execPath, [path.join(context.extensionPath, 'search.js'), JSON.stringify({ query, live: true })], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 120e3, stdio: ['ignore', 'pipe', 'pipe'] });
+    let rest = '', problem = '', done = null, timer = null;
+    const items = [];
+    const send = r => { clearTimeout(timer); timer = null; if (searcher === child) { found = r.items || []; webview.postMessage({ search: { query, ...r } }); } };
+    child.stdout.setEncoding('utf8').on('data', text => {
+      const lines = (rest + text).split('\n');
+      rest = lines.pop();
+      for (const l of lines) { const r = JSON.parse(l); if (r.found) items.push(r.found); else done = r; }
+      // The first chats show at once, later ones a few at a time.
+      if (!done && !timer) timer = setTimeout(() => send({ items: items.slice(0, 50), total: items.length, searching: true }), found.length || !items.length ? 300 : 0);
+    });
+    child.stderr.setEncoding('utf8').on('data', text => { problem += text; });
+    child.on('error', e => send({ error: e.message }));
+    child.on('close', () => { send(done || { error: problem.trim().split('\n')[0] || 'Search stopped' }); if (searcher === child) searcher = null; });
+    found = [];
+  }
+  function reopen(id) {
+    const c = found.find(x => x.id === id);
+    if (!c) return;
+    if (c.notes) { vscode.window.showTextDocument(vscode.Uri.file(c.file)); return; }
+    const { bin } = data.tools[c.tool];
+    if (!bin) { vscode.window.showWarningMessage(`QuotaBoo: ${NAMES[c.tool]} was not found on this computer.`); return; }
+    if (!fs.existsSync(c.path)) { vscode.window.showWarningMessage(`QuotaBoo: folder not found: ${c.path}`); return; }
+    try { terminal(`${NAMES[c.tool]}: ${c.name}`, c.path, resume({ tool: c.tool, bin, id: c.id })); }
+    catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${e.message}`); }
+  }
+
+  async function savePicture(base64) {
+    const target = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(os.homedir(), 'my-ai-week.png')), filters: { PNG: ['png'] } });
+    if (!target) return;
+    await vscode.workspace.fs.writeFile(target, Buffer.from(base64, 'base64'));
+    if (await vscode.window.showInformationMessage(`Picture saved to ${target.fsPath}`, 'Show it') === 'Show it') vscode.commands.executeCommand('revealFileInOS', target);
+  }
+
+  // Adds QuotaBoo's hooks to Claude Code or Codex, or takes them out. The scripts are copied to the data folder first,
+  // because this extension's own folder changes with every update.
+  async function setUp(tool, on) {
+    if (!['claude', 'codex'].includes(tool)) return;
+    if (on && !findBin('node')) { vscode.window.showWarningMessage('QuotaBoo: Node.js is required. Install it from nodejs.org.'); publish({ saved: true }); return; }
+    try {
+      const dir = path.join(DATA_DIR, 'claude-code');
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      for (const f of ['collector.js', 'insights.js', 'settings.js', 'compact.js', 'storage.js', 'handoff.js', 'platform.js', 'search.js', 'media/logo.png', 'claude-code/hook.js', 'claude-code/setup.js', 'claude-code/statusline.js']) fs.copyFileSync(path.join(context.extensionPath, f), path.join(dir, path.basename(f)));
+      await run('claude-code/setup.js', [`--only=${tool}`, ...(on ? [] : ['--remove'])]);
+      vscode.window.showInformationMessage(!on ? `Removed from ${NAMES[tool]}.` : tool === 'codex' ? 'Added to Codex. Approve the hooks when Codex next starts.' : 'Added to Claude Code. Applies to new chats.');
+    } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${NAMES[tool]} settings not changed: ${e.message}`); }
+    saveConfig(() => {});
   }
 
   // What the clean-up page shows, and the only things it can delete.
@@ -65,17 +157,17 @@ function activate(context) {
     const chosen = leftovers.filter(i => ids.includes(i.id) && !i.inUse);
     if (!chosen.length) return findLeftovers(webview);
     const bytes = n => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`);
-    const what = chosen.length === 1 ? 'this' : `these ${chosen.length} things`;
+    const what = chosen.length === 1 ? '1 item' : `${chosen.length} items`;
     const go = await vscode.window.showWarningMessage(`Delete ${what} and free ${bytes(chosen.reduce((n, i) => n + i.bytes, 0))}?`, {
       modal: true,
-      detail: `${chosen.map(i => `• ${i.name} (${bytes(i.bytes)})${i.repo ? ', contains a code repository' : ''}`).join('\n')}\n\nThey don't go to the trash, so this can't be undone. Anything that is in use by then is kept.`,
+      detail: `${chosen.map(i => `• ${i.name} (${bytes(i.bytes)})${i.repo ? ', contains a Git repository' : ''}`).join('\n')}\n\nThis can't be undone. Items in use are kept.`,
     }, 'Delete');
     if (go !== 'Delete') { webview.postMessage({ cleanup: { items: leftovers } }); return; }
     try {
       const r = JSON.parse(await run('cleanup.js', ['delete', JSON.stringify(chosen.map(i => i.id))], { timeout: 5 * 60e3 }));
       const kept = r.kept.length ? ` Kept: ${r.kept.map(k => `${k.name} (${k.why})`).join('; ')}.` : '';
       vscode.window.showInformationMessage(`QuotaBoo: ${r.deleted.length ? `freed ${bytes(r.freed)}.` : 'nothing was deleted.'}${kept}`);
-    } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: the clean-up stopped: ${e.message}`); }
+    } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: clean-up failed: ${e.message}`); }
     await findLeftovers(webview);
     await running;
     refresh(false, true);
@@ -83,15 +175,79 @@ function activate(context) {
 
   async function openFolder(folder) {
     if (!data || !data.folders.some(f => f.path === folder)) return;
-    if (!fs.existsSync(folder)) { vscode.window.showInformationMessage(`${folder} was moved or deleted.`); return; }
+    if (!fs.existsSync(folder)) { vscode.window.showInformationMessage(`Folder not found: ${folder}`); return; }
     vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder), { forceNewWindow: true });
+  }
+
+  async function pickFolder(label, start) {
+    const r = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, openLabel: label, title: label, ...(start && fs.existsSync(start) ? { defaultUri: vscode.Uri.file(start) } : {}) });
+    return r && r[0].fsPath;
+  }
+  const sized = n => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const transfer = async (title, request) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, async () => JSON.parse(await run('transfer.js', [JSON.stringify(request)], { timeout: 30 * 60e3 })));
+
+  // Chats of a folder, and its files if wanted, as one file. only: the one chat to tick.
+  async function exportChats(folder, only) {
+    try {
+      if (!folder) {
+        const pick = await vscode.window.showQuickPick([...(data ? data.folders : []).filter(f => f.path !== os.tmpdir() && fs.existsSync(f.path)).map(f => ({ label: f.name, description: f.path, path: f.path })), { label: '$(folder) Another folder…' }], { title: 'Export: select a folder', matchOnDescription: true });
+        if (!pick) return;
+        folder = pick.path || await pickFolder('Export this folder');
+        if (!folder) return;
+      }
+      const p = await transfer('Finding chats and files…', { plan: folder });
+      let chats = [];
+      if (p.chats.length) {
+        const picks = await vscode.window.showQuickPick(p.chats.map(c => ({ label: c.name || 'Unnamed chat', description: `${NAMES[c.tool]}, ${c.label}, ${sized(c.bytes)}`, picked: !only || c.id === only, c })), { title: 'Export: select chats', canPickMany: true, matchOnDescription: true });
+        if (!picks) return;
+        chats = picks.map(x => x.c);
+      }
+      if (!chats.length && !p.files) { vscode.window.showInformationMessage('Nothing to export.'); return; }
+      const how = chats.length ? await vscode.window.showQuickPick([
+        { label: 'Short notes', description: 'Recommended', detail: 'Works with any AI. Known password formats are removed.' },
+        { label: 'Notes and full chats', description: sized(chats.reduce((n, c) => n + c.bytes, 0)), detail: 'Full chats may contain passwords and private code.', full: true }], { title: 'Export: what to save' }) : {};
+      if (!how) return;
+      const what = p.files && chats.length ? await vscode.window.showQuickPick([
+        { label: 'Chats only' },
+        { label: 'Chats and project files', description: `${plural(p.files, 'file')}, ${sized(p.bytes)}`, detail: 'Without Git history, ignored files, .env and key files.', project: true }], { title: 'Export: project files' }) : { project: Boolean(p.files) };
+      if (!what) return;
+      const target = await vscode.window.showSaveDialog({ title: 'Export', defaultUri: vscode.Uri.file(path.join(os.homedir(), `${path.basename(folder)}-${new Date().toISOString().slice(0, 10)}.tar.gz`)), filters: { 'QuotaBoo export': ['gz'] } });
+      if (!target) return;
+      const r = await transfer('Exporting…', { export: { target: target.fsPath, folder, ids: chats.map(c => c.id), full: Boolean(how.full), project: Boolean(what.project), size: data.settings.notesSize } });
+      const parts = [r.chats && plural(r.chats, 'chat'), r.files && plural(r.files, 'file')].filter(Boolean).join(' and ');
+      if (await vscode.window.showInformationMessage(`Exported ${parts} (${sized(r.bytes)}).${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}`, 'Show file') === 'Show file') vscode.commands.executeCommand('revealFileInOS', target);
+    } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: export failed: ${e.message}`); }
+  }
+
+  async function importChats() {
+    try {
+      const file = await vscode.window.showOpenDialog({ title: 'Import', openLabel: 'Import', filters: { 'QuotaBoo export': ['gz'] } });
+      if (!file) return;
+      const about = JSON.parse(await run('transfer.js', [JSON.stringify({ peek: file[0].fsPath })]));
+      const parts = [about.chats.length && plural(about.chats.length, 'chat'), about.files && plural(about.files, 'file')].filter(Boolean).join(' and ');
+      if (await vscode.window.showWarningMessage(`Import "${about.name}"?`, { modal: true, detail: `${parts}, ${sized(about.bytes)}. Exported ${about.label}.\n\nOnly import files you trust.` }, 'Import') !== 'Import') return;
+      const NEW = { label: 'New project folder', detail: 'Unpacks the project files there.' };
+      const where = about.files && about.chats.length ? await vscode.window.showQuickPick([NEW, { label: 'Existing folder', detail: 'Imports only the chats.' }], { title: 'Import: project folder' }) : about.files ? NEW : {};
+      if (!where) return;
+      const picked = await pickFolder(where === NEW ? `Create "${about.name}" here` : 'Select project folder', os.homedir());
+      if (!picked) return;
+      const r = await transfer('Importing…', { import: { file: file[0].fsPath, folder: where === NEW ? path.join(picked, about.name) : picked, create: where === NEW } });
+      found = [...r.chats, ...found];
+      const done = [r.chats.length && plural(r.chats.length, 'chat'), r.files && plural(r.files, 'file')].filter(Boolean).join(' and ');
+      const next = await vscode.window.showInformationMessage(`Imported ${done}.${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}`, ...(r.chats.length ? ['Continue a chat'] : []), 'Open folder');
+      if (next === 'Open folder') vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(r.folder), { forceNewWindow: true });
+      if (next !== 'Continue a chat') return;
+      const pick = r.chats.length === 1 ? { c: r.chats[0] } : await vscode.window.showQuickPick(r.chats.map(c => ({ label: c.name, description: `${NAMES[c.tool]}, ${c.label}`, c })), { title: 'Select a chat to continue' });
+      if (pick) { if (!found.includes(pick.c)) found.unshift(pick.c); continueChat(pick.c); }
+    } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: import failed: ${e.message}`); }
   }
 
   async function exportCsv() {
     const target = await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(path.join(os.homedir(), 'quotaboo.csv')), filters: { CSV: ['csv'] } });
     if (!target) return;
     execFile(process.execPath, [path.join(context.extensionPath, 'collector.js'), '--csv'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, maxBuffer: 64 << 20 }, async (err, stdout) => {
-      if (err) { vscode.window.showErrorMessage('Could not export usage.'); return; }
+      if (err) { vscode.window.showErrorMessage('Export failed.'); return; }
       await vscode.workspace.fs.writeFile(target, Buffer.from(stdout));
       vscode.window.showInformationMessage(`Usage exported to ${target.fsPath}`);
     });
@@ -113,8 +269,8 @@ function activate(context) {
     let dates = {};
     try { dates = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
     const value = await vscode.window.showInputBox({
-      title: `${data.tools[id].name} plan end date`, prompt: 'Year-month-day. Leave empty to remove it.', placeHolder: '2027-01-28', value: dates[id] || '',
-      validateInput: v => !v || (/^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v))) ? null : 'Use a date like 2027-01-28',
+      title: `${data.tools[id].name} plan end date`, prompt: 'YYYY-MM-DD. Leave empty to remove.', placeHolder: '2027-01-28', value: dates[id] || '',
+      validateInput: v => !v || (/^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v))) ? null : 'Use YYYY-MM-DD, e.g. 2027-01-28',
     });
     if (value === undefined) return;
     if (value) dates[id] = value; else delete dates[id];
@@ -132,6 +288,10 @@ function activate(context) {
     publish({ saved: true });
   }
 
+  function hideTip(id) {
+    if (data && data.tips.some(t => t.id === id)) saveConfig(c => { c.hiddenTips = [...new Set([...(c.hiddenTips || []), id])]; });
+  }
+
   function setOption(key, value) {
     let wrong = null;
     changeConfig(c => { wrong = problem(c, key, value); if (!wrong) c[key] = value; });
@@ -142,15 +302,19 @@ function activate(context) {
   async function addFolderLimit() {
     if (!data) return;
     const pick = await vscode.window.showQuickPick(data.folders.filter(f => f.weekShare !== undefined && !f.limit).sort((a, b) => b.weekShare - a.weekShare)
-      .map(f => ({ label: f.name, description: f.parent, detail: `About ${f.weekShare}% of your Claude week so far`, path: f.path })), { title: 'Which folder needs a limit?', matchOnDescription: true });
+      .map(f => ({ label: f.name, description: f.parent, detail: `${f.weekShare}% of your Claude weekly limit used`, path: f.path })), { title: 'Select a folder', matchOnDescription: true });
     if (pick) folderLimit(pick.path);
   }
 
   // Moves a chat to a new one: notes are made from its log, then the chosen tool opens in a terminal and reads them.
-  function openChat({ to, bin, model, file, cwd, name }) {
-    const t = vscode.window.createTerminal({ name: `${NAMES[to]}: ${name}`.slice(0, 60), cwd });
+  function terminal(name, cwd, line) {
+    // Commands are written for PowerShell on Windows, so it is chosen here whatever the usual terminal is.
+    const t = vscode.window.createTerminal({ name: name.slice(0, 60), cwd, ...(WIN ? { shellPath: 'powershell.exe' } : {}) });
     t.show();
-    t.sendText(chatCommand({ tool: to, bin, model, file }));
+    t.sendText(line);
+  }
+  function openChat({ to, bin, model, file, cwd, name, from }) {
+    terminal(`${NAMES[to]}: ${name}`, cwd, chatCommand({ tool: to, bin, model, file, from }));
   }
 
   // The terminal in this window that one of these programs runs in.
@@ -162,7 +326,7 @@ function activate(context) {
   async function compactChat(s) {
     const here = !s.busy && await terminalOf(ancestors(s.pid));
     if (here) typeCompact(here);
-    try { vscode.window.showInformationMessage(here ? 'Press Enter in the chat to compact it. Claude reads it once more, then replaces its history with a summary.' : (await compact(s)).text); }
+    try { vscode.window.showInformationMessage(here ? 'Press Enter in the chat to compact it.' : (await compact(s)).text); }
     catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${e.message}`); }
   }
 
@@ -192,48 +356,58 @@ function activate(context) {
     try {
       fs.mkdirSync(WINDOWS, { recursive: true, mode: 0o700 });
       fs.rmSync(sock, { force: true });
-      server.listen(sock);
+      server.listen(socketOf(sock));
+      if (WIN) fs.writeFileSync(sock, ''); // tells other programs that this window's pipe exists
     } catch { /* same */ }
-    return { dispose: () => server.close() };
+    return { dispose: () => { server.close(); if (WIN) fs.rmSync(sock, { force: true }); } };
   }
 
-  async function continueChat(id) {
+  // With `into`, the tool is already chosen and its usual model is used. `from` narrows the list of chats.
+  async function continueChat(id, into, from) {
     if (!data) return;
-    let s = data.sessions.find(x => x.id === id);
+    let s = typeof id === 'object' && id ? id : data.sessions.find(x => x.id === id) || found.find(x => x.id === id);
     if (!s) {
-      const pick = await vscode.window.showQuickPick(data.sessions.map(x => ({ label: x.name, description: `${NAMES[x.tool]}, ${x.folder}`, detail: `${x.long ? '$(warning) Long chat, ' : ''}${x.busy ? 'working now' : `last active ${x.lastLabel}`}`, s: x })), { title: 'Which chat do you want to continue?', matchOnDescription: true });
+      const pick = await vscode.window.showQuickPick(data.sessions.filter(x => !from || x.tool === from).map(x => ({ label: x.name, description: `${NAMES[x.tool]}, ${x.folder}`, detail: `${x.long ? '$(warning) Long chat, ' : ''}${x.busy ? 'working now' : `last active ${x.lastLabel}`}`, s: x })), { title: 'Select a chat to continue', matchOnDescription: true });
       if (!pick) return;
       s = pick.s;
     }
     const tools = Object.entries(data.tools).filter(([, t]) => t.bin);
     if (!tools.length) { vscode.window.showWarningMessage('QuotaBoo: Claude, Codex or Grok was not found on this computer.'); return; }
-    const to = await vscode.window.showQuickPick([...(s.pid ? [{ label: '$(fold) Compact this chat', detail: 'Stay in it, with its history replaced by a summary', compact: true }] : []), ...tools.map(([tool, t]) => ({ label: t.name, description: t.room, detail: tool === s.tool ? 'A short new chat in the same tool' : `The notes go to ${data.company[tool]}`, tool, bin: t.bin }))],
-      { title: `Continue "${s.name}" in`, placeHolder: s.busy ? 'This chat is still working. Let it finish first, or both may change the same files.' : 'The current chat stays as it is' });
+    const chosen = into && tools.find(([tool]) => tool === into);
+    let other = null; // another folder to carry on in
+    let to;
+    do {
+      to = chosen ? { label: chosen[1].name, tool: into, bin: chosen[1].bin } : await vscode.window.showQuickPick([...(s.pid && !other ? [{ label: '$(fold) Compact this chat', detail: 'Shorten it with a summary', compact: true }] : []), ...tools.map(([tool, t]) => ({ label: t.name, description: t.room, detail: tool === s.tool ? 'New chat, same tool' : `Notes are sent to ${data.company[tool]}`, tool, bin: t.bin })),
+        { label: '$(folder) Change folder…', detail: `Folder: ${other || s.path || 'same as before'}`, change: true }],
+      { title: `Continue "${s.name}" in`, placeHolder: s.busy ? 'This chat is still running. Let it finish first.' : 'The current chat is kept' });
+      if (to && to.change) other = await pickFolder('Continue here', other || s.path) || other;
+    } while (to && to.change);
     if (!to) return;
     if (to.compact) { compactChat(s); return; }
 
     const offer = JSON.parse(await run('handoff.js', [JSON.stringify({ models: to.tool })]).catch(() => '{"models":[]}'));
     if (offer.signedOut) {
-      if (await vscode.window.showWarningMessage(`You are signed out of ${to.label}. Sign in, then try again.`, 'Sign in') !== 'Sign in') return;
-      const t = vscode.window.createTerminal({ name: `${to.label} sign in` });
+      if (await vscode.window.showWarningMessage(`Sign in to ${to.label} first.`, 'Sign in') !== 'Sign in') return;
+      const t = vscode.window.createTerminal({ name: `${to.label} sign in`, ...(WIN ? { shellPath: 'powershell.exe' } : {}) });
       t.show();
-      t.sendText(`'${to.bin.replace(/'/g, `'\\''`)}' login`);
+      t.sendText(`${callOf(to.bin)} login`);
       return;
     }
     const OTHER = 'Another model…';
-    const pick = await vscode.window.showQuickPick([{ label: 'Your usual model', description: `Whatever ${to.label} is set to`, model: '' }, ...offer.models.map(m => ({ label: m.label, description: m.id === m.label ? '' : m.id, model: m.id })), { label: OTHER }], { title: `Which ${to.label} model?` });
+    const pick = chosen ? { model: '' } : await vscode.window.showQuickPick([{ label: 'Default model', description: `${to.label} setting`, model: '' }, ...offer.models.map(m => ({ label: m.label, description: m.id === m.label ? '' : m.id, model: m.id })), { label: OTHER }], { title: `Select a ${to.label} model` });
     if (!pick) return;
     let { model } = pick;
     if (pick.label === OTHER) {
-      model = await vscode.window.showInputBox({ title: `${to.label} model name`, validateInput: v => (/^[\w.:/[\]-]+$/.test(v) ? null : 'Use the exact model name, without spaces') });
+      model = await vscode.window.showInputBox({ title: `${to.label} model name`, validateInput: v => (/^[\w.:/[\]-]+$/.test(v) ? null : 'Exact model name, no spaces') });
       if (!model) return;
     }
     try {
-      const made = JSON.parse(await run('handoff.js', [JSON.stringify({ tool: s.tool, id: s.id, name: s.name, busy: s.busy, size: data.settings.notesSize })]));
-      const cwd = [s.path, made.cwd].find(d => d && fs.existsSync(d)) || os.homedir();
-      openChat({ to: to.tool, bin: to.bin, model, file: made.file, cwd, name: s.name });
-      if (await vscode.window.showInformationMessage(`Continuing in ${to.label} with about ${Math.max(1, Math.round(made.tokens / 1e3))}K tokens of notes${s.context ? `, instead of the ${Math.round(s.context / 1e3)}K in the old chat` : ''}.`, 'Show notes') === 'Show notes') vscode.window.showTextDocument(vscode.Uri.file(made.file));
-    } catch (e) { vscode.window.showErrorMessage(`QuotaBoo could not continue this chat: ${e.message}`); }
+      const made = s.notes ? { file: s.file, cwd: s.path, tokens: fs.statSync(s.file).size / 4 } : JSON.parse(await run('handoff.js', [JSON.stringify({ tool: s.tool, id: s.id, name: s.name, busy: s.busy, size: data.settings.notesSize })]));
+      const before = s.path || made.cwd;
+      const cwd = [other, s.path, made.cwd].find(d => d && fs.existsSync(d)) || os.homedir();
+      openChat({ to: to.tool, bin: to.bin, model, file: made.file, cwd, name: s.name, from: before && before !== cwd ? before : '' });
+      if (await vscode.window.showInformationMessage(`Continued in ${to.label} with ${Math.max(1, Math.round(made.tokens / 1e3))}K tokens of notes.`, 'Show notes') === 'Show notes') vscode.window.showTextDocument(vscode.Uri.file(made.file));
+    } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: couldn't continue this chat: ${e.message}`); }
   }
 
   async function folderLimit(folder) {
@@ -241,15 +415,15 @@ function activate(context) {
     if (!f) return;
     const value = await vscode.window.showInputBox({
       title: `Weekly Claude limit for ${f.name}`, value: f.limit ? String(f.limit.percent) : '',
-      prompt: `Percent of your whole Claude week. It has used about ${f.weekShare}% so far. Leave empty for no limit.`, placeHolder: '30',
-      validateInput: v => (!v || (/^\d{1,3}$/.test(v) && v >= 1 && v <= 100) ? null : 'Use a whole number from 1 to 100'),
+      prompt: `Percent of your Claude weekly limit. ${f.weekShare}% used. Leave empty for no limit.`, placeHolder: '30',
+      validateInput: v => (!v || (/^\d{1,3}$/.test(v) && v >= 1 && v <= 100) ? null : 'Enter 1 to 100'),
     });
     if (value === undefined) return;
     let stop = false;
     if (value) {
       const pick = await vscode.window.showQuickPick([
-        { label: 'Warn me', description: 'You can keep working', stop: false },
-        { label: 'Stop new prompts', description: 'Claude Code refuses new prompts in this folder until the week resets or you change the limit', stop: true },
+        { label: 'Warn me', description: 'New prompts still work', stop: false },
+        { label: 'Block new prompts', description: 'Until the weekly reset', stop: true },
       ], { title: `When ${f.name} reaches ${value}%` });
       if (!pick) return;
       stop = pick.stop;
@@ -291,8 +465,23 @@ function activate(context) {
       if (shown) vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(shown.id));
       if (m === 'addFolderLimit') addFolderLimit();
       if (m === 'refresh') refresh(true);
+      if (m === 'reloadWindow') vscode.commands.executeCommand('workbench.action.reloadWindow');
       if (m === 'export') exportCsv();
+      if (m && m.search) searchChats(webview, m.search);
+      if (m && m.reopen) reopen(m.reopen);
+      if (m === 'move' && data && data.move) moveChat(data.move);
+      if (m && m.hideTip) hideTip(m.hideTip);
+      if (m === 'showTips') saveConfig(c => { delete c.hiddenTips; });
+      if (m === 'copyEffort') vscode.env.clipboard.writeText('/effort high').then(() => vscode.window.showInformationMessage('Copied. Paste it in a Claude Code chat.'));
+      if (m && typeof m.picture === 'string') savePicture(m.picture);
+      if (m && m.setUp) setUp(m.setUp, Boolean(m.on));
+      if (m === 'setupDone') saveConfig(c => { c.setupDone = true; });
       if (m && m.openFolder) openFolder(m.openFolder);
+      if (m === 'exportChats') exportChats();
+      if (m === 'importChats') importChats();
+      if (m && m.exportFolder && data && data.folders.some(f => f.path === m.exportFolder)) exportChats(m.exportFolder);
+      const old = m && m.exportChat && found.find(c => c.id === m.exportChat && !c.notes);
+      if (old) exportChats(old.path, old.id);
       if (m && m.folderLimit) folderLimit(m.folderLimit);
       if (m && m.continueChat) continueChat(m.continueChat);
       const long = m && m.compact && data && data.sessions.find(s => s.id === m.compact && s.pid);
@@ -306,7 +495,7 @@ function activate(context) {
       if (m && m.setPlanDate) setPlanDate(m.setPlanDate);
     });
     webview.html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'">
 <meta name="viewport" content="width=device-width"><link rel="stylesheet" href="${uri('dashboard.css')}"></head>
 <body><main id="app"><p class="muted">Reading usage logs. The first scan can take a little while.</p></main>
 <script nonce="${nonce}" src="${uri('dashboard.js')}"></script></body></html>`;
@@ -323,6 +512,13 @@ function activate(context) {
     const { webview } = p;
     p.onDidDispose(() => { webviews.delete(webview); if (panel === p) panel = null; });
     attach(webview);
+  }
+
+  // Opens the dashboard at one of its pages.
+  function show(view) {
+    if (panel) { panel.reveal(); panel.webview.postMessage({ view }); return; }
+    openAt = view;
+    vscode.commands.executeCommand('quotaboo.open');
   }
 
   // VS Code only restores a tab when it is clicked, so copies left by older versions are closed here.
@@ -342,11 +538,11 @@ function activate(context) {
     vscode.commands.registerCommand('quotaboo.refresh', () => refresh(true)),
     vscode.commands.registerCommand('quotaboo.exportCsv', exportCsv),
     vscode.commands.registerCommand('quotaboo.continueChat', () => continueChat()),
-    vscode.commands.registerCommand('quotaboo.settings', () => {
-      if (panel) { panel.reveal(); panel.webview.postMessage({ view: 'settings' }); return; }
-      openAt = 'settings';
-      vscode.commands.executeCommand('quotaboo.open');
-    }),
+    vscode.commands.registerCommand('quotaboo.settings', () => show('settings')),
+    vscode.commands.registerCommand('quotaboo.export', () => exportChats()),
+    vscode.commands.registerCommand('quotaboo.import', () => importChats()),
+    vscode.commands.registerCommand('quotaboo.searchChats', () => show('chats')),
+    vscode.commands.registerCommand('quotaboo.setup', () => show('setup')),
     vscode.commands.registerCommand('quotaboo.open', async () => {
       if (panel) return panel.reveal();
       // After a reload, a dashboard tab that hasn't been looked at yet isn't connected. Replace it instead of adding another.
@@ -394,11 +590,11 @@ function hoverCard(tools, { updatedLabel, folders, left, settings }, error) {
     const rows = t.limits.filter(l => !l.expired).map(l => {
       const p = Math.round(l.percent);
       const color = l.level === 'urgent' ? '#dc3c3d' : l.level ? '#fbb315' : COLORS[id];
-      return `<tr><td>${escape(l.short === '5h' ? '5h' : l.label)}&nbsp;&nbsp;</td><td>${bar(p, color)}</td><td align="right">&nbsp;&nbsp;<b>${p}%</b>&nbsp;&nbsp;</td><td>${muted(l.idle ? 'not started' : `${compact ? '' : 'resets '}${escape(l.resetShort)}`)}</td></tr>`;
+      return `<tr><td>${escape(l.short === '5h' ? '5h' : l.name || l.label)}&nbsp;&nbsp;</td><td>${bar(p, color)}</td><td align="right">&nbsp;&nbsp;<b>${p}%</b>&nbsp;&nbsp;</td><td>${muted(l.idle ? 'not started' : `${compact ? '' : 'resets '}${escape(l.resetShort)}`)}</td></tr>`;
     });
-    const notes = [...(t.service && !t.service.ok ? [`$(warning) ${escape(t.name)} is ${escape(t.service.text)}. This isn't your limit.`] : []),
+    const notes = [...(t.service && !t.service.ok ? [`$(warning) ${escape(t.name)} is ${escape(t.service.text)}`] : []),
       ...t.limits.filter(l => l.budget && (l.budget.over || !compact)).map(l => `${l.budget.over ? '$(warning) ' : ''}${escape(l.budget.text)}`),
-      ...t.limits.filter(l => l.forecast && l.forecast.over).map(l => `$(warning) ${escape(l.short === '5h' ? '5h' : l.label)} ${escape(l.forecast.short)}`)];
+      ...t.limits.filter(l => l.forecast && l.forecast.over).map(l => `$(warning) ${escape(l.short === '5h' ? '5h' : l.name || l.label)} ${escape(l.forecast.short)}`)];
     const dot = image(`<rect width="10" height="10" rx="3" fill="${COLORS[id]}"/>`, 10, 10);
     const plan = t.plan && !compact ? `&nbsp;&nbsp;${muted(escape(`${t.plan[0].toUpperCase()}${t.plan.slice(1)}${t.planEndsLabel ? `, until ${t.planEndsLabel}` : ''}`))}` : '';
     return [`${dot}&nbsp;&nbsp;<b>${t.name}</b>${plan}`, rows.length ? `<table>${rows.join('')}</table>` : muted('No current limit data'), notes.join('<br>')].filter(Boolean).join('\n\n');
@@ -412,8 +608,8 @@ function hoverCard(tools, { updatedLabel, folders, left, settings }, error) {
   }
   md.appendMarkdown(blocks.join('\n\n---\n\n') || 'No recent usage found');
   const link = (icon, text, id, title) => `[$(${icon})${compact ? '' : ` ${text}`}](command:quotaboo.${id} "${title}")`;
-  const links = [link('graph', 'Dashboard', 'open', 'Open the dashboard'), link('arrow-swap', 'Continue', 'continueChat', 'Continue a chat in another tool or model'), link('gear', 'Settings', 'settings', 'Settings'), link('refresh', 'Refresh', 'refresh', 'Refresh now')];
-  const when = muted(error ? `Last refresh failed: ${escape(error)}` : `Updated ${updatedLabel.split(', ')[1]}`);
+  const links = [link('graph', 'Dashboard', 'open', 'Open the dashboard'), link('arrow-swap', 'Continue', 'continueChat', 'Continue a chat'), link('gear', 'Settings', 'settings', 'Settings'), link('refresh', 'Refresh', 'refresh', 'Refresh now')];
+  const when = muted(error ? `Refresh failed: ${escape(error)}` : `Updated ${updatedLabel.split(', ')[1]}`);
   md.appendMarkdown(`\n\n---\n\n${links.join('&nbsp;&nbsp;&nbsp;')}${compact ? '&nbsp;&nbsp;&nbsp;' : '<br>'}${when}`);
   return md;
 }

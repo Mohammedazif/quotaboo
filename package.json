@@ -46,6 +46,22 @@
       {
         "command": "quotaboo.settings",
         "title": "QuotaBoo: Settings"
+      },
+      {
+        "command": "quotaboo.export",
+        "title": "QuotaBoo: Export Chats or Project"
+      },
+      {
+        "command": "quotaboo.import",
+        "title": "QuotaBoo: Import Chats or Project"
+      },
+      {
+        "command": "quotaboo.searchChats",
+        "title": "QuotaBoo: Search Old Chats"
+      },
+      {
+        "command": "quotaboo.setup",
+        "title": "QuotaBoo: Set Up"
       }
     ],
     "viewsContainers": {

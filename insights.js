@@ -55,11 +55,97 @@ function savings(files, tool, since, now = Date.now()) {
   return { on: true, before, after, need: ENOUGH, change: ready ? Math.round((after.each / before.each - 1) * 100) : null };
 }
 
+// What could have been saved, per day: st.coach day -> [all weight, long chats, deep effort's output, returns after a break].
+// Where each tool acts when 200K is set: Claude Code does it about 33K early.
+const COMPACT_AT = { claude: 167e3, codex: 200e3 };
+function noteCoach(st, ts, { tool, weight, size, output, effort, rewritten = 0 }) {
+  if (!(Date.now() - new Date(ts) < KEEP_MS)) return;
+  st.coach = st.coach || {};
+  const c = st.coach[dayKey(ts)] = st.coach[dayKey(ts)] || [0, 0, 0, 0];
+  const t = Date.parse(ts);
+  c[0] += weight;
+  // After a summary a chat grows again from about 30K, so on average it would have been half-way. Making summaries costs
+  // about 1K a reply. A fifth is taken off, because replaying real chats gave a little less.
+  if (size > COMPACT_AT[tool]) c[1] += Math.max(0, 0.8 * (0.1 * (size - (COMPACT_AT[tool] + 30e3) / 2) - 1e3));
+  if (/^(xhigh|max)$/.test(effort || '')) c[2] += 5 * output;
+  // After an hour the cached chat is gone and all of it is written again. Notes for a new chat are about 15K.
+  if (st.at && t - st.at > 3600e3 && rewritten > 50e3) c[3] += 1.25 * (rewritten - 15e3);
+  st.at = Math.max(st.at || 0, t);
+  st.coach[dayKey(ts)] = c.map(Math.round);
+}
+
+// Suggestions from the last 14 days, the largest saving first. `save` is a percentage, or null when it can't be estimated.
+function tips(files, tools, autoCompact, now = Date.now()) {
+  const first = new Date(now); first.setDate(first.getDate() - 13);
+  const out = [];
+  for (const [tool, t] of Object.entries(tools)) {
+    const sum = [0, 0, 0, 0];
+    let replies = 0;
+    for (const [key, st] of Object.entries(files)) {
+      if (!key.startsWith(`${tool}:`)) continue;
+      for (const [d, c] of Object.entries(st.coach || {})) if (d >= dayKey(first)) c.forEach((n, i) => { sum[i] += n; });
+      for (const [d, [n]] of Object.entries(st.own || {})) if (d >= dayKey(first)) replies += n;
+    }
+    if (replies < 100 || !sum[0] || !t.bin) continue;
+    const part = i => Math.round(sum[i] / sum[0] * 100);
+    const set = autoCompact[tool];
+    if (part(1) >= 5 && set && set.at === null) out.push({ id: `compact-${tool}`, tool, save: part(1), title: 'Turn on auto-compact', text: `Auto-compact ${t.name} chats at 200K tokens.`, action: 'compact' });
+    if (part(3) >= 5) out.push({ id: `return-${tool}`, tool, save: part(3), title: 'Start fresh after a break', text: `Reopening a long ${t.name} chat costs more. Continue in a new one.`, action: 'chats' });
+    if (part(2) >= 10) out.push({ id: `effort-${tool}`, tool, save: null, share: part(2), title: 'Lower effort for simple tasks', text: `Highest effort levels made up ${part(2)}% of usage.`, action: 'effort' });
+  }
+  return out.sort((a, b) => (b.save || 0) - (a.save || 0) || (b.share || 0) - (a.share || 0));
+}
+
+// The chat a log belongs to. Claude keeps the logs of subagents in a folder named after their chat.
+const chatOf = key => { const f = key.slice(key.indexOf(':') + 1).split('/'); return key.startsWith('claude:') ? (f[1] || f[0]).replace(/\.jsonl$/, '') : f[f.length - 1].replace(/\.jsonl$/, '').slice(-36); };
+
+// Splits the used part of a weekly limit between chats, like folderShares does between projects.
+function chatShares(files, tool, from, percent) {
+  const start = new Date(from).setMinutes(0, 0, 0);
+  const by = {};
+  let all = 0;
+  for (const [key, st] of Object.entries(files)) {
+    if (!key.startsWith(`${tool}:`)) continue;
+    for (const [k, w] of Object.entries(st.hours || {})) {
+      const [y, m, d] = k.slice(0, 10).split('-').map(Number);
+      if (new Date(y, m - 1, d, Number(k.slice(11, 13))).getTime() < start) continue;
+      all += w;
+      const id = st.sub ? 'subagents' : chatOf(key);
+      const c = by[id] = by[id] || { weight: 0, folder: k.slice(14), last: 0 };
+      c.weight += w;
+      c.last = Math.max(c.last, ...Object.values(st.last || {}));
+    }
+  }
+  return Object.entries(by).map(([id, c]) => ({ id, ...c, share: all ? Math.round(c.weight / all * percent * 10) / 10 : 0 })).sort((a, b) => b.weight - a.weight);
+}
+
+// Whether the plan suits the way it is used, from the highest point of each finished week.
+function planFit(weeks, name) {
+  const done = weeks.filter(w => !w.current);
+  if (done.length < 4) return null;
+  const full = done.filter(w => w.peak >= 95).length;
+  const top = Math.max(...done.map(w => w.peak));
+  const count = `${full} of the last ${done.length} weeks`;
+  if (full / done.length >= 0.4) return { fit: 'tight', text: `${name}: ${count} reached 95%. A bigger plan may suit you.` };
+  if (top < 50) return { fit: 'roomy', text: `${name}: peak was ${top}% in ${done.length} weeks. A smaller plan may be enough.` };
+  return { fit: 'good', text: `${name}: your plan fits. ${full ? `${count} reached 95%.` : `Peak was ${top}%.`}` };
+}
+
+// When a tool is nearly used up and another has room: where the work could go.
+function switchTo(tools, id, urgentAt) {
+  const live = t => t.limits.filter(l => l.short && !l.expired);
+  const full = live(tools[id]).filter(l => l.percent >= urgentAt).sort((a, b) => b.resetsAt - a.resetsAt)[0];
+  if (!full) return null;
+  const best = Object.entries(tools).filter(([k, t]) => k !== id && t.bin && live(t).length && !(t.service && t.service.down))
+    .map(([k, t]) => ({ to: k, name: t.name, left: Math.round(100 - Math.max(...live(t).map(l => l.percent))) })).sort((a, b) => b.left - a.left)[0];
+  return best && best.left >= 20 ? { from: id, limit: full.short === '5h' ? '5h limit' : 'week', percent: Math.round(full.percent), resetsAt: full.resetsAt, ...best } : null;
+}
+
 // Drops detail that is too old to be shown.
 function prune(st, now = Date.now()) {
   const d = new Date(now - KEEP_MS);
   const first = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  for (const o of [st.why, st.hours]) for (const k of Object.keys(o || {})) if (k < first) delete o[k];
+  for (const o of [st.why, st.hours, st.coach]) for (const k of Object.keys(o || {})) if (k < first) delete o[k];
   for (const k of Object.keys(st.own || {})) if (k < dayKey(now - OWN_MS)) delete st.own[k];
 }
 
@@ -108,7 +194,7 @@ function dailyBudget(l, h, now = Date.now(), fixed = null) {
   if (l.resetsAt <= since || since >= tomorrow || percent >= 100) return null; // no part of this window is today
   const budget = fixed || Math.max(1, Math.round((100 - percent) * (Math.min(tomorrow, l.resetsAt) - since) / (l.resetsAt - since)));
   const used = Math.max(0, Math.round(l.percent - percent));
-  return { budget, used, over: used > budget, text: `Today: ${used}% used of ${fixed ? 'your' : 'a'} ${budget}% daily budget` };
+  return { budget, used, over: used > budget, text: `Today: ${used}% of ${budget}% daily budget used` };
 }
 
 const roomIn = t => {
@@ -122,9 +208,9 @@ function mood(tools, warnAt = 80) {
   if (!known.length) return { level: 100, mood: 'happy', text: 'No limits in use' };
   const best = known.reduce((a, b) => (b.room > a.room ? b : a));
   const worst = known.reduce((a, b) => (b.room < a.room ? b : a));
-  if (!best.room) return { level: 0, mood: 'asleep', text: 'Everything is used up. Buddy is asleep.' };
+  if (!best.room) return { level: 0, mood: 'asleep', text: 'All limits used up' };
   if (worst.room <= 100 - warnAt) return { level: best.room, mood: 'worried', text: worst.room ? `${worst.t.name} is running low: ${worst.room}% left` : `${worst.t.name} is used up. ${best.t.name} has ${best.room}% left` };
-  return { level: best.room, mood: 'happy', text: best.room >= 50 ? 'Plenty left' : 'Getting lower, but fine' };
+  return { level: best.room, mood: 'happy', text: best.room >= 50 ? 'Plenty left' : 'Enough left' };
 }
 
 // The logo's shapes, with the liquid at `level` percent and a face to match.
@@ -158,4 +244,4 @@ function serviceState(tool, summary) {
   return { state, text: STATE_TEXT[state], ok: state === 'operational', down: STATES.indexOf(state) >= 3 };
 }
 
-module.exports = { weigh, sizeOf, note, noteOwn, savings, prune, whereItWent, folderShares, dailyBudget, mood, buddySvg, serviceState };
+module.exports = { weigh, sizeOf, note, noteOwn, noteCoach, tips, chatOf, chatShares, planFit, switchTo, savings, prune, whereItWent, folderShares, dailyBudget, mood, buddySvg, serviceState };

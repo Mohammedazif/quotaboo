@@ -64,6 +64,35 @@ Every reply carries the whole chat with it, so long chats use up limits faster. 
 - Claude takes 100K to 1000K and begins about 33K before the size you set. Codex takes 50K to 1000K.
 - QuotaBoo writes the tool's own setting: `autoCompactWindow` in `~/.claude/settings.json`, or `model_auto_compact_token_limit` in `~/.codex/config.toml`. It saves a copy of the file first. **As set in Claude** or **As set in Codex** puts back what was there before, and so does `setup.js --remove`.
 
+## Switching, costs and saving tips
+
+- **Switch alert:** when a limit reaches your second alert level (95%) and another AI has at least 20% left, VS Code offers **Continue in …**. Notes go to the other company only if you click it.
+- **Cost per chat:** the Chats tab shows how much of your week each chat took, closed ones and subagents included. This is an estimate.
+- **Ways to use less:** tips from your last 14 days, on Overview and once a week.
+- **Best time to start** and the **plan check** are in the Usage tab. The plan check needs four finished weeks.
+- **Weekly picture:** in the Usage tab. It shows totals only, without folder or chat names.
+
+## Searching old chats
+
+**Chats > Search chats** looks through your requests, the replies and chat names in Claude, Codex and Grok. Newest chats show first, as they are found. No copy or index is kept. **Keep notes of old Claude chats** (off by default) saves short notes, with parts of what was said, in `~/.local/share/quotaboo/kept` before Claude Code deletes a chat. Those notes are never deleted automatically.
+
+## Export and import
+
+- **Export…** (Chats, a folder, or a search result) saves chats as one `.tar.gz`: short notes, or notes and full chats. Project files can go with them, without Git history, ignored files, `.env` and key files.
+- **Import…** opens that file on any computer with QuotaBoo and lets you continue a chat in Claude, Codex or Grok. Project files go into a new folder; nothing is overwritten. Imported chats are kept in `~/.local/share/quotaboo/imported` and show up in Search chats.
+- **Another folder:** choose **Change folder…** in **Continue in…**.
+- Notes remove known password formats but can miss some. Full chats are saved as they are. Check a file before you share it, and import only files you trust.
+
+## Windows and macOS
+
+The VS Code extension is written for all three systems. The desktop widget and panel icon need Linux with Cinnamon. On Windows and macOS:
+
+- **Clean up** can't tell what is in use, so it deletes nothing.
+- Codex chats count as open when they were used in the last 30 minutes.
+- Alerts inside Claude Code and Codex need Node.js. On Windows, new chats open in PowerShell.
+
+`install.sh` is for Linux. Elsewhere, package the extension with `npx @vscode/vsce package --allow-missing-repository --skip-license` and install the `.vsix` file. A setup page opens the first time and asks before it changes any settings of Claude Code or Codex.
+
 ## The dashboard
 
 - **Overview:** what is left of each limit, everything that needs attention in one list, the limits in detail and the chats that are working now.

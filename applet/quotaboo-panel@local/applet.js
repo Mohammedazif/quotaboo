@@ -126,7 +126,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         let value = new St.BoxLayout({ style: 'spacing: 8px;' });
         if (compact && !l.idle && l.resetShort) value.add(this._label(l.resetShort, 'font-size: 90%;', true), { y_fill: false, y_align: St.Align.MIDDLE });
         value.add_child(this._label((l.level ? '⚠ ' : '') + Math.round(l.percent) + '%', 'font-weight: bold;'));
-        this._row(group, this._label(compact && l.short === '5h' ? '5h' : l.label), value);
+        this._row(group, this._label(compact && l.short === '5h' ? '5h' : l.name || l.label), value);
         let track = new St.BoxLayout({ width: px(WIDTH), height: px(7), style: 'background-color: rgba(128,128,128,0.3); border-radius: 4px;' });
         if (p > 0) track.add_child(new St.Widget({ width: Math.max(px(7), px(WIDTH * p / 100)), height: px(7), style: `background-color: ${color}; border-radius: 4px;` }));
         group.add_child(track);
@@ -147,7 +147,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         this._items.destroy_all_children();
         for (let [text, color] of parts) this._showText(text, color);
         if (!parts.length) this._showText('AI');
-        this.set_applet_tooltip(`5h = current 5-hour session, wk = this week. Updated ${data.updatedLabel}`);
+        this.set_applet_tooltip(`5h = 5-hour limit, wk = weekly limit. Updated ${data.updatedLabel}`);
         if (!this._step) this._renderHome(data); // a refresh must not interrupt a choice
     }
 
@@ -196,7 +196,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         } else if (step.done) {
             say(step.done);
         } else if (!step.chat) {
-            say('Which chat do you want to continue?', 'font-weight: bold;');
+            say('Select a chat to continue', 'font-weight: bold;');
             for (let s of data.sessions.filter(s => this['opt_show_' + s.tool])) {
                 let size = s.context ? `, ${Math.round(s.context / 1000)}K` : '';
                 add((s.long ? '⚠ ' : '') + s.name, `${data.tools[s.tool].name} in ${s.folder}${size}, ${s.busy ? 'working now' : s.lastLabel}`, () => this._go({ chat: s }));
@@ -204,16 +204,16 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             if (!count) say('No open chats found.', '', true);
         } else if (!step.to) {
             say(`Continue "${step.chat.name}" in`, 'font-weight: bold;');
-            say(step.chat.busy ? '⚠ This chat is still working. Let it finish first, or both may change the same files.' : 'The current chat stays as it is.', 'font-size: 90%;', !step.chat.busy);
-            if (step.chat.pid) add('Compact this chat', 'Stay in it, with a summary as history', () => this._handoff({ compact: step.chat }, 'Finding that chat…', { chat: step.chat }, r => this._go({ done: r.text })));
+            say(step.chat.busy ? '⚠ This chat is still running. Let it finish first.' : 'The current chat is kept.', 'font-size: 90%;', !step.chat.busy);
+            if (step.chat.pid) add('Compact this chat', 'Shorten it with a summary', () => this._handoff({ compact: step.chat }, 'Finding chat…', { chat: step.chat }, r => this._go({ done: r.text })));
             for (let id in data.tools) {
                 let t = data.tools[id];
                 if (t.bin) add(t.name + (id === step.chat.tool ? '' : ` (notes go to ${data.company[id]})`), t.room, () => this._models(step.chat, id));
             }
             back = {};
         } else {
-            say(`Which ${data.tools[step.to].name} model?`, 'font-weight: bold;');
-            add('Your usual model', '', () => this._start(step, ''));
+            say(`Select a ${data.tools[step.to].name} model`, 'font-weight: bold;');
+            add('Default model', '', () => this._start(step, ''));
             for (let m of step.models) add(m.label, '', () => this._start(step, m.id));
             back = { chat: step.chat };
         }
@@ -238,19 +238,19 @@ class QuotaBooApplet extends Applet.TextIconApplet {
                 if (this._step !== step) return; // cancelled
                 let result = null;
                 try { result = JSON.parse(out); } catch (e) { /* the message below says why */ }
-                if (result) done(result); else fail(err.trim().split('\n')[0] || 'That did not work.');
+                if (result) done(result); else fail(err.trim().split('\n')[0] || 'Something went wrong.');
             });
         } catch (e) { fail(e.message); }
     }
 
     _models(chat, to) {
         let name = this._data.tools[to].name;
-        this._handoff({ models: to }, `Looking up ${name} models…`, { chat }, offer => this._go(offer.signedOut
+        this._handoff({ models: to }, `Loading ${name} models…`, { chat }, offer => this._go(offer.signedOut
             ? { error: `You are signed out of ${name}. Run "${to} login" in a terminal, then try again.`, back: { chat } } : { chat, to, models: offer.models }));
     }
 
     _start({ chat, to }, model) {
-        this._handoff({ start: { tool: chat.tool, id: chat.id, name: chat.name, busy: chat.busy, cwd: chat.path, to, model } }, 'Making notes and opening the new chat…', { chat }, () => this.menu.close());
+        this._handoff({ start: { tool: chat.tool, id: chat.id, name: chat.name, busy: chat.busy, cwd: chat.path, to, model } }, 'Opening new chat…', { chat }, () => this.menu.close());
     }
 
     // Read from the file each time, so a change made in VS Code shows as soon as the popup opens.

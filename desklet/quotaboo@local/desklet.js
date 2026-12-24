@@ -70,7 +70,7 @@ class QuotaBooDesklet extends Desklet.Desklet {
                     let [, out] = p.communicate_utf8_finish(res);
                     this._data = JSON.parse(out);
                     this._render(this._data);
-                } catch (e) { this._message('Could not read usage'); global.logError(e); }
+                } catch (e) { this._message('Couldn't load usage'); global.logError(e); }
                 this._schedule();
             });
         } catch (e) { this._message(e.message); this._schedule(); }
@@ -108,13 +108,13 @@ class QuotaBooDesklet extends Desklet.Desklet {
             if (!live.length) this._line('No current limit data', '', 'color: #9c9c9c;');
             for (let l of live) {
                 let p = Math.min(100, l.percent);
-                this._line(l.label, Math.round(l.percent) + '%' + (l.level ? ' ⚠' : ''), 'color: #cccccc;');
+                this._line(l.name || l.label, Math.round(l.percent) + '%' + (l.level ? ' ⚠' : ''), 'color: #cccccc;');
                 let track = new St.BoxLayout({ width: px(this.opt_width), height: px(6), style: 'background-color: rgba(255,255,255,0.15); border-radius: 3px;' });
                 if (p > 0) track.add_child(new St.Widget({ width: Math.max(3, px(this.opt_width * p / 100)), height: px(6), style: `background-color: ${l.level === 'urgent' ? '#dc3c3d' : l.level ? '#fbb315' : COLORS[id]}; border-radius: 3px;` }));
                 this._box.add_child(track);
             }
             if (this.opt_show_budget) for (let l of live) if (l.budget) this._line('Today', `${l.budget.used}% of ${l.budget.budget}% budget`, l.budget.over ? 'color: #fbb315;' : 'color: #cccccc;');
-            if (this.opt_show_forecast) for (let l of live) if (l.forecast && l.forecast.over) this._line('⚠ ' + l.label + ': ' + l.forecast.text.replace('At this pace, r', 'r'), '', 'color: #fbb315;');
+            if (this.opt_show_forecast) for (let l of live) if (l.forecast && l.forecast.over) this._line('⚠ ' + (l.name || l.label) + ': ' + l.forecast.text.replace('R', 'r'), '', 'color: #fbb315;');
             if (this.opt_show_offers) for (let x of t.extras) if (!x.none) this._line(x.label, x.value, 'color: #efefef;');
         }
         if (this.opt_show_advice && this.opt_show_claude && this.opt_show_codex && data.left) for (let l of data.left.lines) this._line(l.label, l.text, 'color: #cccccc;');

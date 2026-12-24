@@ -48,13 +48,13 @@ function confetti() {
 }
 
 function limitRow(id, l) {
-  const head = right => el('div', { className: 'row' }, el('span', {}, l.label), right);
+  const head = right => el('div', { className: 'row' }, el('span', {}, l.name || l.label), right);
   if (l.expired) return el('div', {}, head(el('span', { className: 'muted' }, 'no current reading')), el('p', { className: 'muted small' }, `Last window ended ${l.resetLabel}`));
-  if (l.idle) return el('div', {}, head(el('b', { className: 'num' }, '0% used')), el('div', { className: 'track' }), el('p', { className: 'muted small' }, 'Not started. The clock starts when you next use it.'));
+  if (l.idle) return el('div', {}, head(el('b', { className: 'num' }, '0% used')), el('div', { className: 'track' }), el('p', { className: 'muted small' }, 'Starts when you next use it'));
   const p = Math.min(100, l.percent);
   const level = l.level === 'urgent' ? ['var(--crit)', '⛔ '] : l.level ? ['var(--warn)', '⚠ '] : [color(id), ''];
   return el('div', {}, head(el('b', { className: 'num' }, `${level[1]}${Math.round(l.percent)}% used`)),
-    el('div', { className: 'track', role: 'meter', 'aria-valuenow': p, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': `${l.label} limit used` },
+    el('div', { className: 'track', role: 'meter', 'aria-valuenow': p, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': `${l.name || l.label} used` },
       el('div', { className: 'fill', style: { width: `${p}%`, background: level[0] } })),
     ...[l.resetLabel && `Resets ${l.resetLabel}`, l.forecast && l.forecast.text, l.budget && l.budget.text].filter(Boolean).map(x => el('p', { className: 'muted small' }, x)));
 }
@@ -71,7 +71,7 @@ function change(t) {
   const before = total(t.prev7);
   if (!before) return '';
   const p = Math.round((total(t.d7) - before) / before * 100);
-  return p ? `${p > 0 ? '▲' : '▼'} ${Math.abs(p)}% on previous 7` : 'same as previous 7';
+  return p ? `${p > 0 ? '▲' : '▼'} ${Math.abs(p)}% vs previous 7 days` : 'No change';
 }
 
 function toolCard(id, t) {
@@ -82,7 +82,7 @@ function toolCard(id, t) {
       el('div', { className: 'row' }, el('span', { className: 'muted' }, x.label), el(x.good ? 'b' : 'span', {}, x.value)),
       x.tip || x.hint ? el('div', { className: 'row small even' }, el('span', { className: 'muted' }, [x.tip, x.hint].filter(Boolean).join(' ')),
         x.canDismiss ? el('button', { className: 'link', onclick: () => vscode.postMessage({ resetUsed: x.key }) }, 'I used it') : null) : null]), planRow(id, t)),
-    el('p', { className: 'muted small foot' }, [t.service && t.service.ok && 'Service working normally', t.limitsAtLabel && `Limits checked ${t.limitsAtLabel}`, t.limitsError].filter(Boolean).join(' · ')));
+    el('p', { className: 'muted small foot' }, [t.service && t.service.ok && 'Service: working', t.limitsAtLabel && `Checked ${t.limitsAtLabel}`, t.limitsError].filter(Boolean).join(' · ')));
 }
 
 // Everything that needs a decision, in one place, most urgent first.
@@ -90,26 +90,40 @@ const SOON = 3 * 864e5;
 function attention(data, tools, sessions) {
   const out = [];
   const add = (text, label, onclick, kind = '⚠') => out.push(el('li', {}, el('span', { className: kind === '⚠' ? 'sign' : 'sign good', 'aria-hidden': 'true' }, kind), el('span', {}, text), label ? el('button', { className: 'link', onclick }, label) : null));
-  for (const [, t] of tools) if (t.service && !t.service.ok) add(`${t.name} is ${t.service.text}. This isn't your limit.`);
-  const limits = tools.flatMap(([, t]) => t.limits.filter(l => !l.expired && !l.idle).map(l => [t, l, `${t.name} ${l.short === '5h' ? '5h limit' : l.label.toLowerCase()}`]));
+  for (const [, t] of tools) if (t.service && !t.service.ok) add(`${t.name} is ${t.service.text}.`);
+  const limits = tools.flatMap(([, t]) => t.limits.filter(l => !l.expired && !l.idle).map(l => [t, l, `${t.name} ${(l.name || l.label).toLowerCase()}`]));
   for (const [, l, name] of limits) {
-    if (l.forecast && l.forecast.over) add(`${name}: ${l.forecast.text.replace(/^At this pace, /, '')} at this pace`);
+    if (l.forecast && l.forecast.over) add(`${name}: ${l.forecast.text.replace(/^R/, 'r')}`);
     else if (l.level) add(`${name} is ${Math.round(l.percent)}% used`);
   }
-  for (const [t, l] of limits) if (l.budget && l.budget.over) add(`${t.name} today: ${l.budget.used}% used, over the ${l.budget.budget}% daily budget`, 'Change', () => go('settings'));
+  for (const [t, l] of limits) if (l.budget && l.budget.over) add(`${t.name} today: ${l.budget.used}% used, daily budget is ${l.budget.budget}%`, 'Change', () => go('settings'));
+  if (data.move && tools.some(([id]) => id === data.move.from)) add(`${data.tools[data.move.from].name} is nearly used up. ${data.move.name} has ${data.move.left}% left.`, `Continue in ${data.move.name}`, () => vscode.postMessage('move'));
   if (data.left && !only && data.left.note) add(`${data.left.note}.`);
-  if (data.storage.disk && data.storage.disk.low) add(`Your disk is almost full: ${bytes(data.storage.disk.free)} free`, 'Clean up', openCleanup);
+  if (data.storage.disk && data.storage.disk.low) add(`Disk almost full: ${bytes(data.storage.disk.free)} free`, 'Clean up', openCleanup);
   const long = sessions.filter(s => s.long).length;
-  if (long) add(`${long} open chat${long === 1 ? ' is' : 's are'} very long, which uses up limits faster`, 'See chats', () => go('chats'));
+  if (long) add(`${long} long chat${long === 1 ? '' : 's'} using extra tokens`, 'See chats', () => go('chats'));
   for (const [, t] of tools) for (const x of t.extras) if (x.canDismiss && x.expiresAt - Date.now() < SOON) add(`${t.name} free reset: ${x.value}`, null, null, '★');
-  return section('Needs attention', null, out.length ? el('ul', { className: 'todo' }, ...out) : el('p', { className: 'muted' }, 'Nothing right now.'));
+  return section('Needs attention', null, out.length ? el('ul', { className: 'todo' }, ...out) : el('p', { className: 'muted' }, 'All good.'));
+}
+
+// Suggestions with the largest saving first, each with a way to act on it.
+function coachSection(data, tools) {
+  const tips = data.tips.filter(t => tools.some(([id]) => id === t.tool));
+  if (!tips.length || !data.settings.coach) return null;
+  const act = { compact: t => ['Turn on at 200K', () => vscode.postMessage({ autoCompact: t.tool, value: 200 })], chats: () => ['See chats', () => go('chats')], effort: t => (t.tool === 'claude' ? ['Copy /effort high', () => vscode.postMessage('copyEffort')] : null) };
+  return section('Saving tips', null, el('ul', { className: 'coach' }, ...tips.map(t => {
+    const button = act[t.action](t);
+    return el('li', {}, el('div', { className: 'row' }, el('b', {}, key(t.tool), t.title), el('span', { className: 'num' }, t.save ? `saves about ${t.save}%` : '')),
+      el('p', { className: 'muted small' }, t.text),
+      el('span', { className: 'links' }, button && el('button', { className: 'link', onclick: button[1] }, button[0]), el('button', { className: 'link', 'aria-label': `Hide: ${t.title}`, onclick: () => vscode.postMessage({ hideTip: t.id }) }, 'Hide')));
+  })), el('p', { className: 'muted small note' }, 'Estimates from your last 14 days.'));
 }
 
 function workingNow(sessions, folders) {
   const busy = sessions.filter(s => s.busy);
   return section('Working now', sessions.length ? el('button', { className: 'link', onclick: () => go('chats') }, `All ${sessions.length} open chats`) : null,
     busy.length ? table(['Chat', 'AI', 'Folder'], busy.slice(0, 5).map(s => [el('span', { className: 'clip', title: s.name }, s.name), who(s.tool), el('span', { title: s.path || '' }, s.folder)]), 3)
-      : el('p', { className: 'muted' }, folders.length ? `No chat is replying. Last worked in ${folders[0].name}, ${folders[0].lastLabel}.` : 'No chat is replying.'));
+      : el('p', { className: 'muted' }, folders.length ? `No active chats. Last folder: ${folders[0].name}, ${folders[0].lastLabel}.` : 'No active chats.'));
 }
 
 const tip = el('div', { className: 'tip small', hidden: '' });
@@ -159,6 +173,44 @@ const section = (title, button, ...body) => el('section', { className: 'card' },
 const showAll = (n, on, fn) => (n > ROWS ? el('button', { onclick: () => { fn(); render(); } }, on ? 'Show fewer' : `Show all ${n}`) : null);
 const who = id => el('span', {}, key(id), last.data.tools[id].name);
 
+// Search in every chat on this computer, newest first. Chats show up as they are found.
+let query = '';
+let results = null; // { query, items, total, searching } or { query, error }, null before the first search
+let searching = false;
+function searchSection(data) {
+  const start = () => { if (query.trim().length < 2) return; searching = query.trim(); results = null; vscode.postMessage({ search: query.trim() }); render(); };
+  const items = results && results.items ? results.items.filter(c => !only || c.tool === only) : [];
+  const status = searching ? `Searching…${items.length ? ` ${items.length} found` : ''}` : !results ? 'Searches on this computer only.'
+    : results.error ? `⚠ ${results.error}` : !items.length ? 'No matching chats.' : results.total > results.items.length ? `${results.items.length} best of ${results.total} chats:` : `${items.length} chat${items.length === 1 ? '' : 's'}:`;
+  return section('Search chats', null,
+    el('form', { className: 'line', role: 'search', onsubmit: e => { e.preventDefault(); start(); } },
+      el('input', { type: 'search', 'data-place': 'search', placeholder: 'Search, e.g. login page', 'aria-label': 'Words to find', value: query, oninput: e => { query = e.currentTarget.value; } }),
+      el('button', { type: 'submit' }, 'Search')),
+    el('p', { className: 'muted small note', role: 'status' }, status),
+    items.length ? el('ul', { className: 'found' }, ...items.map(c => {
+      const open = data.sessions.some(s => s.id === c.id);
+      return el('li', {}, el('div', { className: 'row' }, el('b', {}, key(c.tool), c.name), el('span', { className: 'muted small' }, [c.folder, c.label].filter(Boolean).join(' · '))),
+        el('p', { className: 'muted small' }, c.text),
+        el('span', { className: 'links' }, open ? el('span', { className: 'muted' }, 'Open now') : el('button', { className: 'link', onclick: () => vscode.postMessage({ reopen: c.id }) }, c.notes ? 'Show notes' : 'Open again'),
+          el('button', { className: 'link', onclick: () => vscode.postMessage({ continueChat: c.id }) }, 'Continue in…'),
+          c.notes ? null : el('button', { className: 'link', onclick: () => vscode.postMessage({ exportChat: c.id }) }, 'Export…')));
+    })) : null);
+}
+
+const moveSection = () => section('Export and import', null,
+  el('p', { className: 'muted small' }, 'Move chats and projects to another folder or computer.'),
+  el('div', { className: 'filter' }, el('button', { onclick: () => vscode.postMessage('exportChats') }, 'Export…'), el('button', { onclick: () => vscode.postMessage('importChats') }, 'Import…')));
+
+// What single chats took from this week's limit, closed ones included.
+function costSection(data, tools) {
+  const shown = tools.filter(([id]) => (data.costs[id] || []).length);
+  if (!shown.length) return null;
+  return section('Usage by chat, this week', null, el('div', { className: 'split' }, ...shown.map(([id, t]) => el('div', { className: 'where' }, el('p', { className: 'small' }, key(id), t.name),
+    ...data.costs[id].slice(0, 6).map(c => el('div', {}, el('div', { className: 'row small' }, el('span', { className: 'clip', title: `${c.name}${c.last ? `, last active ${c.last}` : ''}` }, c.name, c.folder ? el('span', { className: 'muted' }, ` ${c.folder}`) : null), el('b', { className: 'num' }, `${c.share}%`)),
+      el('div', { className: 'track thin' }, el('div', { className: 'fill', style: { width: `${Math.min(100, c.share)}%`, background: color(id) } }))))))),
+  el('p', { className: 'muted small note' }, 'Estimated share of your weekly limit.'));
+}
+
 function sessionSection(sessions) {
   if (!sessions.length) return section('Open chats', null, el('p', { className: 'muted' }, 'No chats are open.'));
   const big = sessions.filter(s => s.long).length;
@@ -167,15 +219,16 @@ function sessionSection(sessions) {
     const warn = s.long;
     return [el('span', { className: 'clip', title: s.name }, s.name), who(s.tool), el('span', { title: s.path || '' }, s.folder),
       s.context ? el(warn ? 'b' : 'span', {}, `${warn ? '⚠ ' : ''}${fmt(s.context)}${full ? ` (${Math.round(full * 100)}%)` : ''}`) : '–',
+      s.share === undefined ? '–' : s.share ? `${s.share}%` : '0%',
       s.busy ? el('b', {}, '● Working') : s.lastLabel,
       el('span', { className: 'links' },
         // Only Claude tells us which terminal a chat is in, and a short chat gains nothing.
-        s.pid && s.context >= 50e3 && el('button', { className: 'link', title: 'Stay in this chat, with its history replaced by a summary', onclick: () => vscode.postMessage({ compact: s.id }) }, 'Compact'),
-        el('button', { className: 'link', title: 'Start a new chat with notes from this one, in any tool or model', onclick: () => vscode.postMessage({ continueChat: s.id }) }, 'Continue in…'))];
+        s.pid && s.context >= 50e3 && el('button', { className: 'link', title: 'Shorten this chat with a summary', onclick: () => vscode.postMessage({ compact: s.id }) }, 'Compact'),
+        el('button', { className: 'link', title: 'Start a new chat with notes from this one', onclick: () => vscode.postMessage({ continueChat: s.id }) }, 'Continue in…'))];
   });
   return section(`Open chats (${sessions.length})`, showAll(sessions.length, allSessions, () => { allSessions = !allSessions; }),
-    table(['Chat', 'AI', 'Folder', 'Size', 'Last active', ''], rows, 3),
-    big ? el('p', { className: 'muted small note' }, `⚠ ${big} chat${big === 1 ? ' is' : 's are'} very long. Compact shortens the same chat; Continue in… moves the work to a new one. Both make your limits last longer.`) : null);
+    table(['Chat', 'AI', 'Folder', 'Size', 'Of your week', 'Last active', ''], rows, 3),
+    big ? el('p', { className: 'muted small note' }, `⚠ ${big} long chat${big === 1 ? '' : 's'}. Compact or continue in a new chat to save tokens.`) : null);
 }
 
 function folderDetail(f) {
@@ -188,9 +241,10 @@ function folderDetail(f) {
     el('div', { className: 'row muted small' }, el('span', {}, days[0]), el('span', {}, `Busiest day ${fmt(max)}`), el('span', {}, 'Today')),
     el('p', { className: 'small' }, models.map(([m, u]) => `${m} ${fmt(total(u))}`).join(' · ')),
     f.weekShare !== undefined && (!only || only === 'claude') ? el('p', { className: `small ${f.limit && f.limit.reached ? 'over' : ''}` },
-      `${f.limit && f.limit.reached ? '⚠ ' : ''}About ${f.weekShare}% of your Claude week${f.limit ? `, limit ${f.limit.percent}% (${f.limit.stop ? 'stops new prompts' : 'warns only'})` : ''}`) : null,
+      `${f.limit && f.limit.reached ? '⚠ ' : ''}About ${f.weekShare}% of your Claude week${f.limit ? `, limit ${f.limit.percent}% (${f.limit.stop ? 'blocks new prompts' : 'warning only'})` : ''}`) : null,
     el('div', { className: 'filter' },
       el('button', { onclick: () => vscode.postMessage({ openFolder: f.path }) }, 'Open in new window'),
+      f.name === 'Temporary files' ? null : el('button', { onclick: () => vscode.postMessage({ exportFolder: f.path }) }, 'Export…'),
       f.weekShare !== undefined && (!only || only === 'claude') ? el('button', { onclick: () => vscode.postMessage({ folderLimit: f.path }) }, f.limit ? 'Change weekly limit' : 'Set weekly limit') : null));
 }
 
@@ -206,18 +260,19 @@ function folderSection(folders) {
   }
   return section('Folders, last 30 days', showAll(folders.length, allFolders, () => { allFolders = !allFolders; }),
     table(['Folder', 'Used by', 'Today', '7 days', '30 days', 'Last active'], body, 2),
-    el('p', { className: 'muted small note' }, 'Numbers are tokens. Click a folder for its days, models and weekly limit.'));
+    el('p', { className: 'muted small note' }, 'Token counts. Click a folder for details.'));
 }
 
 function weekSection(tools, weeks) {
   const shown = tools.filter(([id]) => (weeks[id] || []).length);
   if (!shown.length) return '';
-  return section('Highest point of each week', null, el('div', { className: 'split' }, ...shown.map(([id, t]) => el('div', {},
+  return section('Weekly peaks', null, el('div', { className: 'split' }, ...shown.map(([id, t]) => el('div', {},
     el('p', { className: 'small' }, key(id), t.name),
     el('div', { className: 'weeks' }, ...weeks[id].map(w => el('div', { className: 'week small', title: `Week ending ${w.label}: ${w.peak}%${w.current ? ' so far' : ''}` },
       el('span', { className: 'num' }, `${w.peak}%`), el('div', { className: 'slot' }, el('div', { style: { height: `${Math.min(100, w.peak)}%`, background: color(id) } })),
       el('span', { className: 'muted' }, w.current ? 'Now' : w.label)))),
-    weeks[id].length < 3 ? el('p', { className: 'muted small' }, 'Builds up from now on.') : null))));
+    weeks[id].length < 3 ? el('p', { className: 'muted small' }, 'More weeks will appear over time.') : null,
+    t.fit ? el('p', { className: 'small note' }, `${t.fit.fit === 'tight' ? '⚠ ' : ''}${t.fit.text}`) : el('p', { className: 'muted small note' }, 'Plan check needs 4 full weeks.')))));
 }
 
 const KINDS = [['size', 'Chat length'], ['effort', 'Effort'], ['source', 'Started by'], ['branch', 'Git branch']];
@@ -240,10 +295,10 @@ function whereSection(tools) {
       el('div', {}, el('div', { className: 'row small' }, el('span', { className: 'clip', title: name }, name), el('b', { className: 'num' }, part(w / all))),
         el('div', { className: 'track thin' }, el('div', { className: 'fill', style: { width: `${w / all * 100}%`, background: 'var(--fg)', opacity: 0.55 } })))));
   };
-  return section('Where it went, last 30 days', null,
-    long >= 0.4 ? el('p', { className: 'note' }, el('b', {}, `${Math.round(long * 100)}% of your use came from chats over 100K tokens.`), ' Every reply reads the whole chat again, so starting a new chat for each task saves the most.') : null,
+  return section('Usage breakdown, last 30 days', null,
+    long >= 0.4 ? el('p', { className: 'note' }, el('b', {}, `${Math.round(long * 100)}% of usage came from chats over 100K tokens.`), ' Start a new chat for each task.') : null,
     el('div', { className: 'split' }, ...KINDS.map(block)),
-    el('p', { className: 'muted small note' }, 'Estimated from token types. The exact formula behind the limits is not published.'));
+    el('p', { className: 'muted small note' }, 'Estimates.'));
 }
 
 const hourName = h => `${h % 12 || 12} ${h < 12 ? 'am' : 'pm'}`;
@@ -256,7 +311,9 @@ function hourSection(tools) {
   const run = h => [0, 1, 2, 3].reduce((s, i) => s + sums[(h + i) % 24], 0);
   const best = sums.map((_, h) => h).reduce((a, b) => (run(b) > run(a) ? b : a));
   return section('Busy hours, last 30 days', null,
-    el('p', { className: 'note' }, `Busiest from ${hourName(best)} to ${hourName((best + 4) % 24)}: ${Math.round(run(best) / all * 100)}% of your use.`),
+    el('p', { className: 'note' }, `Busiest: ${hourName(best)} to ${hourName((best + 4) % 24)}: ${Math.round(run(best) / all * 100)}% of usage.`),
+    // A 5-hour window starts with the first message, so its reset can be placed in the middle of the busy hours.
+    tools.some(([, t]) => t.limits.some(l => l.short === '5h')) ? el('p', { className: 'small' }, el('b', {}, `Best time to start: about ${hourName((best + 21) % 24)}.`), ` Your 5-hour limit then resets around ${hourName((best + 2) % 24)}.`) : null,
     el('div', { className: 'hours', role: 'img', 'aria-label': `Use by hour of the day, busiest from ${hourName(best)} to ${hourName((best + 4) % 24)}` }, ...sums.map((v, h) =>
       el('div', { className: 'col', title: `${hourName(h)} to ${hourName((h + 1) % 24)}: ${Math.round(v / all * 100)}%` },
         ...tools.filter(([, t]) => t.hours[h]).map(([id, t]) => el('div', { className: 'seg', style: { height: `${t.hours[h] / max * 100}%`, background: color(id) } }))))),
@@ -267,8 +324,8 @@ const save = (key, value) => vscode.postMessage({ set: key, value });
 const bytes = n => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : n >= 1024 ** 2 ? `${Math.round(n / 1024 ** 2)} MB` : n > 0 ? 'under 1 MB' : '–');
 // No tool lets other programs read how much it keeps in the cloud. These are the rules the companies publish.
 const CLOUD = {
-  claude: ['Not shown by Anthropic', '30 days, or up to 5 years if you let Anthropic train on your chats', 'https://claude.ai/settings/data-privacy-controls', 'Privacy settings'],
-  codex: ['Shown only in ChatGPT', 'ChatGPT chats and files: until you delete them', 'https://chatgpt.com', 'ChatGPT > Settings > Storage'],
+  claude: ['Not shown by Anthropic', '30 days, or up to 5 years if training is allowed', 'https://claude.ai/settings/data-privacy-controls', 'Privacy settings'],
+  codex: ['Shown only in ChatGPT', 'Until you delete them', 'https://chatgpt.com', 'ChatGPT > Settings > Storage'],
   grok: ['Not known', 'Not known', 'https://grok.com', 'Grok settings'],
 };
 // The clean-up page: what can be deleted, what is in it, and what is still in use.
@@ -281,7 +338,7 @@ function openCleanup() { picked.clear(); lookAgain(); go('cleanup'); }
 function cleanupPage() {
   const page = (...body) => section('Clean up', el('div', { className: 'row' },
     el('button', { onclick: () => { lookAgain(); render(); } }, 'Check again'), el('button', { onclick: () => go('storage') }, 'Back to storage')), ...body);
-  if (!cleanup) return [page(el('p', { className: 'muted' }, 'Looking for leftovers and checking what is in use…'))];
+  if (!cleanup) return [page(el('p', { className: 'muted' }, 'Checking files…'))];
   if (cleanup.error) return [page(el('p', {}, `⚠ Could not check: ${cleanup.error}`))];
   const { items } = cleanup;
   const free = items.filter(i => !i.inUse);
@@ -290,14 +347,14 @@ function cleanupPage() {
   const chosen = free.filter(i => picked.has(i.id));
   const pick = (i, on) => { if (on) picked.add(i.id); else picked.delete(i.id); render(); };
   const rows = list => list.flatMap(i => [
-    [i.inUse ? el('span', { className: 'muted', title: 'In use, so it can\'t be chosen' }, '–') : el('input', { type: 'checkbox', 'aria-label': `Delete ${i.name}`, ...(picked.has(i.id) ? { checked: '' } : {}), ...(deleting ? { disabled: '' } : {}), onchange: e => pick(i, e.currentTarget.checked) }),
+    [i.inUse ? el('span', { className: 'muted', title: 'In use' }, '–') : el('input', { type: 'checkbox', 'aria-label': `Delete ${i.name}`, ...(picked.has(i.id) ? { checked: '' } : {}), ...(deleting ? { disabled: '' } : {}), onchange: e => pick(i, e.currentTarget.checked) }),
       el('button', { className: 'link', 'aria-expanded': opened.has(i.id), onclick: () => { if (!opened.delete(i.id)) opened.add(i.id); render(); } }, `${opened.has(i.id) ? '▾' : '▸'} ${i.name}`),
       bytes(i.bytes), i.when, i.inUse ? el('span', { className: 'muted' }, i.inUse) : el('b', {}, 'No')],
     ...(opened.has(i.id) ? [el('div', { className: 'inside small' },
       ...i.paths.slice(0, 5).map(p => el('p', {}, el('code', {}, p))),
       i.paths.length > 5 ? el('p', { className: 'muted' }, `and ${i.paths.length - 5} more places`) : null,
       el('p', {}, `${i.files.toLocaleString()} file${i.files === 1 ? '' : 's'}: ${i.parts.map(p => `${p.name} (${bytes(p.bytes)})`).join(', ')}${i.more ? `, and ${i.more} more` : ''}`),
-      i.repo ? el('p', { className: 'over' }, '⚠ Contains a code repository. Check it for work you haven\'t saved elsewhere.') : null,
+      i.repo ? el('p', { className: 'over' }, '⚠ Contains a Git repository. Check for unsaved work.') : null,
       el('button', { className: 'link', onclick: () => vscode.postMessage({ reveal: i.id }) }, 'Show in file manager'))] : []),
   ]);
   const group = (title, kind, hint) => {
@@ -306,14 +363,16 @@ function cleanupPage() {
       list.length ? el('div', { className: 'words clean' }, table(['', 'What', 'Size', 'Age', 'In use?'], rows(list))) : el('p', { className: 'muted' }, 'Nothing to clean up.'));
   };
   const all = free.filter(i => !only || i.tool === only);
+  const waiting = items.filter(i => /^Maybe\. Reload/.test(i.inUse || '') && (!only || i.tool === only));
   return [page(
-    el('p', {}, el('b', {}, `${bytes(size(all))} can be deleted now.`), ` Another ${bytes(size(items.filter(i => i.inUse && (!only || i.tool === only))))} is or may be in use, so it is kept.`),
+    el('p', {}, el('b', {}, all.length ? `${bytes(size(all))} can be deleted now.` : 'Nothing to delete right now.'), ` ${bytes(size(items.filter(i => i.inUse && (!only || i.tool === only))))} in use.`),
+    waiting.length ? el('p', { className: 'note' }, el('b', {}, `Reload all VS Code windows to free ${bytes(size(waiting))}.`), ' ', el('button', { className: 'link', onclick: () => vscode.postMessage('reloadWindow') }, 'Reload this window')) : null,
     el('div', { className: 'row start' },
       el('button', { ...(chosen.length && !deleting ? {} : { disabled: '' }), onclick: () => { deleting = true; vscode.postMessage({ cleanup: chosen.map(i => i.id) }); render(); } }, deleting ? 'Waiting…' : chosen.length ? `Delete ${chosen.length} selected (${bytes(size(chosen))})…` : 'Delete selected…'),
-      all.length ? el('button', { ...(deleting ? { disabled: '' } : {}), onclick: () => { const on = all.some(i => !picked.has(i.id)); for (const i of all) if (on) picked.add(i.id); else picked.delete(i.id); render(); } }, all.every(i => picked.has(i.id)) ? 'Select none' : 'Select all not in use') : null)),
-    group('Old versions', 'old', 'Left behind by updates. The newest version of each program stays.'),
-    group('Temporary files', 'temp', 'Made by the AI while it worked. If you reopen a chat later, its temporary files will be gone, but the chat itself stays.'),
-    el('p', { className: 'muted small note' }, 'Your chats, settings and projects are never listed here. Leftovers under 1 MB are left out, and so is data the tools would download again.')];
+      all.length ? el('button', { ...(deleting ? { disabled: '' } : {}), onclick: () => { const on = all.some(i => !picked.has(i.id)); for (const i of all) if (on) picked.add(i.id); else picked.delete(i.id); render(); } }, all.every(i => picked.has(i.id)) ? 'Select none' : 'Select all') : null)),
+    group('Old versions', 'old', 'The latest versions are kept.'),
+    group('Temporary files', 'temp', 'Your chats are kept.'),
+    el('p', { className: 'muted small note' }, 'Chats, settings and projects are never deleted. Items under 1 MB are hidden.')];
 }
 
 function storageTab({ tools, otherTemp, disk }) {
@@ -324,20 +383,44 @@ function storageTab({ tools, otherTemp, disk }) {
   return [
     disk ? section('Your disk', el('button', { onclick: openCleanup }, 'Clean up…'),
       el('p', {}, el('b', {}, `${disk.low ? '⚠ Almost full: ' : ''}${bytes(disk.free)} free`), ` of ${bytes(disk.total)}`),
-      el('div', { className: 'track disk', role: 'img', 'aria-label': `${rows.length === 1 ? rows[0][1] && last.data.tools[rows[0][0]].name : 'These AI tools'} use ${bytes(sum('total'))}, everything else ${bytes(disk.total - disk.free - sum('total'))}` },
+      el('div', { className: 'track disk', role: 'img', 'aria-label': `${rows.length === 1 ? rows[0][1] && last.data.tools[rows[0][0]].name : 'AI tools'} use ${bytes(sum('total'))}, other files ${bytes(disk.total - disk.free - sum('total'))}` },
         ...rows.map(([id, t]) => el('div', { style: { width: share(t.total), background: color(id) } })), el('div', { className: 'rest', style: { width: share(Math.max(0, disk.total - disk.free - sum('total'))) } })),
-      el('div', { className: 'legend small' }, ...rows.map(([id, t]) => el('span', {}, key(id), `${last.data.tools[id].name} ${bytes(t.total)}`)), el('span', {}, el('span', { className: 'key rest' }), `Everything else ${bytes(disk.total - disk.free - sum('total'))}`))) : null,
+      el('div', { className: 'legend small' }, ...rows.map(([id, t]) => el('span', {}, key(id), `${last.data.tools[id].name} ${bytes(t.total)}`)), el('span', {}, el('span', { className: 'key rest' }), `Other files ${bytes(disk.total - disk.free - sum('total'))}`))) : null,
     rows.length ? section('On this computer', disk ? null : el('button', { onclick: openCleanup }, 'Clean up…'),
       table(['AI', 'Temporary', 'Chats', 'Program', 'Old versions', 'Other', 'Total'], [
         ...rows.map(([id, t]) => [who(id), ...kinds.map(k => (k === 'total' ? el('b', {}, bytes(t[k])) : bytes(t[k])))]),
         ...(rows.length > 1 ? [['All', ...kinds.map(k => el('b', {}, bytes(sum(k))))]] : [])]),
-      el('p', { className: 'muted small note' }, `Temporary files are made while the AI works.${otherTemp && !only ? ` Another ${bytes(otherTemp)} in the temporary folder isn't named after an AI, but some of it may come from AI chats.` : ''}`)) : null,
+      el('p', { className: 'muted small note' }, otherTemp && !only ? `Other temporary files: ${bytes(otherTemp)}` : '')) : null,
     rows.length ? section('In the cloud', null,
       el('div', { className: 'words' }, table(['AI', 'Size', 'Kept for', 'See or delete'], rows.map(([id]) => [who(id), CLOUD[id][0], CLOUD[id][1], el('a', { href: CLOUD[id][2] }, CLOUD[id][3])]))),
-      el('p', { className: 'muted small note' }, 'None of these AIs gives other apps your cloud size, so QuotaBoo can\'t show it. Rules as published in December 2026.')) : null];
+      el('p', { className: 'muted small note' }, 'Cloud size isn\'t available to apps. Rules checked December 2026.')) : null];
 }
 
-function settingsPage({ settings: s, folderLimits, tools, autoCompact }) {
+// Shown once on a new computer, and later from the settings.
+function setupPage(data) {
+  const s = data.settings;
+  const found = Object.entries(data.tools);
+  const pick = (on, change, title, text) => el('label', {}, el('input', { type: 'checkbox', ...(on ? { checked: '' } : {}), onchange: e => change(e.currentTarget.checked) }), el('span', {}, el('b', {}, title), el('br'), el('span', { className: 'muted small' }, text)));
+  const hook = id => on => vscode.postMessage({ setUp: id, on });
+  const has = id => data.tools[id].installed;
+  return [
+    section('Welcome to QuotaBoo', el('button', { className: 'main', onclick: () => { vscode.postMessage('setupDone'); go('overview'); } }, 'Done'),
+      el('p', {}, 'Ready to use. The options below are optional.')),
+    section('Detected tools', null, table(['AI', 'Used here', 'Program'], found.map(([id, t]) => [who(id), t.installed ? 'Yes' : 'No', t.bin ? el('code', {}, t.bin) : el('span', { className: 'muted' }, 'Not found')]), 3),
+      found.some(([, t]) => t.installed && !t.bin) ? el('p', { className: 'muted small note' }, 'Live limits need the command-line program.') : null),
+    section('Privacy', null, el('ul', { className: 'plain' },
+      el('li', {}, 'Saves token counts, limits, dates, and model, folder and chat names on this computer.'),
+      el('li', {}, 'Checks limits with your existing Claude and Codex login. Uses no tokens.'),
+      el('li', {}, 'Chat notes are sent to another AI only when you choose Continue in…'))),
+    el('section', { className: 'card settings' }, el('h2', {}, 'Options'),
+      has('claude') ? pick(data.setup.claude, hook('claude'), 'Add to Claude Code', 'Alerts, status line, folder limits and /continue-in. Edits settings.json and saves a backup.') : null,
+      has('codex') ? pick(data.setup.codex, hook('codex'), 'Add to Codex', 'Alerts, status line and continue-in. Edits hooks.json and config.toml and saves a backup. Codex will ask for approval.') : null,
+      pick(s.status, v => save('status', v), 'Service status', 'Checks the public status pages every 5 minutes.'),
+      pick(s.keepNotes, v => save('keepNotes', v), 'Save notes from expiring Claude chats', 'Claude deletes chats after about 30 days. Notes include parts of the chat and stay on this computer.')),
+  ];
+}
+
+function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTips }) {
   const check = (key, ...label) => el('label', {}, el('input', { type: 'checkbox', ...(s[key] ? { checked: '' } : {}), onchange: e => save(key, e.currentTarget.checked) }), el('span', {}, ...label));
   const number = (key, name, unit = '%') => el('span', { className: 'field' }, el('input', { type: 'number', value: s[key] ?? '', 'aria-label': name, onchange: e => save(key, e.currentTarget.value === '' ? null : Number(e.currentTarget.value)) }), unit);
   const select = (name, value, options, onchange) => el('select', { 'aria-label': name, onchange: e => onchange(e.currentTarget.value) }, ...options.map(([v, label]) => el('option', { value: v, ...(v === value ? { selected: '' } : {}) }, label)));
@@ -350,44 +433,47 @@ function settingsPage({ settings: s, folderLimits, tools, autoCompact }) {
     const week = tools[id].limits.find(l => l.budget);
     return line(el('span', { className: 'name' }, key(id), name),
       select(`${name} daily budget`, s[k] === null ? 'auto' : 'own', [['auto', 'Automatic'], ['own', 'My own']], v => save(k, v === 'auto' ? null : Math.max(1, week ? week.budget.budget : 10))),
-      s[k] === null ? el('span', { className: 'muted' }, week ? `${week.budget.budget}% today` : 'No weekly limit reading yet') : el('span', {}, number(k, `${name} percent per day`), el('span', { className: 'muted' }, ' of the week, per day')));
+      s[k] === null ? el('span', { className: 'muted' }, week ? `${week.budget.budget}% today` : 'No weekly data yet') : el('span', {}, number(k, `${name} percent per day`), el('span', { className: 'muted' }, ' of weekly limit per day')));
   };
   const shorten = (id, name) => {
     const a = autoCompact[id];
     if (!a || !tools[id].bin) return null;
     const send = value => vscode.postMessage({ autoCompact: id, value });
     return line(el('span', { className: 'name' }, key(id), name),
-      select(`${name} automatic compacting`, a.at === null ? 'tool' : 'own', [['tool', `As set in ${name}`], ['own', 'At my own size']], v => send(v === 'tool' ? null : 200)),
+      select(`${name} automatic compacting`, a.at === null ? 'tool' : 'own', [['tool', `${name} default`], ['own', 'At my own size']], v => send(v === 'tool' ? null : 200)),
       a.at !== null && el('span', { className: 'field' }, el('input', { type: 'number', value: a.at, 'aria-label': `${name} compacts at, in thousands of tokens`, onchange: e => send(Number(e.currentTarget.value)) }), 'K tokens'),
       a.now && el('span', { className: 'muted small' }, a.now));
   };
   return [
-    hint('Saved as you change them. They apply to VS Code, the widget, the panel and Claude Code.'),
+    hint('Changes save automatically.'),
     el('div', { className: 'split' },
       group('Alerts',
-        part('Limits'), check('limits', 'A limit is filling up, or is back'),
-        line('First at', number('warnAt', 'First alert percent'), 'and again at', number('urgentAt', 'Second alert percent')), hint('Bars turn yellow and red at the same points.'),
-        check('budget', 'A day goes over its budget'),
-        check('unused', 'A lot of my week is unused on its last day'), line('Counts as a lot from', number('unusedLeft', 'Unused percent')),
-        check('resetReminders', 'A free reset is about to expire'),
-        part('Chats'), check('done', 'A reply is finished'), line('Only for replies that took at least', number('doneMinutes', 'Shortest reply in minutes', 'min')),
-        check('ask', 'Claude Code or Codex needs my answer'),
-        check('longChat', 'A chat gets very long'), line('Counts as long from', number('longChatAt', 'Long chat size in thousands of tokens', 'K tokens')),
-        part('Other'), check('status', 'Claude or Codex is down'), check('weekly', 'Summary of last week on Mondays')),
+        part('Limits'), check('limits', 'Limit is running low or has reset'),
+        line('First at', number('warnAt', 'First alert percent'), 'and again at', number('urgentAt', 'Second alert percent')), hint('Also sets the yellow and red bar levels.'),
+        check('budget', 'Daily budget exceeded'),
+        check('unused', 'Unused weekly limit before reset'), line('Alert when unused is at least', number('unusedLeft', 'Unused percent')),
+        check('resetReminders', 'Free reset expiring'),
+        check('switch', 'Suggest another AI when one runs low'),
+        part('Chats'), check('done', 'Reply finished'), line('Only if it took at least', number('doneMinutes', 'Shortest reply in minutes', 'min')),
+        check('ask', 'Claude or Codex needs your input'),
+        check('longChat', 'Long chat'), line('Alert from', number('longChatAt', 'Long chat size in thousands of tokens', 'K tokens')),
+        part('Other'), check('status', 'Service outage'), check('weekly', 'Weekly summary'), check('coach', 'Saving tips'), check('planCheck', 'Monthly plan check')),
       el('div', { className: 'stack' },
         group('Daily budget', budget('claude', 'Claude'), budget('codex', 'Codex'),
-          hint('Automatic shares what is left of your week evenly over the days until it resets.')),
-        group('Folder limits', folderLimits.length ? table(['Folder', 'Limit', 'Used', 'At the limit', ''], folderLimits.map(f => [el('span', { title: f.path }, f.name), `${f.percent}%`, `${f.used}%`, f.stop ? 'Stops new prompts' : 'Warns',
-          el('button', { className: 'link', onclick: () => vscode.postMessage({ folderLimit: f.path }) }, 'Change')])) : hint('No limits yet. A folder limit is a share of your Claude week.'),
+          hint('Automatic splits the remaining weekly limit across the days left.')),
+        group('Folder limits', folderLimits.length ? table(['Folder', 'Limit', 'Used', 'At the limit', ''], folderLimits.map(f => [el('span', { title: f.path }, f.name), `${f.percent}%`, `${f.used}%`, f.stop ? 'Block new prompts' : 'Warns',
+          el('button', { className: 'link', onclick: () => vscode.postMessage({ folderLimit: f.path }) }, 'Change')])) : hint('No folder limits yet.'),
           el('button', { onclick: () => vscode.postMessage('addFolderLimit') }, 'Add folder limit')),
         group('Appearance', line('Popup size', select('Popup size', s.popup, [['normal', 'Normal'], ['compact', 'Compact']], v => save('popup', v))),
-          hint('For the card over the VS Code status bar and the one on the panel icon. Compact shows only the limits and warnings.'),
-          check('party', 'Confetti when a new week starts'),
-          hint('Widget and panel icon: right-click them and choose Configure.')))),
-    group('Long chats', part('Shorten automatically'), shorten('claude', 'Claude'), shorten('codex', 'Codex'),
-      hint('At this size the tool replaces the chat\'s history with a summary, which loses some detail. 200K is a good start. Claude begins about 33K before the size you set. Below 150K, the extra summaries can use more than they save. Applies to chats you start or resume afterwards.'),
-      part('Continue in a new chat'), line('How much to bring along', select('Size of the notes', s.notesSize, [['short', 'Short, up to 6K tokens'], ['normal', 'Normal, up to 15K tokens'], ['long', 'Long, up to 22K tokens']], v => save('notesSize', v))),
-      hint('Notes are made on this computer without using tokens, and deleted after a week when you next continue a chat. The new chat reads them, so they go to the company behind the tool you pick. You can also type /continue-in in Claude Code, or continue-in without the slash in Codex.')),
+          hint('Compact shows only limits and warnings.'),
+          check('party', 'Confetti on weekly reset'),
+          hint('Desktop widget and panel: right-click > Configure.')),
+        group('Extras', check('keepNotes', 'Save notes from expiring Claude chats'), hint('Saved on this computer before Claude deletes the chat.'),
+          el('div', { className: 'filter' }, el('button', { onclick: () => go('setup') }, 'Open setup'), hiddenTips ? el('button', { onclick: () => vscode.postMessage('showTips') }, `Restore hidden tips (${hiddenTips})`) : null)))),
+    group('Long chats', part('Auto-compact'), shorten('claude', 'Claude'), shorten('codex', 'Codex'),
+      hint('Replaces older messages with a summary, so some detail is lost. 200K is recommended. Applies to new and resumed chats.'),
+      part('Continue in a new chat'), line('Notes size', select('Size of the notes', s.notesSize, [['short', 'Short, up to 6K tokens'], ['normal', 'Normal, up to 15K tokens'], ['long', 'Long, up to 22K tokens']], v => save('notesSize', v))),
+      hint('Notes are sent to the AI you choose. In a chat, type /continue-in (Claude) or continue-in (Codex).')),
   ];
 }
 
@@ -400,7 +486,7 @@ function render() {
   const { data, error } = last;
   hideTip();
   if (!data) {
-    if (error) app.replaceChildren(el('p', {}, `Could not read usage: ${error}`));
+    if (error) app.replaceChildren(el('p', {}, `Couldn't load usage: ${error}`));
     return;
   }
   if (data.party && data.party.key !== celebrated) {
@@ -409,7 +495,7 @@ function render() {
     confetti();
   }
   const installed = Object.entries(data.tools).filter(([, t]) => t.installed);
-  if (!installed.length) { app.replaceChildren(el('p', {}, 'No Claude Code, Codex or Grok data found on this computer.')); return; }
+  if (!installed.length) { app.replaceChildren(el('p', {}, 'No Claude, Codex or Grok data found.')); return; }
   const shown = installed.some(([, t]) => !t.dormant) ? installed.filter(([, t]) => !t.dormant) : installed;
   if (only && !shown.some(([id]) => id === only)) only = null;
   const tools = only ? shown.filter(([id]) => id === only) : shown;
@@ -417,7 +503,8 @@ function render() {
   const sessions = only ? data.sessions.filter(s => s.tool === only) : data.sessions;
   const pages = {
     overview: () => overviewTab(data, tools, sessions, folders),
-    chats: () => [sessionSection(sessions)],
+    chats: () => [sessionSection(sessions), costSection(data, tools), searchSection(data), moveSection()].filter(Boolean),
+    setup: () => setupPage(data),
     folders: () => [folderSection(folders)],
     usage: () => usageTab(data, tools),
     storage: () => storageTab(data.storage),
@@ -429,7 +516,7 @@ function render() {
   const place = document.activeElement && document.activeElement.dataset.place;
   app.replaceChildren(header(data, error, shown), tabs(sessions.length, data.storage.disk && data.storage.disk.low),
     el('div', { className: 'page', role: 'tabpanel', 'aria-label': view }, ...pages[view]()));
-  if (place) { const same = app.querySelector(`[data-place="${place}"]`); if (same) same.focus(); }
+  if (place) { const same = app.querySelector(`[data-place="${place}"]`); if (same) { same.focus(); if (same.type === 'search') same.setSelectionRange(same.value.length, same.value.length); } }
 }
 
 const TABS = [['overview', 'Overview'], ['chats', 'Chats'], ['folders', 'Folders'], ['usage', 'Usage'], ['storage', 'Storage'], ['settings', 'Settings']];
@@ -444,14 +531,14 @@ function tabs(chats, diskLow) {
   };
   return el('div', { className: 'tabs', role: 'tablist', 'aria-label': 'Dashboard', onkeydown: move }, ...TABS.map(([id, name]) =>
     el('button', { role: 'tab', 'aria-selected': String(id === current), 'data-place': `tab-${id}`, tabIndex: id === current ? 0 : -1, onclick: () => go(id) },
-      name, id === 'chats' && chats ? el('span', { className: 'muted' }, ` ${chats}`) : null, id === 'storage' && diskLow ? el('span', { title: 'Your disk is almost full' }, ' ⚠') : null)));
+      name, id === 'chats' && chats ? el('span', { className: 'muted' }, ` ${chats}`) : null, id === 'storage' && diskLow ? el('span', { title: 'Disk almost full' }, ' ⚠') : null)));
 }
 
 function header(data, error, shown) {
   return el('div', { className: 'row top' },
     el('div', {}, el('h1', {}, 'QuotaBoo'), el('p', { className: 'muted small' }, `Updated ${data.updatedLabel}${error ? ` · last refresh failed: ${error}` : ''}`)),
     el('div', { className: 'row' },
-      shown.length > 1 && view !== 'settings' ? el('div', { className: 'filter', role: 'group', 'aria-label': 'Show' },
+      shown.length > 1 && view !== 'settings' && view !== 'setup' ? el('div', { className: 'filter', role: 'group', 'aria-label': 'Show' },
         ...[[null, 'All'], ...shown.map(([id, t]) => [id, t.name])].map(([id, name]) => toggle(name, only === id, () => { only = id; openFolder = null; }))) : null,
       el('button', { onclick: e => { e.currentTarget.textContent = 'Refreshing…'; vscode.postMessage('refresh'); } }, 'Refresh')));
 }
@@ -466,11 +553,11 @@ function overviewTab(data, tools, sessions, folders) {
   return [
     el('div', { className: 'split lead' },
       el('section', { className: 'card hero' }, buddy(b), el('div', { className: 'left' },
-        el('h2', {}, data.party ? `A fresh week for ${data.party.name}!` : b.text),
-        table(['', '5h left', 'Week left'], tools.map(([id, t]) => [who(id), left(t, '5h'), left(t, 'wk')])))),
+        el('h2', {}, data.party ? `${data.party.name} weekly limit reset!` : b.text),
+        table(['', '5-hour left', 'Weekly left'], tools.map(([id, t]) => [who(id), left(t, '5h'), left(t, 'wk')])))),
       attention(data, tools, sessions)),
     el('div', { className: 'split' }, ...tools.map(([id, t]) => toolCard(id, t))),
-    workingNow(sessions, folders),
+    el('div', { className: 'split' }, coachSection(data, tools), workingNow(sessions, folders)),
   ];
 }
 
@@ -482,12 +569,48 @@ function savingsSection({ autoCompact }, tools) {
   const rows = list.map(([id]) => {
     const { at, savings: s } = autoCompact[id];
     const result = !s.on ? el('button', { className: 'link', onclick: () => go('settings') }, 'Turn on')
-      : s.change === null ? (s.before.replies < s.need ? 'Too few replies before to compare' : `Not enough replies yet (${s.after.replies} of ${s.need})`)
+      : s.change === null ? (s.before.replies < s.need ? 'Not enough earlier data' : `Collecting data (${s.after.replies} of ${s.need})`)
         : el('b', {}, s.change < 0 ? `${-s.change}% less` : s.change > 0 ? `${s.change}% more` : 'No change');
     return [who(id), at === null ? 'Off' : `${at}K`, each(s.before), s.on ? each(s.after) : '–', result];
   });
   return section('Auto-compact savings', null, table(['AI', 'Compacts at', 'Before', 'After', 'Result'], rows),
-    el('p', { className: 'muted small note' }, 'Estimated use per reply in your own chats, in input tokens: 14 days before you turned it on, and the latest 14 days since. While it is off, Before shows the last 14 days. Different work also changes these numbers.'));
+    el('p', { className: 'muted small note' }, 'Estimated tokens per reply, 14 days before and after turning it on.'));
+}
+
+// A picture of the last 7 days to share. It holds totals only: no folder, chat or account names.
+let picture = null; // the finished PNG
+const HEX = { claude: '#f07a3a', codex: '#4a9df5', grok: '#1fc09a' };
+function drawPicture(data, tools) {
+  const text = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+  const sum = u => u.input + u.output;
+  const list = tools.filter(([, t]) => sum(t.d7)).slice(0, 3);
+  const days = tools[0][1].daily.slice(-7).map((d, i) => ({ label: d.label, parts: list.map(([id, t]) => [id, sum(t.daily.slice(-7)[i])]) }));
+  const top = Math.max(1, ...days.map(d => d.parts.reduce((n, [, v]) => n + v, 0)));
+  const all = list.reduce((n, [, t]) => n + sum(t.d7), 0);
+  const best = days.reduce((a, b) => (b.parts.reduce((n, [, v]) => n + v, 0) > a.parts.reduce((n, [, v]) => n + v, 0) ? b : a));
+  const bars = days.map((d, i) => {
+    let y = 500;
+    return d.parts.map(([id, v]) => { const h = v / top * 250; y -= h; return `<rect x="${600 + i * 76}" y="${y}" width="46" height="${Math.max(0, h - 2)}" rx="5" fill="${HEX[id]}"/>`; }).join('') + `<text x="${623 + i * 76}" y="532" font-size="18" fill="#a9a2cf" text-anchor="middle">${text(d.label)}</text>`;
+  }).join('');
+  const rows = list.map(([id, t], i) => `<rect x="70" y="${392 + i * 48}" width="20" height="20" rx="6" fill="${HEX[id]}"/><text x="104" y="${410 + i * 48}" font-size="26" fill="#fff">${text(t.name)}</text><text x="480" y="${410 + i * 48}" font-size="26" font-weight="700" fill="#fff" text-anchor="end">${fmt(sum(t.d7))}</text>`).join('');
+  const face = data.buddy.all.svg.replace('width="200" height="200"', 'x="60" y="50" width="150" height="150"');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675" font-family="system-ui, -apple-system, 'Segoe UI', Ubuntu, sans-serif"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2c2358"/><stop offset="1" stop-color="#110d24"/></linearGradient></defs><rect width="1200" height="675" fill="url(#bg)"/>${face}`
+    + `<text x="235" y="118" font-size="44" font-weight="700" fill="#fff">My AI week</text><text x="235" y="160" font-size="24" fill="#a9a2cf">${text(days[0].label)} to ${text(days[6].label)}</text>`
+    + `<text x="70" y="310" font-size="92" font-weight="800" fill="#fff">${fmt(all)}</text><text x="70" y="350" font-size="24" fill="#a9a2cf">tokens, busiest on ${text(best.label)}</text>${rows}${bars}<text x="70" y="630" font-size="22" font-weight="700" fill="#fff">QuotaBoo</text><text x="185" y="630" font-size="22" fill="#a9a2cf">Know what's left</text></svg>`;
+  const img = new Image();
+  img.onload = () => {
+    const c = el('canvas', { width: 1200, height: 675 });
+    c.getContext('2d').drawImage(img, 0, 0);
+    picture = c.toDataURL('image/png');
+    render();
+    const box = app.querySelector('.picture');
+    if (box) box.scrollIntoView({ block: 'nearest' });
+  };
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+function pictureSection() {
+  return section('Weekly picture', el('div', { className: 'row' }, el('button', { onclick: () => vscode.postMessage({ picture: picture.split(',')[1] }) }, 'Save picture'), el('button', { onclick: () => { picture = null; render(); } }, 'Close')),
+    el('img', { className: 'picture', src: picture, alt: 'Your token use in the last 7 days, with Buddy' }), el('p', { className: 'muted small note' }, 'Totals only. No folder, chat or account names.'));
 }
 
 function usageTab(data, tools) {
@@ -499,22 +622,24 @@ function usageTab(data, tools) {
     return src.map(([n, u]) => `${n === 'cli' ? 'CLI' : 'Extension'} ${all ? Math.round(total(u) / all * 100) : 0}%`).join(', ') || '–';
   };
   return [
-    section('Tokens', el('div', { className: 'row' }, toggle('Include cached tokens', withCache, () => { withCache = !withCache; }), el('button', { onclick: () => vscode.postMessage('export') }, 'Export CSV')),
+    picture ? pictureSection() : null,
+    section('Tokens', el('div', { className: 'row' }, toggle('Include cached tokens', withCache, () => { withCache = !withCache; }), el('button', { onclick: () => vscode.postMessage('export') }, 'Export CSV'), el('button', { onclick: () => drawPicture(data, tools) }, 'Weekly picture')),
       table(['AI', 'Today', '7 days', 'Change', '30 days', 'Used in'], tools.map(([id, t]) => [who(id), el('b', {}, fmt(total(t.today))), el('b', {}, fmt(total(t.d7))), el('span', { className: 'muted' }, change(t).replace(' on previous 7', '')), el('b', {}, fmt(total(t.d30))), from(t)])),
-      el('p', { className: 'muted small note' }, 'On this computer only. Change compares the last 7 days with the 7 before.')),
+      el('p', { className: 'muted small note' }, 'This computer only.')),
     section('Tokens per day', toggle('Table', showTable, () => { showTable = !showTable; }),
       ...(showTable ? [table(['Day', ...tools.map(([, t]) => t.name)], days.map(([d, i]) => [d, ...tools.map(([, t]) => fmt(total(t.daily[i])))]))] : chart(tools))),
     whereSection(tools),
     savingsSection(data, tools),
     el('div', { className: 'split' }, hourSection(tools), weekSection(tools, data.limitWeeks)),
     section('Models, last 30 days', null,
-      models.length ? table(['Model', 'Input', 'Cached', 'Output'], models.map(({ id, m, u }) => [el('span', {}, key(id), m), fmt(u.input), fmt(u.cached), fmt(u.output)])) : el('p', { className: 'muted' }, 'No usage in this period.')),
-    ...(only ? [] : data.others).map(o => el('p', { className: 'muted small' }, `${o.name}: ${o.conversations} conversation${o.conversations === 1 ? '' : 's'} in 30 days, last ${o.lastLabel}. It keeps no readable token counts here.`)),
-  ];
+      models.length ? table(['Model', 'Input', 'Cached', 'Output'], models.map(({ id, m, u }) => [el('span', {}, key(id), m), fmt(u.input), fmt(u.cached), fmt(u.output)])) : el('p', { className: 'muted' }, 'No usage.')),
+    ...(only ? [] : data.others).map(o => el('p', { className: 'muted small' }, `${o.name}: ${o.conversations} conversation${o.conversations === 1 ? '' : 's'} in 30 days, last ${o.lastLabel}. Token counts unavailable.`)),
+  ].filter(Boolean);
 }
 
 addEventListener('message', e => {
   if (e.data.view) { view = e.data.view; remember(); }
+  if (e.data.search) { if (e.data.search.query !== searching) return; results = e.data.search; if (!results.searching) searching = false; }
   if (e.data.cleanup) { cleanup = e.data.cleanup; deleting = false; }
   if ('data' in e.data) last = e.data;
   // A refresh must not wipe a number that is being typed.

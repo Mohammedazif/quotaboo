@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 // Adds QuotaBoo's hooks and status line to Claude Code and Codex, and the /continue-in command to Claude Code.
-// --remove takes them out again.
+// --remove takes them out again. --only=claude or --only=codex leaves the other alone. --update changes only the tools
+// that already have them.
 // Everything else in those files is kept, and a copy is saved before any change.
 const fs = require('fs');
 const os = require('os');
@@ -10,11 +11,17 @@ const path = require('path');
 const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
 const FILE = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json');
 const BIN = path.join(DATA, 'claude-code');
-const command = f => `node "${path.join(BIN, f)}"`;
-const ours = c => typeof c === 'string' && c.includes(BIN);
+// Forward slashes work in every shell that Claude Code and Codex use on Windows.
+const slashes = s => s.split(path.sep).join('/');
+const command = f => `node "${slashes(path.join(BIN, f))}"`;
+const ours = c => typeof c === 'string' && slashes(c).includes(slashes(BIN));
 
+const CODEX = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const remove = process.argv.includes('--remove');
-if (remove) {
+const only = (process.argv.find(a => a.startsWith('--only=')) || '').slice(7);
+const has = file => { try { return slashes(fs.readFileSync(file, 'utf8').replace(/\\\\/g, '\\')).includes(slashes(BIN)); } catch { return false; } };
+const wanted = (tool, file) => (!only || only === tool) && (!process.argv.includes('--update') || has(file));
+if (remove && !only) {
   const { setCompact } = require(fs.existsSync(path.join(__dirname, 'compact.js')) ? './compact.js' : '../compact.js');
   for (const tool of ['claude', 'codex']) setCompact(tool, null);
 }
@@ -54,6 +61,10 @@ function setHooks(file, argument, events, more = () => {}) {
   return true;
 }
 
+if (wanted('claude', FILE)) claude();
+if (fs.existsSync(CODEX) && wanted('codex', path.join(CODEX, 'hooks.json'))) codex();
+
+function claude() {
 if (!setHooks(FILE, '', [['UserPromptSubmit'], ['Stop'], ['PreToolUse', 'AskUserQuestion'], ['Notification', 'permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input']], settings => {
   if (remove) { if (settings.statusLine && ours(settings.statusLine.command)) delete settings.statusLine; }
   else if (settings.statusLine && !ours(settings.statusLine.command)) console.log('You already have a Claude Code status line, so it was left as it is.');
@@ -74,10 +85,10 @@ if (existing !== null && !existing.includes('QuotaBoo')) console.log('You alread
 else if (remove) fs.rmSync(COMMAND, { force: true });
 else if (existing !== TEXT) { fs.mkdirSync(path.dirname(COMMAND), { recursive: true }); fs.writeFileSync(COMMAND, TEXT); console.log(`Added the /continue-in command: ${COMMAND}`); }
 
+}
 
-// Codex. It runs new hooks only after you approve them there.
-const CODEX = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-if (fs.existsSync(CODEX)) {
+// Codex runs new hooks only after you approve them there.
+function codex() {
   const changed = setHooks(path.join(CODEX, 'hooks.json'), ' codex', [['UserPromptSubmit'], ['Stop'], ['PermissionRequest']]);
   if (changed && !remove) console.log('Codex shows "Hooks need review" the next time it starts. Approve the three QuotaBoo hooks there, or later with /hooks.');
 

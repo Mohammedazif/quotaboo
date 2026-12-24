@@ -5,7 +5,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const shared = f => require(fs.existsSync(path.join(__dirname, f)) ? `./${f}` : `../${f}`);
 
 const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -17,8 +17,7 @@ const ASKS = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog
 const readJson = (f, other) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return other; } };
 
 function notify(title, body) {
-  spawn('notify-send', ['--urgency=normal', '--app-name=QuotaBoo', `--icon=${path.join(__dirname, 'logo.png')}`, title, body], { detached: true, stdio: 'ignore' })
-    .on('error', () => {}).unref();
+  shared('platform.js').notify(title, body, { logo: path.join(__dirname, 'logo.png'), leave: true });
 }
 
 function sessionName(id) {
@@ -51,7 +50,7 @@ function folderLimit(cwd) {
 const TYPED = TOOL === 'codex' ? /^\s*\/?continue-in((?:\s+\S+){0,4})\s*$/i : /^\s*\/continue-in(?:\s+([\s\S]*))?$/;
 const COMMAND = TOOL === 'codex' ? 'continue-in' : '/continue-in';
 async function continueIn(d, words) {
-  const { start, models, findBin, TOOLS } = require(fs.existsSync(path.join(__dirname, 'handoff.js')) ? './handoff.js' : '../handoff.js');
+  const { start, models, findBin, TOOLS } = shared('handoff.js');
   const [to = '', ...model] = words.toLowerCase().split(/\s+/).filter(Boolean);
   if (TOOLS[to]) return (await start({ tool: TOOL, id: d.session_id, name: sessionName(d.session_id) || path.basename(d.cwd || ''), cwd: d.cwd, to, model: model.join(' ') })).text;
   const { tools = {} } = readJson(path.join(DATA, 'latest.json'), {});
@@ -59,7 +58,7 @@ async function continueIn(d, words) {
     const offer = await models(t);
     return `  ${COMMAND} ${t}${tools[t] && tools[t].room ? `   (${tools[t].room})` : ''}${offer.signedOut ? '   (signed out)' : ''}${offer.models.length ? `\n      models: ${offer.models.map(m => m.id).join(', ')}` : ''}`;
   }));
-  return `${to ? `"${to}" is not one of the choices. ` : ''}Where do you want to continue this chat?\n${rows.join('\n')}\nAdd a model if you like, for example: ${COMMAND} claude sonnet\nOr stay in this chat and shorten it: /compact`;
+  return `${to ? `"${to}" isn't available. ` : ''}Continue this chat in:\n${rows.join('\n')}\nOptional model, example: ${COMMAND} claude sonnet\nTo shorten this chat: /compact`;
 }
 
 async function main(d) {
@@ -73,8 +72,8 @@ async function main(d) {
     if (typed) return { decision: 'block', reason: `QuotaBoo: ${await continueIn(d, typed[1] || '').catch(e => e.message)}`, ...(TOOL === 'claude' ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', suppressOriginalPrompt: true } } : {}) };
     const f = TOOL === 'claude' && folderLimit(d.cwd); // folder limits are a share of the Claude week
     if (f && f.limit.reached) {
-      const text = `QuotaBoo: ${f.name} has used about ${Math.round(f.weekShare)}% of your Claude week, and you set a limit of ${f.limit.percent}%.`;
-      if (f.limit.stop) return { decision: 'block', reason: `${text} To continue, change the limit in the QuotaBoo dashboard: Folders > ${f.name}.` };
+      const text = `QuotaBoo: ${f.name} used ${Math.round(f.weekShare)}% of your Claude weekly limit (folder limit ${f.limit.percent}%).`;
+      if (f.limit.stop) return { decision: 'block', reason: `${text} Change it in QuotaBoo > Folders > ${f.name}.` };
       return { systemMessage: text };
     }
     fs.mkdirSync(TURNS, { recursive: true, mode: 0o700 });
@@ -95,7 +94,7 @@ async function main(d) {
     try { if (Date.now() - fs.statSync(asked).mtimeMs < 20e3) return null; } catch { /* first time */ }
     fs.mkdirSync(TURNS, { recursive: true, mode: 0o700 });
     fs.writeFileSync(asked, '', { mode: 0o600 });
-    notify(`${NAME} needs your answer`, where());
+    notify(`${NAME} needs your input`, where());
   }
   return null;
 }

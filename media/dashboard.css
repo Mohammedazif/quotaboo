@@ -56,7 +56,7 @@ button.name { font-weight:600; color:var(--fg); text-align:left; } button.name:h
 .buddy.worried svg { animation-duration:1.4s; } .buddy.asleep svg { animation-duration:7s; opacity:.85; }
 @keyframes bob { 50% { transform:translateY(-4px); } }
 .where { display:grid; gap:6px; align-content:start; min-width:0; } .where .row { flex-wrap:nowrap; } .where .clip { max-width:none; white-space:nowrap; } .thin { height:4px; }
-.hours { display:flex; height:110px; margin-top:10px; border-bottom:1px solid var(--line); }
+.card:has(> .hours) { display:flex; flex-direction:column; } .hours { display:flex; flex:1 0 110px; margin-top:10px; border-bottom:1px solid var(--line); }
 .settings { display:grid; gap:9px; justify-items:start; align-content:start; } .settings h3 { margin-top:8px; } .settings label + .line { padding-left:22px; } .settings .scroll { width:100%; }
 .settings label { display:flex; gap:8px; align-items:center; cursor:pointer; } .settings input[type=checkbox] { margin:0; accent-color:var(--vscode-button-background); }
 .line { display:flex; align-items:center; gap:8px; flex-wrap:wrap; } .name { min-width:72px; } .field { display:inline-flex; align-items:center; gap:5px; }
@@ -76,3 +76,8 @@ button.name { font-weight:600; color:var(--fg); text-align:left; } button.name:h
 .card.stack { display:flex; flex-direction:column; gap:14px; } .foot { margin-top:auto; } .track.disk { height:12px; margin:8px 0; }
 .settings label + .line + p { padding-left:22px; }
 @media (max-width:520px) { body { padding:12px; } .hero { flex-direction:column; align-items:stretch; gap:8px; } .buddy { width:72px; height:72px; align-self:center; } .left { max-width:none; } .tabs button { padding:6px 8px; } }
+.coach,.found,.plain { list-style:none; margin:0; padding:0; display:grid; gap:12px; } .coach p,.found p { margin:3px 0; overflow-wrap:anywhere; } .plain { gap:6px; } .plain li { padding-left:14px; position:relative; } .plain li::before { content:'•'; position:absolute; left:0; }
+.found li + li { border-top:1px solid var(--line); padding-top:10px; }
+input[type=search] { font:inherit; flex:1; min-width:140px; max-width:420px; color:var(--vscode-input-foreground); background:var(--vscode-input-background); border:1px solid var(--vscode-input-border,var(--line)); border-radius:4px; padding:4px 8px; } input[type=search]:focus-visible { outline:1px solid var(--vscode-focusBorder); }
+.picture { display:block; width:100%; max-width:760px; height:auto; border-radius:8px; margin-top:8px; }
+button.main { background:var(--vscode-button-background); color:var(--vscode-button-foreground); }

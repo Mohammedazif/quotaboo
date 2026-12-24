@@ -1,0 +1,101 @@
+#!/usr/bin/env node
+'use strict';
+// Finds an old Claude, Codex or Grok chat by its words, and keeps short notes of Claude chats that are about
+// to be deleted. Chats are read when you search. No copy or index of them is made, except the notes, if you turn them on.
+const fs = require('fs');
+const path = require('path');
+const { DIRS, walk, readJson, dayTime, chatNames } = require('./collector.js');
+const { readChat, writeNotes, hide } = require('./handoff.js');
+
+const KEPT = path.join(DIRS.data, 'kept');
+const IMPORTED = path.join(DIRS.data, 'imported'); // chats from another computer or folder, written by transfer.js
+const DELETE_DAYS = 30; // Claude Code's own default
+const KEEP_AFTER = 7; // days before that, when notes are made
+const time = f => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
+
+// Every main chat on this computer, latest first. The chats of subagents are left out.
+function allChats() {
+  const from = (tool, files, id) => files.map(file => ({ tool, file, id: id(file), at: time(file) }));
+  return [
+    ...from('claude', walk(path.join(DIRS.claude, 'projects'), n => n.endsWith('.jsonl')).filter(f => !f.split(path.sep).includes('subagents')), f => path.basename(f, '.jsonl')),
+    ...from('codex', ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), n => n.endsWith('.jsonl'))), f => path.basename(f, '.jsonl').slice(-36)),
+    ...from('grok', walk(path.join(DIRS.grok, 'sessions'), n => n === 'chat_history.jsonl'), f => path.basename(path.dirname(f))),
+  ].sort((a, b) => b.at - a.at);
+}
+
+function snippet(text, words) {
+  const flat = text.replace(/\s+/g, ' ');
+  const i = Math.max(0, flat.toLowerCase().indexOf(words[0]) - 60);
+  return `${i ? '…' : ''}${flat.slice(i, i + 200)}${i + 200 < flat.length ? '…' : ''}`;
+}
+
+// How well a chat fits: 3 the name has every word, 2 one message has, 1 the chat as a whole has, 0 no.
+function match(name, texts, words) {
+  const has = (t, w) => t.toLowerCase().includes(w);
+  const all = t => words.every(w => has(t, w));
+  const best = texts.find(all);
+  if (all(name)) return { score: 3, text: best || texts[0] || '' };
+  if (best) return { score: 2, text: best };
+  return words.every(w => has(name, w) || texts.some(t => has(t, w))) ? { score: 1, text: texts.find(t => words.some(w => has(t, w))) || '' } : { score: 0 };
+}
+
+// Newest first. onFound gets each chat as soon as it is found; the result keeps the best ones if there are too many.
+function search(query, tool = null, max = 50, onFound = () => {}) {
+  const words = String(query).toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+  if (!words.length || words.join('').length < 2) throw new Error('Type at least two letters');
+  const names = chatNames();
+  const found = [];
+  const add = c => { found.push({ ...c, label: dayTime(c.at) }); onFound(found[found.length - 1]); };
+  const seen = new Set();
+  for (const c of allChats()) {
+    if (tool && c.tool !== tool) continue;
+    seen.add(`${c.tool}-${c.id}`);
+    let chat;
+    try { chat = readChat(c.tool, c.file); } catch { continue; }
+    if (!chat.turns.length || chat.sub) continue;
+    const texts = [...chat.turns].reverse().flatMap(t => [t.ask, t.reply]).concat(chat.summary).filter(Boolean);
+    const name = names[c.id] || texts[texts.length - (chat.summary ? 2 : 1)].replace(/\s+/g, ' ').slice(0, 60);
+    const m = match(name, texts, words);
+    if (m.score) add({ ...c, name: hide(name), score: m.score, path: chat.cwd, folder: path.basename(chat.cwd || ''), text: snippet(hide(m.text), words) });
+  }
+  // Notes of chats that are gone by now, or were imported.
+  for (const f of [...walk(IMPORTED, n => n.endsWith('.md')), ...walk(KEPT, n => n.endsWith('.md'))]) {
+    const [, from, id] = /^(claude|codex|grok)-(.+)\.md$/.exec(path.basename(f)) || [];
+    if (!id || (tool && tool !== from) || seen.has(`${from}-${id}`)) continue;
+    seen.add(`${from}-${id}`);
+    const text = fs.readFileSync(f, 'utf8');
+    const line = k => (new RegExp(`^- ${k}: (.*)$`, 'm').exec(text) || [])[1] || '';
+    const m = match(line('Chat'), [text], words);
+    if (m.score) add({ tool: from, id, file: f, notes: true, at: time(f), name: line('Chat'), score: m.score, path: line('Folder'), folder: path.basename(line('Folder')), text: snippet(text, words) });
+  }
+  const best = [...found].sort((a, b) => b.score - a.score || b.at - a.at).slice(0, max);
+  return { total: found.length, items: best.sort((a, b) => b.at - a.at) };
+}
+
+// Notes for Claude chats that Claude Code will delete within a week, or sooner if you set it so there.
+function keepNotes(now = Date.now()) {
+  const days = readJson(path.join(DIRS.claude, 'settings.json'), {}).cleanupPeriodDays;
+  const limit = Number.isFinite(days) && days > 0 ? days : DELETE_DAYS;
+  const names = chatNames();
+  let made = 0;
+  for (const c of allChats()) {
+    const target = path.join(KEPT, `claude-${c.id}.md`);
+    if (c.tool !== 'claude' || now - c.at < Math.max(0, limit - KEEP_AFTER) * 864e5 || time(target) >= c.at) continue;
+    try {
+      const chat = readChat('claude', c.file);
+      if (!chat.turns.length) continue;
+      writeNotes(target, { tool: 'claude', name: names[c.id] || chat.turns[0].ask.slice(0, 60), log: null, chat, size: 'short' });
+      fs.utimesSync(target, new Date(c.at), new Date(c.at));
+      made++;
+    } catch { /* unreadable */ }
+  }
+  return { made };
+}
+
+module.exports = { search, keepNotes, match, allChats, KEPT, IMPORTED };
+if (require.main === module) {
+  // Written at once, because reading chats keeps this process busy until the end.
+  const line = o => fs.writeSync(1, `${JSON.stringify(o)}\n`);
+  try { const a = JSON.parse(process.argv[2] || '{}'); line(a.keep ? keepNotes() : search(a.query, a.tool, 50, a.live ? c => line({ found: c }) : undefined)); }
+  catch (e) { console.error(e.message); process.exitCode = 1; }
+}

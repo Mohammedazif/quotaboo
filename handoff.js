@@ -7,9 +7,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const net = require('net');
-const { execFile, spawn } = require('child_process');
+const { execFile } = require('child_process');
 const { readSettings } = require('./settings.js');
-const { DIRS, walk, readLines, findBin, readJson, dayTime } = require('./collector.js');
+const { DIRS, walk, readLines, readJson, dayTime } = require('./collector.js');
+const { findBin, launch, ancestors, socketOf, quote, callOf, openTerminal } = require('./platform.js');
 
 const DIR = path.join(DIRS.data, 'handoffs');
 const SIZES = { short: 24e3, normal: 60e3, long: 90e3 }; // characters, about four to a token
@@ -84,6 +85,7 @@ function readCodex(file, r) {
     const p = d && d.payload;
     if (!p) return;
     if (p.cwd) r.chat.cwd = r.chat.cwd || p.cwd;
+    if (p.source && typeof p.source === 'object') r.chat.sub = true; // started by another chat
     if (p.git && p.git.branch) r.chat.branch = p.git.branch;
     const it = p.item;
     if (!it) return;
@@ -128,7 +130,7 @@ function notes({ tool, name, log, chat, size, busy }) {
   const last = turns[turns.length - 1];
   const out = [`# Notes from an earlier ${TOOLS[tool]} chat`, '',
     ...[['Chat', name], ['Folder', chat.cwd], ['Git branch', chat.branch], ['Last request', last.at && dayTime(Date.parse(last.at))], ['Full log', log]].filter(([, v]) => v).map(([k, v]) => `- ${k}: ${v}`), '',
-    'These notes are background, so the work can carry on in a new chat. The requests below were made in the earlier chat and most are finished: do not do them again. Files may have changed since, so check them before relying on anything here. Long messages were shortened. If something essential is missing, search the full log for it, but do not read all of it.', '',
+    `These notes are background, so the work can carry on in a new chat. The requests below were made in the earlier chat and most are finished: do not do them again. Files may have changed since, so check them before relying on anything here. Long messages were shortened.${log ? ' If something essential is missing, search the full log for it, but do not read all of it.' : ''}`, '',
     '## Where it stopped', '', '**Last request:**', '', cut(last.ask, room * 0.1), '',
     last.reply ? (busy ? '**Last message so far. The chat was still working on this:**' : '**Last reply:**') : '**There was no reply yet, so this request is still open.**', '', ...(last.reply ? [cut(last.reply, room * 0.2), ''] : [])];
   const length = a => a.join('\n').length;
@@ -157,20 +159,30 @@ function notes({ tool, name, log, chat, size, busy }) {
   return [...out, ...(recent.length ? ['## Before that', '', ...recent] : []), ...fileList, ...(earlier.length ? ['## Earlier requests, oldest first', '', ...earlier, ''] : []), ...summary].join('\n');
 }
 
+function readChat(tool, log) {
+  const r = reader();
+  ({ claude: readClaude, codex: readCodex, grok: readGrok })[tool](log, r);
+  return r.chat;
+}
+function writeNotes(file, { tool, name, log, chat, size, busy }) {
+  const text = notes({ tool, name: clean(name).replace(/\s+/g, ' '), log, chat, size, busy });
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, text, { mode: 0o600 });
+  return text;
+}
+
 function handoff({ tool, id, name, size, busy }) {
   const log = TOOLS[tool] && findLog(tool, String(id));
   if (!log) throw new Error('The log of this chat was not found.');
-  const r = reader();
-  ({ claude: readClaude, codex: readCodex, grok: readGrok })[tool](log, r);
+  const r = { chat: readChat(tool, log) };
   if (!r.chat.turns.length) throw new Error('This chat has no messages yet.');
   fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
   for (const n of fs.readdirSync(DIR)) {
     const f = path.join(DIR, n);
     try { if (Date.now() - fs.statSync(f).mtimeMs > 7 * 864e5) fs.rmSync(f); } catch { /* gone */ }
   }
-  const text = notes({ tool, name: clean(name).replace(/\s+/g, ' '), log, chat: r.chat, size, busy });
   const file = path.join(DIR, `${tool}-${String(id).slice(0, 13)}-${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}.md`);
-  fs.writeFileSync(file, text, { mode: 0o600 });
+  const text = writeNotes(file, { tool, name, log, chat: r.chat, size, busy });
   return { file, cwd: r.chat.cwd, tokens: Math.round(text.length / 4), requests: r.chat.turns.length };
 }
 
@@ -183,16 +195,16 @@ async function models(tool) {
   }
   const bin = findBin('grok');
   if (tool !== 'grok' || !bin) return { models: [] };
-  const text = await new Promise(resolve => { execFile(bin, ['models'], { timeout: 15e3 }, (e, stdout, stderr) => resolve(`${stdout}\n${stderr}`)).stdin.end(); });
+  const text = await new Promise(resolve => { execFile(...launch(bin, ['models'], { timeout: 15e3 }), (e, stdout, stderr) => resolve(`${stdout}\n${stderr}`)).stdin.end(); });
   return { signedOut: /not (authenticated|signed in|logged in)/i.test(text), models: [...text.matchAll(/^\s+[*-]\s+(\S+)/gm)].map(m => ({ id: m[1], label: m[1] })) };
 }
 
-const quote = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // The command that opens the new chat. The question comes first, because --add-dir takes every word after it.
-function command({ tool, bin, model, file }) {
-  if (model && !/^[\w.:/[\]-]+$/.test(model)) throw new Error('That model name has characters that are not allowed.');
-  const ask = `Read all of ${file}. It holds notes from my earlier chat. Then tell me in a few lines where things stand and what is still open, and wait for my next message. Don't start any work yet.`;
-  return [quote(bin || tool), quote(ask), ...(model ? [tool === 'claude' ? '--model' : '-m', quote(model)] : []), ...(tool === 'codex' ? [] : ['--add-dir', quote(path.dirname(file))])].join(' ');
+// from: the folder the earlier chat worked in, when the new one starts in another.
+function command({ tool, bin, model, file, from }) {
+  if (model && !/^[\w.:/[\]-]+$/.test(model)) throw new Error('Invalid model name.');
+  const ask = `Read all of ${file}. It holds notes from my earlier chat.${from ? ` That chat worked in ${from}; this one works in the current folder.` : ''} Then tell me in a few lines where things stand and what is still open, and wait for my next message. Don't start any work yet.`;
+  return [callOf(bin || tool), quote(ask), ...(model ? [tool === 'claude' ? '--model' : '-m', quote(model)] : []), ...(tool === 'codex' ? [] : ['--add-dir', quote(path.dirname(file))])].join(' ');
 }
 
 // Finds the model that was meant: its exact name, or a word that fits only one.
@@ -206,25 +218,15 @@ function findModel(list, word, to) {
   throw new Error(fits.length ? `"${word}" fits more than one ${TOOLS[to]} model: ${fits.map(m => m.id).join(', ')}.` : `${TOOLS[to]} has no model called "${word}" here. It offers: ${list.map(m => m.id).join(', ')}.`);
 }
 
-// The programs this one was started from, closest first.
-function ancestors(from = process.ppid) {
-  const out = [];
-  for (let p = from; p > 1 && out.length < 40;) {
-    out.push(p);
-    try { p = Number(/^PPid:\s*(\d+)/m.exec(fs.readFileSync(`/proc/${p}/status`, 'utf8'))[1]); } catch { break; }
-  }
-  return out;
-}
-
 // Each VS Code window with QuotaBoo listens here. The one this chat runs in opens the new chat beside it.
 const WINDOWS = path.join(DIRS.data, 'windows');
 function askWindow(sock, request) {
   return new Promise(resolve => {
     let answer = '';
-    const c = net.connect(sock, () => c.write(`${JSON.stringify(request)}\n`));
+    const c = net.connect(socketOf(sock), () => c.write(`${JSON.stringify(request)}\n`));
     c.setTimeout(2000, () => c.destroy());
     c.on('data', d => { answer += d; }).on('close', () => resolve(answer.trim() === 'opened'))
-      .on('error', e => { if (e.code === 'ECONNREFUSED') fs.rmSync(sock, { force: true }); });
+      .on('error', e => { if (e.code === 'ECONNREFUSED' || (e.code === 'ENOENT' && socketOf(sock) !== sock)) fs.rmSync(sock, { force: true }); });
   });
 }
 async function openInWindow(request) {
@@ -244,15 +246,6 @@ function codexTerminals(cwd) {
   return out;
 }
 
-const TERMINALS = [['x-terminal-emulator', '-e'], ['gnome-terminal', '--'], ['konsole', '-e'], ['xfce4-terminal', '-x'], ['xterm', '-e']];
-function openTerminal(cwd, line) {
-  const [program, flag] = TERMINALS.map(([n, f]) => [findBin(n), f]).find(([p]) => p) || [];
-  if (!program) throw new Error('No terminal program was found.');
-  // The new chat must not think it is running inside the old one.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_PID$|CLAUDE_EFFORT$|AI_AGENT$|ELECTRON_RUN_AS_NODE$)/.test(k)));
-  spawn(program, [flag, 'bash', '-lic', `cd ${quote(cwd)} && ${line}; exec bash`], { cwd, env, detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
-}
-
 // Everything in one step, for the panel icon and for /continue-in: notes, then the new chat.
 async function start({ tool, id, name, busy, cwd, to, model }) {
   const bin = TOOLS[to] && findBin(to);
@@ -264,17 +257,23 @@ async function start({ tool, id, name, busy, cwd, to, model }) {
   const folder = [cwd, made.cwd].find(d => d && fs.existsSync(d)) || os.homedir();
   const opened = await openInWindow({ pids: [...ancestors(), ...(tool === 'codex' ? codexTerminals(folder) : [])], to, model: chosen.id, file: made.file, cwd: folder, name });
   if (!opened) openTerminal(folder, command({ tool: to, bin, model: chosen.id, file: made.file }));
-  return { ...made, text: `Continuing in ${TOOLS[to]}${chosen.label ? ` (${chosen.label})` : ''} in a new ${opened ? 'VS Code terminal' : 'terminal window'}, with about ${Math.max(1, Math.round(made.tokens / 1e3))}K tokens of notes. This chat stays as it is.` };
+  return { ...made, text: `Continuing in ${TOOLS[to]}${chosen.label ? ` (${chosen.label})` : ''} in a new ${opened ? 'VS Code terminal' : 'terminal window'}. This chat is kept.` };
 }
 
 // Types /compact into the terminal a chat runs in. Enter is left to the user, who may have something half-typed there.
 async function compact({ pid, busy }) {
-  if (busy) throw new Error('This chat is still working. Compact it when it has finished.');
-  if (!await openInWindow({ pids: ancestors(pid), compact: true })) throw new Error('This chat was not found in a VS Code window. Go to it and type /compact.');
-  return { text: '/compact is typed in that chat. Switch to its VS Code window and press Enter.' };
+  if (busy) throw new Error('This chat is still running. Try again when it finishes.');
+  if (!await openInWindow({ pids: ancestors(pid), compact: true })) throw new Error('Chat window not found. Type /compact in the chat.');
+  return { text: 'Open the chat in VS Code and press Enter.' };
 }
 
-module.exports = { compact, ancestors, handoff, models, command, hide, cut, notes, findModel, findBin, start, TOOLS, DIR, WINDOWS };
+// The command that opens an old chat again.
+function resume({ tool, bin, id }) {
+  if (!/^[\w-]{8,}$/.test(id)) throw new Error('This chat can\'t be opened from here.');
+  return [callOf(bin), ...(tool === 'codex' ? ['resume'] : ['--resume']), quote(id)].join(' ');
+}
+
+module.exports = { readChat, writeNotes, resume, compact, ancestors, handoff, models, command, hide, cut, notes, findModel, findBin, start, TOOLS, DIR, WINDOWS };
 if (require.main === module) {
   const a = JSON.parse(process.argv[2] || '{}');
   Promise.resolve().then(() => (a.models ? models(a.models) : a.start ? start(a.start) : a.compact ? compact(a.compact) : handoff(a))).then(r => process.stdout.write(JSON.stringify(r)), e => { console.error(e.message); process.exitCode = 1; });

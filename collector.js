@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // Reads local Claude Code, Codex and Grok session logs and prints a usage summary as JSON.
-// Only token counts, model names, dates and limits are kept: never prompts, replies or credentials.
+// Only token counts, model names, folders, chat names, dates and limits are kept: never prompts, replies or credentials.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -12,6 +12,7 @@ const insights = require('./insights.js');
 const { readSettings } = require('./settings.js');
 const compacting = require('./compact.js');
 const { storage } = require('./storage.js');
+const { findBin, launch, notify, alive } = require('./platform.js');
 
 const HOME = os.homedir();
 const DIRS = {
@@ -21,8 +22,10 @@ const DIRS = {
   data: process.env.QUOTABOO_DATA_DIR || path.join(HOME, '.local', 'share', 'quotaboo'),
 };
 const APP = '0.1.0'; // keep in step with package.json
-const VERSION = 5;
-const STATE = 'state-5.json';
+// Tells apart copies of the same version, so one never shows results that another one worded or counted differently.
+const BUILD = require('crypto').createHash('sha256').update(['collector', 'insights', 'compact', 'storage'].map(f => fs.readFileSync(path.join(__dirname, `${f}.js`), 'utf8')).join('')).digest('hex').slice(0, 12);
+const VERSION = 6;
+const STATE = 'state-6.json';
 const ACTIVE_MS = 10 * 60e3;
 const LIMIT_TTL = 5 * 60e3;
 
@@ -98,6 +101,11 @@ function add(st, ts, source, model, folder, input, cached, output) {
 const parse = line => { try { return JSON.parse(line.toString('utf8')); } catch { return null; } };
 
 function claudeLine(st, line) {
+  // The chat's name, which Claude Code writes itself and may update.
+  if (line.length < 2000 && line.includes('"aiTitle"')) {
+    const d = parse(line);
+    if (d && d.type === 'ai-title') { st.name = String(d.aiTitle).slice(0, 120); return; }
+  }
   if (!line.includes('"usage"') || !line.includes('"assistant"')) return;
   const d = parse(line);
   const m = d && d.type === 'assistant' && d.message;
@@ -111,6 +119,7 @@ function claudeLine(st, line) {
   if (!d.isSidechain) st.ctx = size;
   const weight = insights.weigh(u.input_tokens || 0, u.cache_creation_input_tokens || 0, u.cache_read_input_tokens || 0, u.output_tokens || 0);
   if (!d.isSidechain) insights.noteOwn(st, d.timestamp, weight);
+  insights.noteCoach(st, d.timestamp, { tool: 'claude', weight, size, output: u.output_tokens || 0, effort: d.effort, rewritten: d.isSidechain ? 0 : u.cache_creation_input_tokens || 0 });
   insights.note(st, d.timestamp, d.cwd, weight, {
     size: insights.sizeOf(size), effort: d.effort || 'not recorded',
     source: d.attributionSkill ? `Skill: ${d.attributionSkill}` : d.attributionMcpServer ? `Connector: ${d.attributionMcpServer}` : d.isSidechain ? 'Subagents' : 'Your chats',
@@ -165,6 +174,7 @@ function codexLine(st, line, state) {
     add(st, d.timestamp, st.source || 'cli', st.model, st.cwd, u.input_tokens - cached, cached, u.output_tokens);
     const weight = insights.weigh(u.input_tokens - cached, 0, cached, u.output_tokens);
     if (!st.sub) insights.noteOwn(st, d.timestamp, weight);
+    insights.noteCoach(st, d.timestamp, { tool: 'codex', weight, size: u.input_tokens, output: u.output_tokens, effort: st.effort });
     insights.note(st, d.timestamp, st.cwd, weight, {
       size: insights.sizeOf(u.input_tokens), effort: st.effort || 'not recorded', source: st.sub ? 'Subagents' : 'Your chats',
       branch: st.branch && st.cwd ? `${st.cwd}|${st.branch}` : null,
@@ -225,13 +235,6 @@ function scanGrok(state) {
   } catch { /* no log */ }
 }
 
-function findBin(name) {
-  const dirs = [...(process.env.PATH || '').split(path.delimiter), path.join(HOME, '.local', 'bin'), path.join(HOME, '.grok', 'bin'), '/usr/local/bin'];
-  return dirs.filter(Boolean).map(d => path.join(d, name)).find(p => {
-    try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; }
-  });
-}
-
 function parseClaudeUsage(text) {
   const limits = [];
   for (const line of text.split("What's contributing")[0].split('\n')) {
@@ -256,7 +259,7 @@ async function cachedCheck(name, force, run) {
 
 function runClaude(bin, args) {
   return new Promise((resolve, reject) => {
-    const child = execFile(bin, args, { cwd: DIRS.data, env: { ...process.env, QUOTABOO_CHECK: '1' }, timeout: 45e3, maxBuffer: 4 << 20 }, (err, stdout) => {
+    const child = execFile(...launch(bin, args, { cwd: DIRS.data, env: { ...process.env, QUOTABOO_CHECK: '1' }, timeout: 45e3, maxBuffer: 4 << 20 }), (err, stdout) => {
       try { resolve(JSON.parse(stdout)); } catch { reject(new Error(`claude ${args[0] === 'auth' ? 'auth status' : '/usage'} failed`)); }
     });
     child.stdin.end();
@@ -282,7 +285,7 @@ function checkCodex() {
   const bin = findBin('codex');
   if (!bin) return Promise.reject(new Error('codex command not found'));
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ['app-server'], { cwd: DIRS.data, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(...launch(bin, ['app-server'], { cwd: DIRS.data, stdio: ['pipe', 'pipe', 'ignore'] }));
     const finish = (fn, value) => { clearTimeout(timer); child.kill(); fn(value); };
     const timer = setTimeout(() => finish(reject, new Error('codex did not answer')), 30e3);
     const send = o => child.stdin.write(JSON.stringify(o) + '\n');
@@ -383,9 +386,9 @@ function forecast(l, at, h) {
   if (elapsed < span * 0.08 || l.percent <= h.base) return null; // too early to say
   const rate = (l.percent - h.base) / elapsed;
   const end = l.percent + rate * (l.resetsAt - at);
-  if (end < 100) return { over: false, text: `At this pace, about ${Math.round(100 - end)}% left at reset` };
+  if (end < 100) return { over: false, text: `About ${Math.round(100 - end)}% left at reset` };
   const hits = Math.round((at + (100 - l.percent) / rate) / 18e5) * 18e5; // to the half hour
-  return { over: true, text: `At this pace, runs out ${WEEKDAYS[new Date(hits).getDay()]} ${dayTime(hits)}`, short: `could run out ${shortTime(hits, at)}` };
+  return { over: true, text: `Runs out ${WEEKDAYS[new Date(hits).getDay()]} ${dayTime(hits)}`, short: `could run out ${shortTime(hits, at)}` };
 }
 
 const dueAlert = percent => [settings.urgentAt, settings.warnAt].find(p => percent >= p) || null;
@@ -412,7 +415,7 @@ function claudeOffers(config, now = Date.now()) {
     const to = Date.parse(f.to);
     if (!(started < from) || now < from) continue; // offers cover plans that began before they did
     if (/usage/i.test(f.notice) && /^\d+x$/i.test(f.label || '') && now < to) {
-      out.push({ label: `${f.label} usage`, value: `until ${dayTime(to)}`, good: true, tip: 'Applies all day. Claude can change it or end it early.' });
+      out.push({ label: `${f.label} usage`, value: `until ${dayTime(to)}`, good: true, tip: 'Claude may end it early.' });
     }
     const m = /limit reset to use by ([A-Z][a-z]{2} \d{1,2})/.exec(f.notice);
     if (m) {
@@ -450,6 +453,7 @@ function codexPlanEnd() {
   } catch { return null; }
 }
 
+const limitName = l => (l.label === 'Session (5h)' ? '5-hour limit' : l.label === 'Week' ? 'Weekly limit' : l.label);
 const windowLabel = min => min === 300 ? 'Session (5h)' : min === 10080 ? 'Week'
   : min % 1440 === 0 ? `${min / 1440} days` : `${Math.round(min / 60)}h`;
 
@@ -580,7 +584,7 @@ function notifyOnce(id, title, body, urgency = 'critical') {
   try { fs.closeSync(fs.openSync(mark, 'wx')); } catch { return; } // already sent
   // The logo sits in media/ for VS Code and beside this file for the desktop add-ons.
   const logo = () => [path.join(__dirname, 'media', 'logo.png'), path.join(__dirname, 'icon.png')].find(f => fs.existsSync(f)) || 'appointment-soon';
-  execFile('notify-send', [`--urgency=${urgency}`, '--app-name=QuotaBoo', `--icon=${logo()}`, title, body], err => {
+  notify(title, body, { urgency, logo: logo() }, err => {
     if (err) fs.rmSync(mark, { force: true }); // try again next time
   });
 }
@@ -590,16 +594,17 @@ function remind(name, x) {
   if (!hours || !settings.resetReminders) return;
   const left = Math.max(1, Math.round((x.expiresAt - Date.now()) / 3600e3));
   notifyOnce(`${x.key}-${hours}h`, `${name}: use your free reset`,
-    `Expires ${dayTime(x.expiresAt)}, in about ${left} hour${left === 1 ? '' : 's'}.${x.hint ? ` Use it in the ${x.hint}` : ''}`);
+    `Expires ${dayTime(x.expiresAt)} (${left} hour${left === 1 ? '' : 's'} left).${x.hint ? ` Open the ${x.hint}` : ''}`);
 }
 
-function alertLimit(id, t, l, h) {
+function alertLimit(id, t, l, h, tools) {
   const level = dueAlert(l.percent);
   if (!level || !settings.limits) return;
   const reset = t.extras.find(x => x.expiresAt);
+  const other = level === settings.urgentAt && settings.switch ? insights.switchTo(tools, id, settings.urgentAt) : null;
   const slug = l.label.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  notifyOnce(`limit-${id}-${slug}-${h.resetsAt}-${h.from}-${level}`, `${t.name}: ${Math.round(l.percent)}% of ${l.label} used`,
-    `Resets ${dayTime(l.resetsAt)}.${reset ? ` You may have a free reset, use by ${dayTime(reset.expiresAt)}.` : ''}`);
+  notifyOnce(`limit-${id}-${slug}-${h.resetsAt}-${h.from}-${level}`, `${t.name}: ${Math.round(l.percent)}% of ${limitName(l).toLowerCase()} used`,
+    `Resets ${dayTime(l.resetsAt)}.${reset ? ` Free reset available until ${dayTime(reset.expiresAt)}.` : ''}${other ? ` ${other.name} has ${other.left}% left.` : ''}`);
 }
 
 function cleanMarks() {
@@ -619,7 +624,7 @@ function announceBack(id, t, history) {
     if (!key.startsWith(`${id}:`) || !(h.last >= 95) || now < h.resetsAt || now - h.resetsAt > 12 * 3600e3) continue;
     const label = key.slice(id.length + 1);
     if (t.limits.some(l => l.label !== label && !l.expired && l.percent >= 100)) continue; // still blocked by another limit
-    notifyOnce(`back-${id}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${h.resetsAt}`, `${t.name}: ${label} has reset`, 'You can use it again.');
+    notifyOnce(`back-${id}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${h.resetsAt}`, `${t.name}: ${limitName({ label }).toLowerCase()} has reset`, 'Ready to use.');
   }
 }
 
@@ -636,14 +641,14 @@ function adviseReset(t) {
   const week = t.limits.find(l => l.label === 'Week' && !l.expired);
   if (!x || !week) return;
   const now = resetIsWorth(t.limits, x.expiresAt);
-  x.tip = now ? 'Good time to use it now.' : `Worth more once your week is nearly full (${Math.round(week.percent)}% now).`;
-  if (now && settings.resetReminders) notifyOnce(`${x.key}-worth`, 'Claude: good time for your free reset', `Your week is at ${Math.round(week.percent)}%. A reset now clears your session and week. Use it in the ${x.hint}`);
+  x.tip = now ? 'Good time to use it.' : `Best used when your weekly limit is nearly full.`;
+  if (now && settings.resetReminders) notifyOnce(`${x.key}-worth`, 'Claude: good time for your free reset', `${Math.round(week.percent)}% of your weekly limit used. Open the ${x.hint}`);
 }
 
 // What is left for each tool, always comparing the same kind of limit: 5-hour with 5-hour, week with week.
 function whatIsLeft(tools) {
   const list = Object.entries(tools).filter(([, t]) => t.installed && !t.dormant);
-  const lines = [['Session (5h)', '5h left'], ['Week', 'Week left']].map(([limit, label]) => {
+  const lines = [['Session (5h)', '5-hour left'], ['Week', 'Weekly left']].map(([limit, label]) => {
     const items = list.map(([id, t]) => ({ id, name: t.name, limit: t.limits.find(l => l.label === limit && !l.expired) }))
       .filter(x => x.limit).map(x => ({ id: x.id, name: x.name, left: Math.max(0, Math.round(100 - x.limit.percent)) })).sort((a, b) => b.left - a.left);
     return { label, items, text: items.map(x => `${x.name} ${x.left}%`).join(' · ') };
@@ -658,7 +663,7 @@ function markLongChats(sessions) {
   for (const s of sessions) {
     s.long = s.context >= settings.longChatAt * 1e3 || Boolean(s.contextMax && s.context / s.contextMax >= 0.8);
     if (!s.long || !settings.longChat || !(s.busy || Date.now() - s.last < ACTIVE_MS)) continue;
-    notifyOnce(`chat-${s.tool}-${s.id}`, `Long chat: ${shortCount(s.context)} tokens`, `${s.name} (${s.folder}) reads all of that again for every reply. ${s.tool !== 'grok' ? 'Type /compact in it to shorten it, or start' : 'Start'} a new chat for your next task.`, 'normal');
+    notifyOnce(`chat-${s.tool}-${s.id}`, `Long chat: ${shortCount(s.context)} tokens`, `${s.name} (${s.folder}). ${s.tool !== 'grok' ? 'Type /compact or start' : 'Start'} a new chat.`, 'normal');
   }
 }
 
@@ -666,7 +671,7 @@ function markLongChats(sessions) {
 function remindUnused(id, t, l) {
   const left = Math.round(100 - l.percent);
   if (l.label !== 'Week' || left < settings.unusedLeft || l.resetsAt - Date.now() > 24 * 3600e3 || !settings.unused) return;
-  notifyOnce(`unused-${id}-${l.resetsAt}`, `${t.name}: ${left}% of your week is unused`, `It resets ${dayTime(l.resetsAt)} and doesn't carry over.`, 'normal');
+  notifyOnce(`unused-${id}-${l.resetsAt}`, `${t.name}: ${left}% of weekly limit unused`, `It resets ${dayTime(l.resetsAt)}.`, 'normal');
 }
 
 // Public status pages, so a limit isn't mistaken for an outage. Nothing about you is sent.
@@ -697,8 +702,8 @@ async function checkServices(ids) {
 function alertService(id, t) {
   const s = t.service;
   if (!s || t.dormant) return;
-  if (s.down) notifyOnce(`service-${id}-${s.since}`, `${t.name} is ${s.text}`, "The problem is on their side, not your limit. You'll hear when it's back.", 'normal');
-  else if (s.ok && s.wasDown && Date.now() - s.since < 3600e3) notifyOnce(`service-${id}-${s.since}`, `${t.name} is working again`, 'Its status page shows no problems.', 'normal');
+  if (s.down) notifyOnce(`service-${id}-${s.since}`, `${t.name} is ${s.text}`, "You'll be notified when it's back.", 'normal');
+  else if (s.ok && s.wasDown && Date.now() - s.since < 3600e3) notifyOnce(`service-${id}-${s.since}`, `${t.name} is working again`, 'Service is back to normal.', 'normal');
 }
 
 // Weekly limits chosen for single folders. Only Claude Code can stop at one, through its prompt hook.
@@ -712,8 +717,8 @@ function applyFolderLimits(folders, t, state) {
     const limit = (config.projects || {})[f.path];
     if (!limit) continue;
     f.limit = { percent: limit.percent, stop: Boolean(limit.stop), reached: f.weekShare >= limit.percent };
-    if (f.limit.reached) notifyOnce(`folder-${crypto.createHash('sha1').update(f.path).digest('hex').slice(0, 10)}-${limit.percent}-${week.from}`, `${f.name} reached its Claude limit`,
-      `It has used about ${Math.round(f.weekShare)}% of your week, and you set ${limit.percent}%.${limit.stop ? ' New prompts there are stopped.' : ''}`);
+    if (f.limit.reached) notifyOnce(`folder-${crypto.createHash('sha1').update(f.path).digest('hex').slice(0, 10)}-${limit.percent}-${week.from}`, `${f.name} reached its folder limit`,
+      `${Math.round(f.weekShare)}% used, limit ${limit.percent}%.${limit.stop ? ' New prompts are blocked.' : ''}`);
   }
 }
 
@@ -765,15 +770,51 @@ function weeklySummary(tools, folders, now = new Date()) {
   const change = before ? Math.round((last - before) / before * 100) : null;
   const top = folders.map(f => ({ name: f.name, n: total(f.daily, from) })).filter(f => f.n).sort((a, b) => b.n - a.n).slice(0, 3);
   notifyOnce(`week-${dayOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - sinceMonday, 12))}`, `Last week: ${shortCount(last)} tokens`,
-    `${change === null ? '' : `${Math.abs(change)}% ${change < 0 ? 'less' : 'more'} than the week before. `}Top folders: ${top.map(f => `${f.name} (${shortCount(f.n)})`).join(', ')}.`);
+    `${change === null ? '' : `${Math.abs(change)}% ${change < 0 ? 'less' : 'more'} than the previous week. `}Top folders: ${top.map(f => `${f.name} (${shortCount(f.n)})`).join(', ')}.`);
 }
 
-// True while the process that wrote this entry is still running, and its id wasn't reused.
-function alive(pid, start) {
-  try {
-    const stat = fs.readFileSync(`/proc/${Number(pid)}/stat`, 'utf8');
-    return !start || stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] === String(start);
-  } catch { return false; }
+function codexNames() {
+  const names = {};
+  try { for (const l of fs.readFileSync(path.join(DIRS.codex, 'session_index.jsonl'), 'utf8').split('\n')) { const d = l && parse(l); if (d) names[d.id] = d.thread_name; } } catch { /* unnamed */ }
+  return names;
+}
+// Chat id -> name, for chats that may be closed.
+function chatNames(state = readJson(path.join(DIRS.data, STATE), { files: {} })) {
+  const names = codexNames();
+  for (const [k, st] of Object.entries(state.files)) if (st.name) names[insights.chatOf(k)] = st.name;
+  for (const f of walk(path.join(DIRS.claude, 'sessions'), n => /^\d+\.json$/.test(n))) { const s = readJson(f, {}); if (s.name) names[s.sessionId] = s.name; }
+  for (const f of walk(path.join(DIRS.grok, 'sessions'), n => n === 'summary.json')) { const s = readJson(f, {}).session_summary; if (s) names[path.basename(path.dirname(f))] = String(s).slice(0, 120); }
+  return names;
+}
+
+// The chats that took the largest part of this week's limit, and each open chat's own part.
+function costs(tools, sessions, state) {
+  const names = chatNames(state);
+  const cache = new Map();
+  const out = {};
+  for (const [id, t] of Object.entries(tools)) {
+    const week = t.limits.find(l => l.label === 'Week' && !l.expired && l.from);
+    if (!week) continue;
+    const list = insights.chatShares(state.files, id, week.from, week.percent - week.base);
+    for (const s of sessions) if (s.tool === id) s.share = (list.find(c => c.id === s.id) || { share: 0 }).share;
+    out[id] = list.filter(c => c.share > 0).slice(0, 10).map(c => ({ id: c.id, share: c.share, name: c.id === 'subagents' ? 'Subagents of all chats' : names[c.id] || 'Unnamed chat', folder: c.id === 'subagents' ? '' : path.basename(projectOf(c.folder || HOME, cache)), last: c.last ? dayTime(c.last) : '', open: sessions.some(s => s.id === c.id) }));
+  }
+  return out;
+}
+
+const NAMES = { claude: 'Claude', codex: 'Codex', grok: 'Grok' };
+// One saving tip a week, from Tuesday 10 am, so it doesn't arrive together with Monday's summary.
+function weeklyTip(tips, now = new Date()) {
+  const weekday = (now.getDay() + 6) % 7;
+  if (!settings.coach || !tips.length || !weekday || (weekday === 1 && now.getHours() < 10)) return;
+  const [t] = tips;
+  notifyOnce(`coach-${dayOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - weekday, 12))}`, `Saving tip: ${t.title.toLowerCase()}`, `${t.text}${t.save ? ` Saves about ${t.save}%.` : ''}`, 'normal');
+}
+
+// Whether the tools' own settings already hold QuotaBoo's hooks, for the setup page.
+function hooked(id) {
+  const ours = JSON.stringify(path.join(DIRS.data, 'claude-code')).slice(1, -1);
+  try { const t = fs.readFileSync(path.join(DIRS[id], id === 'claude' ? 'settings.json' : 'hooks.json'), 'utf8'); return t.includes(ours) || t.includes(path.join(DIRS.data, 'claude-code').split(path.sep).join('/')); } catch { return false; }
 }
 
 // Sessions that are open right now. Names come from the tools themselves.
@@ -795,15 +836,15 @@ function openSessions(state) {
     push(s.sessionId, 'claude', s.name, s.cwd, s.status === 'busy', latest(st) || s.updatedAt, st, s.pid);
   }
 
-  // Codex keeps a lock on every session it has open.
+  // Codex keeps a lock on every session it has open. Only Linux shows those, so elsewhere recent use has to do.
   let held = new Set();
   try { held = new Set(fs.readFileSync('/proc/locks', 'utf8').split('\n').map(l => (l.trim().split(/\s+/)[5] || '').split(':')[2])); } catch { /* not Linux */ }
   const locks = walk(path.join(DIRS.codex, 'thread-writer-locks'), n => /^[0-9a-f].*\.lock$/.test(n)).filter(f => { try { return held.has(String(fs.statSync(f).ino)); } catch { return false; } });
-  if (locks.length) {
-    const names = {};
-    try { for (const l of fs.readFileSync(path.join(DIRS.codex, 'session_index.jsonl'), 'utf8').split('\n')) { const d = l && parse(l); if (d) names[d.id] = d.thread_name; } } catch { /* unnamed */ }
-    for (const f of locks) {
-      const id = path.basename(f, '.lock');
+  const open = process.platform === 'linux' ? locks.map(f => path.basename(f, '.lock'))
+    : Object.entries(state.files).filter(([k, st]) => k.startsWith('codex:') && !st.sub && Date.now() - latest(st) < 30 * 60e3).map(([k]) => insights.chatOf(k));
+  if (open.length) {
+    const names = codexNames();
+    for (const id of open) {
       const st = find('codex', `${id}.jsonl`);
       if (!st || st.sub) continue;
       push(id, 'codex', names[id], st.cwd, st.busy && Date.now() - latest(st) < ACTIVE_MS, latest(st), st);
@@ -845,6 +886,7 @@ function toCsv(state) {
 function finish(tools, state) {
   const file = path.join(DIRS.data, 'limit-history.json');
   const history = readJson(file, {});
+  for (const t of Object.values(tools)) for (const l of t.limits) l.name = limitName(l), l.short = l.label === 'Session (5h)' ? '5h' : l.label === 'Week' ? 'wk' : null;
   for (const [id, t] of Object.entries(tools)) {
     t.extras = t.extras.filter(x => !x.key || !isDismissed(x.key));
     for (const x of t.extras) if (x.key) remind(t.name, x);
@@ -853,7 +895,6 @@ function finish(tools, state) {
     for (const l of t.limits) l.level = l.expired ? null : l.percent >= settings.urgentAt ? 'urgent' : l.percent >= settings.warnAt ? 'high' : null;
     announceBack(id, t, history);
     for (const l of t.limits) {
-      l.short = l.label === 'Session (5h)' ? '5h' : l.label === 'Week' ? 'wk' : null;
       l.resetLabel = l.resetsAt ? dayTime(l.resetsAt) : l.resetText || null;
       l.resetShort = l.resetsAt ? shortTime(l.resetsAt) : l.resetLabel;
       if (l.expired || l.idle || !l.resetsAt || !l.minutes) continue;
@@ -863,12 +904,12 @@ function finish(tools, state) {
       l.forecast = forecast(l, at, h);
       if (l.label === 'Week') {
         Object.assign(l, { from: Math.max(l.resetsAt - l.minutes * 60e3, h.from), base: h.base, budget: insights.dailyBudget(l, h, Date.now(), settings[`budget${t.name}`]) });
-        if (l.budget && l.budget.over && settings.budget) notifyOnce(`budget-${id}-${h.day.midnight}`, `${t.name}: today's budget is used`, `${l.budget.used}% of your week today, and the budget was ${l.budget.budget}%.`, 'normal');
+        if (l.budget && l.budget.over && settings.budget) notifyOnce(`budget-${id}-${h.day.midnight}`, `${t.name}: daily budget reached`, `${l.budget.used}% used today, budget ${l.budget.budget}%.`, 'normal');
         // A new week, or a free reset during one, is worth celebrating.
         if (before && (h.resetsAt - before.resetsAt > 3 * 864e5 || (h.from && h.from !== before.from))) history.party = { key: `${id}-${h.resetsAt}-${h.from}`, name: t.name, at: Date.now() };
         remindUnused(id, t, l);
       }
-      alertLimit(id, t, l, h);
+      alertLimit(id, t, l, h, tools);
       if (l.label === 'Week') addPeak(history, id, l.resetsAt, l.percent);
     }
     if (id === 'claude') adviseReset(t);
@@ -894,7 +935,7 @@ async function collect({ force = false } = {}) {
   let state = readJson(stateFile, null);
   if (!state || state.version !== VERSION) state = null;
   // Older versions kept less detail. Logs are read again; totals from logs deleted since then are carried over.
-  const old = state ? null : ['state-4.json', 'state-3.json', 'state-2.json', 'state.json'].map(f => readJson(path.join(DIRS.data, f), null)).find(Boolean);
+  const old = state ? null : ['state-5.json', 'state-4.json', 'state-3.json', 'state-2.json', 'state.json'].map(f => readJson(path.join(DIRS.data, f), null)).find(Boolean);
   state = state || { version: VERSION, files: {} };
   const claudePending = fs.existsSync(DIRS.claude) ? cachedCheck('claude', force, checkClaude) : null;
   const servicesPending = checkServices(['claude', 'codex'].filter(id => fs.existsSync(DIRS[id])));
@@ -902,7 +943,7 @@ async function collect({ force = false } = {}) {
 
   const isJsonl = n => n.endsWith('.jsonl');
   const claudeRoot = path.join(DIRS.claude, 'projects');
-  scanLogs(state, 'claude', walk(claudeRoot, isJsonl), f => path.relative(claudeRoot, f), claudeLine);
+  scanLogs(state, 'claude', walk(claudeRoot, isJsonl), f => path.relative(claudeRoot, f).split(path.sep).join('/'), claudeLine);
   const codexFiles = ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), isJsonl));
   scanLogs(state, 'codex', codexFiles, f => path.basename(f), codexLine);
   scanGrok(state);
@@ -966,9 +1007,21 @@ async function collect({ force = false } = {}) {
   for (const [id, a] of Object.entries(autoCompact)) a.savings = insights.savings(state.files, id, a.at === null ? null : a.since);
   const sessions = openSessions(state);
   markLongChats(sessions);
+  const weeks = costs(tools, sessions, state);
+  const tipList = insights.tips(state.files, { claude: tools.claude, codex: tools.codex }, autoCompact).filter(t => !(config.hiddenTips || []).includes(t.id));
+  weeklyTip(tipList);
+  for (const [id, t] of Object.entries(tools)) {
+    t.fit = t.dormant ? null : insights.planFit(limitWeeks[id] || [], t.name);
+    if (t.fit && t.fit.fit !== 'good' && settings.planCheck) notifyOnce(`plan-${id}-${dayOf(now).slice(0, 7)}`, 'Monthly plan check', t.fit.text, 'normal');
+  }
+  // Offered only for chats in use, so a limit reached hours ago doesn't come up again.
+  const move = !settings.switch ? null : Object.keys(tools).map(id => insights.switchTo(tools, id, settings.urgentAt)).find(Boolean) || null;
+  if (move) Object.assign(move, { key: `switch-${move.from}-${move.resetsAt}`, chats: sessions.filter(s => s.tool === move.from && (s.busy || now - s.last < 3600e3)).map(s => s.id) });
+  const hooks = { claude: hooked('claude'), codex: hooked('codex') };
   const result = {
-    app: APP, generatedAt: new Date().toISOString(), updatedLabel: dayTime(now), tools, folders, limitWeeks,
+    app: APP, build: BUILD, hiddenTips: (config.hiddenTips || []).length, generatedAt: new Date().toISOString(), updatedLabel: dayTime(now), tools, folders, limitWeeks,
     left: whatIsLeft(tools), sessions, company: { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI' }, others: otherTools(), party: settings.party ? party : null, buddy: drawBuddy(tools),
+    costs: weeks, tips: tipList, move, setup: { done: Boolean(config.setupDone || hooks.claude || hooks.codex), ...hooks },
     settings, storage: storage(Object.fromEntries(Object.entries(tools).map(([id, t]) => [id, t.bin])), force), autoCompact, folderLimits: Object.entries(config.projects || {}).map(([p, l]) => {
       const f = folders.find(x => x.path === p);
       return { path: p, name: path.basename(p), percent: l.percent, stop: Boolean(l.stop), used: f ? f.weekShare : 0 };
@@ -978,13 +1031,13 @@ async function collect({ force = false } = {}) {
   return result;
 }
 
-module.exports = { alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv };
+module.exports = { chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv };
 if (require.main === module) {
   const has = f => process.argv.includes(f);
   const latest = has('--force') || has('--fresh') || has('--csv') ? null : readJson(path.join(DIRS.data, 'latest.json'), null);
   // The widget, panel icon and every VS Code window share one result, so the logs are read once a minute.
   const age = latest ? Date.now() - Date.parse(latest.generatedAt) : Infinity;
-  (latest && latest.app === APP && age >= 0 && age < 45e3 ? Promise.resolve(latest) : collect({ force: has('--force') }))
+  (latest && latest.build === BUILD && age >= 0 && age < 45e3 ? Promise.resolve(latest) : collect({ force: has('--force') }))
     .then(r => process.stdout.write(has('--csv') ? toCsv(readJson(path.join(DIRS.data, STATE), { files: {} })) : JSON.stringify(r) + '\n'))
     .catch(e => { console.error(e.message); process.exitCode = 1; });
 }

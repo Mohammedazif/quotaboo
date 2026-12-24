@@ -58,7 +58,7 @@ function backup(tool) {
 function setCompact(tool, value) {
   if (!FILES[tool]) throw new Error('Unknown tool');
   const [min, max] = LIMITS[tool];
-  if (value !== null && !(Number.isInteger(value) && value >= min && value <= max)) throw new Error(`Use a whole number from ${min} to ${max}`);
+  if (value !== null && !(Number.isInteger(value) && value >= min && value <= max)) throw new Error(`Enter ${min} to ${max}`);
   const old = before(tool);
   if (value === null && !old) return;
   const text = read(FILES[tool]);
@@ -67,7 +67,7 @@ function setCompact(tool, value) {
   let after;
   if (tool === 'claude') {
     let s;
-    try { s = JSON.parse(text || '{}'); } catch { throw new Error('Claude Code\'s settings file could not be read, so it was left as it is'); }
+    try { s = JSON.parse(text || '{}'); } catch { throw new Error('Claude Code\'s settings file could not be read, left as it is'); }
     const models = s.modelSettings || {};
     if (value === null) {
       // Anything changed in Claude Code since then is the newer choice, so it stays.

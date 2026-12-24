@@ -936,7 +936,8 @@ test('export and import: chats and files arrive in a new folder, and nothing pri
   assert.ok(!fs.readFileSync(back.file, 'utf8').includes('permission-mode'));
   // Its notes stay too, on their own, and aren't found as a second chat.
   const kept = fs.readFileSync(back.notesFile, 'utf8');
-  assert.ok(kept.includes(`- Folder: ${path.join(to, 'src')}`) && !/Full log|essential is missing/.test(kept));
+  assert.strictEqual(path.normalize(/^- Folder: (.*)$/m.exec(kept)[1]), path.join(to, 'src'));
+  assert.ok(!/Full log|essential is missing/.test(kept));
   assert.strictEqual(search('zebra').items.filter(c => c.id === back.id).length, 1);
   const { resume } = require('../handoff.js');
   assert.match(resume({ tool: 'claude', bin: '/x/claude', id: back.id, copy: true }), /--resume .*--fork-session$/);

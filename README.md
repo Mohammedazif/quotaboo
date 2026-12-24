@@ -78,10 +78,13 @@ Every reply carries the whole chat with it, so long chats use up limits faster. 
 
 ## Export and import
 
-- **Export…** (Chats, a folder, or a search result) saves every chat that worked in a folder as one `.tar.gz`: full chats, or short notes. Project files can go with them, without Git history, ignored files, `.env` and key files.
-- **Import…** opens that file on any computer with QuotaBoo. Full Claude and Codex chats are added to those tools, so `/resume` in the project's folder shows them. A chat that is already there gets a new ID; nothing is overwritten. The account a chat belongs to is not changed, so a tool may refuse a chat from another account.
+- **Export…** (Chats) saves one or more projects, or all of them, as one `.tar.gz`, with every chat that worked in them: full chats, or short notes. A folder or a search result can also be exported alone. For the project files, choose:
+  - **Exact copy:** everything, with Git history, `.env`, ignored files, empty folders and links inside the project. Only folders that can be made again are left out: `node_modules`, `.venv`, `.next`, `__pycache__`, `.gradle`, .NET `bin`/`obj`, Rust and Maven `target`, `Pods` and similar.
+  - **Code only:** without Git history, ignored files, `.env` and key files.
+  - **No project files**
+- **Import…** opens that file on any computer with QuotaBoo. Full Claude and Codex chats are added to those tools, so `/resume` in the project's folder shows them. A chat that is already there gets a new ID; nothing is overwritten. **Open a chat** then offers **Same account**, **Different account** (a copy, through the tool's own fork option) and **New chat from notes** (any account, any AI). QuotaBoo never changes the record of which account a chat belongs to.
 - Short notes, and Grok chats, are kept in `~/.local/share/quotaboo/imported` and continue in a new chat with any AI. They show up in Search chats.
-- Imported history is not counted as usage. Project files go into a new folder.
+- Imported history is not counted as usage. Project files go into new folders; a name that is taken gets a number. You can import only some of the projects.
 - **Another folder:** choose **Change folder…** in **Continue in…**.
 - Notes remove known password formats but can miss some. Full chats are saved as they are. Check a file before you share it, and import only files you trust.
 

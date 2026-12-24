@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Exports the chats of a folder, and its files if wanted, as one .tar.gz, and imports such a file on this or
+// Exports the chats of one or more projects, and their files if wanted, as one .tar.gz, and imports it on this or
 // another computer. Full Claude and Codex chats go back into those tools, so their resume lists show them.
 // Others are kept as notes, which any tool can carry on from.
 const fs = require('fs');
@@ -10,12 +10,18 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { pipeline, Readable } = require('stream');
-const { DIRS, STATE, readJson, readLines, chatNames, dayTime } = require('./collector.js');
+const { DIRS, STATE, projectOf, readJson, readLines, chatNames, dayTime } = require('./collector.js');
 const { chatOf } = require('./insights.js');
 const { allChats, IMPORTED } = require('./search.js');
 const { readChat, notes, hide, findLog, TOOLS } = require('./handoff.js');
 
-const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.next', '.gradle', 'DerivedData']);
+// Folders that a tool makes again: packages, caches and build output. Some names count only next to the file that proves it.
+const AGAIN = new Set(['node_modules', '.venv', '__pycache__', '.next', '.nuxt', '.svelte-kit', '.angular', '.turbo', '.parcel-cache', '.gradle', '.dart_tool', '.tox', '.mypy_cache', '.pytest_cache', '.ruff_cache', '.vs', 'DerivedData']);
+const madeAgain = (name, abs, beside) => AGAIN.has(name)
+  || (/^v?env$/.test(name) && fs.existsSync(path.join(abs, 'pyvenv.cfg')))
+  || (name === 'target' && beside.some(n => n === 'Cargo.toml' || n === 'pom.xml'))
+  || (name === 'Pods' && beside.includes('Podfile'))
+  || (/^(bin|obj)$/i.test(name) && beside.some(n => /\.(cs|vb|fs)proj$/i.test(n)));
 // Files that usually hold passwords or keys.
 const PRIVATE = /^(\.env(\.(?!example$|sample$|template$).*)?|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|jks|keystore))$/i;
 const BIGGEST = 8 * 1024 ** 3 - 1; // what the size field of a tar entry can hold
@@ -55,7 +61,36 @@ function workedIn() {
   for (const [k, st] of Object.entries(readJson(path.join(DIRS.data, STATE), { files: {} }).files)) (out[chatOf(k)] = out[chatOf(k)] || []).push(...Object.keys(st.last || {}).map(movedTo));
   return out;
 }
-function chatsIn(folder) {
+// The home folder, or one above it, is no project: only chats that worked right there belong to it, and never its files.
+const isHome = folder => inside(folder, os.homedir());
+// The tools' own folders hold sign-ins, so their files are never exported either.
+const noFiles = folder => isHome(folder) || !fs.existsSync(folder) || Object.values(DIRS).some(d => inside(d, folder));
+const holds = (folder, dir) => (isHome(folder) ? plain(folder) === plain(dir) : inside(folder, dir));
+// A folder inside another chosen one goes with that one.
+const outermost = folders => [...new Set(folders)].filter(f => !folders.some(o => o !== f && !isHome(o) && inside(o, f)));
+
+// Every project that chats worked in.
+function projects() {
+  const worked = workedIn();
+  const cache = new Map();
+  const out = {};
+  for (const c of allChats()) {
+    try {
+      const began = folderOf(c);
+      if (!began) continue;
+      for (const p of new Set([began, ...(worked[c.id] || [])].map(d => projectOf(movedTo(d), cache)))) {
+        if (p === os.tmpdir()) continue;
+        const o = out[p] = out[p] || { path: p, name: isHome(p) ? 'Home' : path.basename(p), chats: 0, at: 0, exists: fs.existsSync(p) };
+        o.chats++;
+        o.at = Math.max(o.at, c.at);
+      }
+    } catch { /* unreadable */ }
+  }
+  return Object.values(out).sort((a, b) => b.at - a.at);
+}
+
+// The chats of these folders, each one once. project: which folder it goes with, first of all the one it began in.
+function chatsIn(folders) {
   const names = chatNames();
   const worked = workedIn();
   const out = [];
@@ -63,8 +98,9 @@ function chatsIn(folder) {
     try {
       const began = movedTo(folderOf(c));
       if (!began) continue;
-      const cwd = [began, ...(worked[c.id] || [])].find(d => inside(folder, d));
+      const cwd = [began, ...(worked[c.id] || [])].find(d => folders.some(f => holds(f, d)));
       if (!cwd) continue;
+      const project = folders.findIndex(f => holds(f, cwd));
       const bytes = fs.statSync(c.file).size;
       let name = names[c.id];
       if (!name && bytes < 5e6) { // small ones are quick to read, and often hold no messages at all
@@ -72,25 +108,38 @@ function chatsIn(folder) {
         if (!first) continue;
         name = first.ask.replace(/\s+/g, ' ').slice(0, 80);
       }
-      out.push({ ...c, cwd, name: hide(name || ''), bytes, label: dayTime(c.at) });
+      out.push({ ...c, cwd, project, name: hide(name || ''), bytes, label: dayTime(c.at) });
     } catch { /* unreadable */ }
   }
   return out;
 }
 
-// In a Git repository: what Git tracks or would add. Elsewhere: everything but downloaded packages and caches.
-function projectFiles(root) {
-  const out = [];
+// exact: everything but what can be made again. Otherwise what Git tracks or would add, or outside a repository
+// everything but what can be made again, and in both cases no Git history and no files with passwords or keys.
+function projectFiles(root, exact = false) {
+  const files = [];
+  const without = new Set();
   let left = 0;
   const add = rel => {
-    if (PRIVATE.test(path.basename(rel))) { left++; return; }
-    const s = fs.lstatSync(path.join(root, rel));
-    if (s.isFile() && s.size <= BIGGEST) out.push({ rel, size: s.size, mode: s.mode });
-    else left++;
+    if (!exact && PRIVATE.test(path.basename(rel))) { left++; return; }
+    const abs = path.join(root, rel);
+    const s = fs.lstatSync(abs);
+    const at = Math.floor(s.mtimeMs / 1000);
+    if (s.isFile() && s.size <= BIGGEST) files.push({ rel, size: s.size, mode: s.mode, at });
+    else if (exact && s.isSymbolicLink()) {
+      // Only links that stay inside the project still work elsewhere.
+      const link = fs.readlinkSync(abs);
+      if (!path.isAbsolute(link) && Buffer.byteLength(link) <= 100 && inside(root, path.resolve(path.dirname(abs), link))) files.push({ rel, size: 0, mode: 0o777, at, link: link.split(path.sep).join('/') });
+      else left++;
+    } else left++;
   };
-  const scan = dir => {
+  const scan = (dir, git = false, tracked = []) => {
     const abs = path.join(root, dir);
-    if (fs.existsSync(path.join(abs, '.git'))) {
+    // Files in Git are kept wherever they are, or the copy would show them as deleted.
+    if (exact && !git && fs.existsSync(path.join(abs, '.git'))) {
+      try { tracked = execFileSync('git', ['-C', abs, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean).map(f => path.join(dir, f)); } catch { tracked = []; }
+    }
+    if (!exact && fs.existsSync(path.join(abs, '.git'))) {
       let list = null;
       try { list = execFileSync('git', ['-C', abs, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { /* no git here */ }
       if (list) {
@@ -101,30 +150,51 @@ function projectFiles(root) {
         return;
       }
     }
-    for (const e of fs.readdirSync(abs, { withFileTypes: true })) {
+    const kids = fs.readdirSync(abs, { withFileTypes: true });
+    const names = kids.map(e => e.name);
+    if (!kids.length && exact) files.push({ rel: dir, size: 0, mode: 0o755, at: 0, dir: true }); // Git needs some empty folders
+    for (const e of kids) {
       const rel = path.join(dir, e.name);
-      if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name)) try { scan(rel); } catch { left++; } }
-      else try { add(rel); } catch { left++; }
+      if (e.isDirectory()) {
+        if (!exact && e.name === '.git') continue;
+        // A branch may be called "build" or "bin", so nothing is left out inside .git.
+        if (Object.values(DIRS).some(d => plain(d) === plain(path.join(abs, e.name)))) { left++; continue; }
+        if (!git && madeAgain(e.name, path.join(abs, e.name), names)) {
+          without.add(e.name);
+          for (const f of tracked) if (f.startsWith(rel + path.sep)) try { add(f); } catch { /* deleted, but still tracked */ }
+          continue;
+        }
+        try { scan(rel, git || e.name === '.git', tracked); } catch { left++; }
+      } else try { add(rel); } catch { left++; }
     }
   };
   scan('');
-  return { files: out, left };
+  return { files, left, without: [...without] };
 }
 
-function plan(folder) {
-  // The home folder, or one above it, is no project: its chats can be exported, but not everything in it.
-  if (!fs.existsSync(folder) || inside(folder, os.homedir())) return { chats: chatsIn(folder), files: 0, bytes: 0, left: 0 };
-  const p = projectFiles(folder);
-  return { chats: chatsIn(folder), files: p.files.length, bytes: p.files.reduce((n, f) => n + f.size, 0), left: p.left };
+function plan(chosen) {
+  const folders = outermost(chosen);
+  const sum = { clean: { files: 0, bytes: 0 }, exact: { files: 0, bytes: 0, without: new Set() } };
+  for (const f of folders) {
+    if (noFiles(f)) continue;
+    for (const how of ['clean', 'exact']) {
+      const p = projectFiles(f, how === 'exact');
+      sum[how].files += p.files.filter(x => !x.dir).length;
+      sum[how].bytes += p.files.reduce((n, x) => n + x.size, 0);
+      if (how === 'exact') for (const w of p.without) sum.exact.without.add(w);
+    }
+  }
+  return { folders, chats: chatsIn(folders), clean: sum.clean, exact: { ...sum.exact, without: [...sum.exact.without] } };
 }
 
 // ---- The file: an ordinary tar.gz, so it can also be opened without QuotaBoo
 
-function header(name, size, type, mode) {
+function header(name, size, type, mode, at = Math.floor(Date.now() / 1000), link = '') {
   const b = Buffer.alloc(512);
   const octal = (n, at, len) => b.write(n.toString(8).padStart(len - 1, '0'), at, 'latin1');
   Buffer.from(name).copy(b, 0, 0, 100);
-  octal(mode & 0o777, 100, 8); octal(0, 108, 8); octal(0, 116, 8); octal(size, 124, 12); octal(Math.floor(Date.now() / 1000), 136, 12);
+  octal(mode & 0o777, 100, 8); octal(0, 108, 8); octal(0, 116, 8); octal(size, 124, 12); octal(at, 136, 12);
+  Buffer.from(link).copy(b, 157, 0, 100);
   b.fill(' ', 148, 156);
   b.write(type, 156, 'latin1');
   b.write('ustar  ', 257, 'latin1');
@@ -132,10 +202,10 @@ function header(name, size, type, mode) {
   return b;
 }
 const padding = size => Buffer.alloc((512 - (size % 512)) % 512);
-function* head(name, size, mode = 0o600) {
+function* head(name, size, mode = 0o600, at, type = '0', link) {
   const long = Buffer.from(`${name}\0`);
   if (long.length > 100) yield Buffer.concat([header('././@LongLink', long.length, 'L', 0o644), long, padding(long.length)]);
-  yield header(name, size, '0', mode);
+  yield header(name, size, type, mode, at, link);
 }
 
 // Every file in the archive, one after the other, as { name, size, mode, body }.
@@ -170,7 +240,7 @@ async function* entries(file) {
           yield part;
         }
       };
-      yield { name: long || text(0, 100), size, mode: parseInt(text(100, 8), 8) || 0o600, file: type === '0', body };
+      yield { name: long || text(0, 100), size, mode: parseInt(text(100, 8), 8) || 0o600, at: parseInt(text(136, 12), 8) || 0, file: type === '0', dir: type === '5', link: type === '2' ? text(157, 100) : '', body };
       for await (const _ of body()); // whatever was not read
       await take(padding(size).length);
       long = null;
@@ -183,11 +253,23 @@ function room(dir, bytes) {
   if (bavail * bsize < bytes + 50e6) throw new Error(`Not enough disk space. This needs up to ${Math.ceil(bytes / 1e6)} MB.`);
 }
 
-// ids: the chosen chats. full: their whole logs too, not only notes. project: the folder's files too.
-async function exportTo({ target, folder, ids = [], full = false, project = false, size = 'normal' }) {
-  const chats = [];
+const fileName = (name, or) => String(name || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/^\.+|[. ]+$/g, '').slice(0, 80) || or;
+
+// ids: the chosen chats. full: their whole logs too, not only notes. files: 'none', 'clean' or 'exact'.
+async function exportTo({ target, folders: chosen, ids = [], full = false, files = 'none', size = 'normal' }) {
+  const folders = outermost(chosen);
+  const about = { quotaboo: 2, at: Date.now(), full, exact: files === 'exact', projects: [], chats: [], bytes: 0 };
+  const taken = new Set();
+  for (const f of folders) {
+    const name = isHome(f) ? 'Home' : fileName(path.basename(f), 'project');
+    let dir = name;
+    for (let n = 2; taken.has(dir.toLowerCase()); n++) dir = `${name}-${n}`;
+    taken.add(dir.toLowerCase());
+    about.projects.push({ name: dir, root: f, files: 0, home: isHome(f) });
+  }
+  const { chats } = about;
   const parts = []; // [name, { text } or { from }, size, mode]
-  for (const c of chatsIn(folder).filter(x => ids.includes(x.id))) {
+  for (const c of chatsIn(folders).filter(x => ids.includes(x.id))) {
     let chat;
     try { chat = readChat(c.tool, c.file); } catch { continue; }
     if (!chat.turns.length) continue;
@@ -197,24 +279,37 @@ async function exportTo({ target, folder, ids = [], full = false, project = fals
     const text = Buffer.from(notes({ tool: c.tool, name, log: full ? `${key}.jsonl` : null, chat, size }));
     parts.push([`chats/${key}.md`, { text }, text.length]);
     if (full) parts.push([`chats/${key}.jsonl`, { from: c.file }, Math.min(fs.statSync(c.file).size, BIGGEST)]);
-    chats.push({ tool: c.tool, id: c.id, name, at: c.at });
+    chats.push({ tool: c.tool, id: c.id, name, at: c.at, project: c.project });
   }
-  const files = project && !inside(folder, os.homedir()) ? projectFiles(folder).files : [];
-  for (const f of files) parts.push([`project/${f.rel.split(path.sep).join('/')}`, { from: path.join(folder, f.rel) }, f.size, f.mode]);
+  if (files !== 'none') {
+    folders.forEach((folder, i) => {
+      if (noFiles(folder)) return;
+      for (const f of projectFiles(folder, files === 'exact').files) {
+        const rel = f.rel.split(path.sep).join('/');
+        if (!rel) continue;
+        parts.push([`projects/${about.projects[i].name}/${rel}${f.dir ? '/' : ''}`, f.dir || f.link ? { type: f.dir ? '5' : '2', link: f.link } : { from: path.join(folder, f.rel) }, f.size, f.mode, f.at]);
+        if (!f.dir) about.projects[i].files++;
+      }
+    });
+  }
   if (!parts.length) throw new Error('There is nothing to export.');
-  const bytes = parts.reduce((n, p) => n + p[2], 0);
+  const count = about.projects.reduce((n, p) => n + p.files, 0);
+  const bytes = about.bytes = parts.reduce((n, p) => n + p[2], 0);
   room(path.dirname(target), bytes);
-  const about = Buffer.from(JSON.stringify({ quotaboo: 1, name: path.basename(folder), root: folder, at: Date.now(), full, chats, files: files.length, bytes }, null, 1));
-  parts.unshift(['quotaboo.json', { text: about }, about.length]);
+  const first = Buffer.from(JSON.stringify(about, null, 1));
+  parts.unshift(['quotaboo.json', { text: first }, first.length]);
   const partial = `${target}.part`;
   let skipped = 0;
   async function* write() {
-    for (const [name, { text, from }, size, mode] of parts) {
+    for (const [name, { text, from, type, link }, planned, mode, at] of parts) {
+      let size = planned;
+      if (type) { yield* head(name, 0, mode, at, type, link); continue; }
       if (text) { yield* head(name, size); yield text; yield padding(size); continue; }
       let fd;
       try { fd = await fs.promises.open(from); } catch { skipped++; continue; } // deleted or locked meanwhile
       try {
-        yield* head(name, size, mode);
+        size = Math.min(size, (await fd.stat()).size); // it may have become shorter since it was listed
+        yield* head(name, size, mode, at);
         let left = size;
         // A log can grow while it is read, so exactly the size in the header is taken.
         while (left) {
@@ -229,10 +324,15 @@ async function exportTo({ target, folder, ids = [], full = false, project = fals
     yield Buffer.alloc(1024);
   }
   try {
-    await require('stream/promises').pipeline(Readable.from(write(), { objectMode: false }), zlib.createGzip({ level: 5 }), fs.createWriteStream(partial, { mode: 0o600 }));
+    await require('stream/promises').pipeline(Readable.from(write(), { objectMode: false }), zlib.createGzip({ level: files === 'exact' ? 1 : 5 }), fs.createWriteStream(partial, { mode: 0o600 }));
     fs.renameSync(partial, target);
-  } catch (e) { fs.rmSync(partial, { force: true }); throw e; }
-  return { chats: chats.length, files: files.length - skipped, skipped, bytes: fs.statSync(target).size };
+  } catch (e) {
+    fs.rmSync(partial, { force: true });
+    if (e.code === 'EFBIG') throw new Error('This drive can\'t hold files this large. Use one formatted as exFAT or NTFS, or export fewer projects.');
+    if (e.code === 'ENOSPC') throw new Error('Not enough disk space.');
+    throw e;
+  }
+  return { projects: folders.length, chats: chats.length, files: count - skipped, skipped, bytes: fs.statSync(target).size };
 }
 
 // What an export holds, without unpacking it.
@@ -244,10 +344,12 @@ async function peek(file) {
       break;
     }
   } catch { /* not a tar.gz */ }
-  if (!about || about.quotaboo !== 1 || !Array.isArray(about.chats)) throw new Error('This is not a QuotaBoo export.');
-  const name = String(about.name || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/^\.+|[. ]+$/g, '').slice(0, 80) || 'project';
-  return { name, root: String(about.root || ''), label: dayTime(Number(about.at) || 0), full: Boolean(about.full), files: Number(about.files) || 0, bytes: Number(about.bytes) || 0,
-    chats: about.chats.filter(c => c && TOOLS[c.tool] && /^[\w-]{8,}$/.test(c.id)).map(c => ({ tool: c.tool, id: c.id, name: String(c.name || '').slice(0, 80), at: Number(c.at) || 0 })) };
+  if (!about || ![1, 2].includes(about.quotaboo) || !Array.isArray(about.chats)) throw new Error('This is not a QuotaBoo export.');
+  // Version 1 held one project, in a folder called "project".
+  const list = about.quotaboo === 1 ? [about] : Array.isArray(about.projects) ? about.projects : [];
+  const projects = list.map((p, i) => ({ name: fileName(p && p.name, `project-${i + 1}`), dir: about.quotaboo === 1 ? 'project/' : `projects/${p && p.name}/`, root: String((p && p.root) || ''), files: Number(p && p.files) || 0, home: Boolean(p && p.home) }));
+  return { projects, label: dayTime(Number(about.at) || 0), full: Boolean(about.full), exact: Boolean(about.exact), files: projects.reduce((n, p) => n + p.files, 0), bytes: Number(about.bytes) || 0,
+    chats: about.chats.filter(c => c && TOOLS[c.tool] && /^[\w-]{8,}$/.test(c.id) && projects[c.project || 0]).map(c => ({ tool: c.tool, id: c.id, name: String(c.name || '').slice(0, 80), at: Number(c.at) || 0, project: c.project || 0 })) };
 }
 
 // ---- Putting a full chat back into its own tool, so its resume list shows it
@@ -301,14 +403,15 @@ function restore({ tool, id, log, folder, map, name }) {
   return { id: to, file: target, counted: { offset, ...(name ? { name } : {}), ...(tool === 'codex' ? { cwd: real } : {}) } };
 }
 
-// folder: where the chats continue. create: it is a new folder, which gets the project's files.
-async function importFrom({ file, folder, create = false }) {
+// into: [{ project, folder }], where each chosen project goes. files: its files too, which needs a folder that doesn't exist yet.
+async function importFrom({ file, into, files: unpack = false }) {
   const about = await peek(file);
-  if (create && fs.existsSync(folder)) throw new Error(`${folder} already exists.`);
-  if (!create && !fs.existsSync(folder)) throw new Error(`Folder not found: ${folder}`);
+  const places = into.filter(p => about.projects[p.project]).map(p => ({ ...about.projects[p.project], ...p }));
+  if (!places.length) throw new Error('There is nothing to import.');
+  if (unpack) for (const p of places) if (p.files && fs.existsSync(p.folder)) throw new Error(`${p.folder} already exists.`);
   fs.mkdirSync(IMPORTED, { recursive: true, mode: 0o700 });
   room(IMPORTED, about.bytes);
-  room(path.dirname(folder), about.bytes);
+  for (const p of places) room(path.dirname(p.folder), about.bytes);
   const chatsDir = fs.mkdtempSync(path.join(IMPORTED, `${new Date().toISOString().slice(0, 10)}-`));
   const allowed = about.bytes * 1.1 + 64e6; // more than it says means it is damaged or a trap
   let written = 0;
@@ -316,6 +419,8 @@ async function importFrom({ file, folder, create = false }) {
   let skipped = 0;
   const texts = {};
   const restored = [];
+  const made = [];
+  const links = [];
   const save = async (e, to, mode) => {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     const fd = await fs.promises.open(to, 'wx', mode);
@@ -323,25 +428,45 @@ async function importFrom({ file, folder, create = false }) {
     finally { await fd.close(); }
   };
   try {
-    if (create) fs.mkdirSync(folder);
+    for (const p of places) if (!fs.existsSync(p.folder)) { fs.mkdirSync(p.folder); made.push(p.folder); }
     for await (const e of entries(file)) {
-      if (!e.file) continue;
-      const chat = CHAT_FILE.exec(e.name);
+      const chat = e.file && CHAT_FILE.exec(e.name);
       if (chat) {
+        const known = about.chats.find(c => `${c.tool}-${c.id}` === chat[1]);
+        if (!known || !places.some(p => p.project === known.project)) continue;
         const to = path.join(chatsDir, path.basename(e.name));
         await save(e, to, 0o600);
         if (chat[3] === 'md') texts[chat[1]] = to;
-      } else if (create && e.name.startsWith('project/')) {
-        const parts = e.name.slice(8).split('/');
-        // Nothing may land outside the new folder.
-        if (parts.some(p => !p || p === '.' || p === '..' || /[\\\0]/.test(p) || (process.platform === 'win32' && /[<>:"|?*]|[. ]$/.test(p)))) { skipped++; continue; }
-        try { await save(e, path.join(folder, ...parts), e.mode & 0o777 | 0o600); files++; } catch (err) { if (err.code !== 'EEXIST') throw err; skipped++; }
+        continue;
       }
+      const place = unpack && places.find(p => p.files && e.name.startsWith(p.dir));
+      if (!place || !(e.file || e.dir || e.link)) continue;
+      const parts = e.name.slice(place.dir.length).replace(e.dir ? /\/$/ : /$^/, '').split('/');
+      // Nothing may land outside the new folder.
+      if (parts.some(p => !p || p === '.' || p === '..' || /[\\\0]/.test(p) || (process.platform === 'win32' && /[<>:"|?*]|[. ]$/.test(p)))) { skipped++; continue; }
+      const to = path.join(place.folder, ...parts);
+      try {
+        if (e.dir) fs.mkdirSync(to, { recursive: true });
+        else if (e.link) links.push([to, e.link, place.folder]);
+        else {
+          await save(e, to, e.mode & 0o777 | 0o600);
+          if (e.at) fs.utimesSync(to, e.at, e.at);
+          files++;
+        }
+      } catch (err) { if (err.code !== 'EEXIST') throw err; skipped++; }
     }
-    // The old folder, with either slash, because the file may come from another system.
-    const root = about.root && new RegExp(`${about.root.split(/[\\/]/).map(x => x.replace(/[.*+?^${}()|[\]]/g, '\\$&')).join('[\\\\/]')}(?![\\w-])`, /^[a-z]:/i.test(about.root) ? 'gi' : 'g');
+    // Links come last, so no file is ever written through one.
+    for (const [to] of links) fs.mkdirSync(path.dirname(to), { recursive: true });
+    for (const [to, link, folder] of links) {
+      try {
+        if (path.isAbsolute(link) || /^[\\/]|^[a-z]:/i.test(link) || !inside(folder, path.resolve(path.dirname(to), link))) throw new Error('outside');
+        fs.symlinkSync(link, to);
+        files++;
+      } catch { skipped++; }
+    }
     // A folder of the old computer as it is called here; anything outside the project becomes the project.
-    const here = (old, base) => {
+    const rootOf = p => p.root && new RegExp(`${p.root.split(/[\\/]/).map(x => x.replace(/[.*+?^${}()|[\]]/g, '\\$&')).join('[\\\\/]')}(?![\\w-])`, /^[a-z]:/i.test(p.root) ? 'gi' : 'g');
+    const mapper = root => (old, base) => {
       const at = root ? old.replace(root, () => '\0') : old;
       const dir = at.startsWith('\0') ? base + at.slice(1).replace(/[\\/]+/g, path.sep) : base;
       return fs.existsSync(dir) ? dir : base;
@@ -351,40 +476,50 @@ async function importFrom({ file, folder, create = false }) {
     for (const c of about.chats) {
       const f = texts[`${c.tool}-${c.id}`];
       if (!f) continue;
+      const place = places.find(p => p.project === c.project);
+      const { folder } = place;
+      const root = rootOf(place);
       const log = f.replace(/md$/, 'jsonl');
-      const back = fs.existsSync(log) && restore({ ...c, log, folder, map: here });
+      let dir = folder;
+      const tidy = old => {
+        const text = root ? old.replace(root, () => folder) : old;
+        const line = (/^- Folder: (.*)$/m.exec(text) || [])[1] || folder;
+        const at = line.startsWith(folder) ? folder + line.slice(folder.length).replace(/[\\/]+/g, path.sep) : folder;
+        if (inside(folder, at) && fs.existsSync(at)) dir = at;
+        return text.replace(/^- Folder: .*$/m, () => `- Folder: ${dir}`);
+      };
+      const back = fs.existsSync(log) && restore({ ...c, log, folder, map: mapper(root) });
       if (back) {
         restored.push(back.file);
         if (c.at) fs.utimesSync(back.file, new Date(c.at), new Date(c.at));
         fs.writeFileSync(logs, JSON.stringify({ ...readJson(logs, {}), [back.file]: back.counted }), { mode: 0o600 });
-        fs.rmSync(f); fs.rmSync(log); // the tool has the chat itself now
-        chats.push({ ...c, id: back.id, native: true, file: back.file, path: folder, folder: path.basename(folder), label: dayTime(c.at) });
+        fs.rmSync(log); // the tool has the chat itself now
+        // The notes stay, for a new chat that doesn't build on the old one.
+        const kept = path.join(chatsDir, `${c.tool}-${back.id}.md`);
+        fs.writeFileSync(f, tidy(fs.readFileSync(f, 'utf8')).replace(/^- Full log: .*\n/m, '').replace(/ If something essential is missing, [^\n]*/, ''));
+        fs.renameSync(f, kept);
+        if (c.at) fs.utimesSync(kept, new Date(c.at), new Date(c.at));
+        chats.push({ ...c, id: back.id, native: true, file: back.file, notesFile: kept, path: folder, folder: path.basename(folder), label: dayTime(c.at) });
         continue;
       }
-      let text = fs.readFileSync(f, 'utf8');
-      if (root) text = text.replace(root, () => folder);
-      const line = (/^- Folder: (.*)$/m.exec(text) || [])[1] || folder;
-      const at = line.startsWith(folder) ? folder + line.slice(folder.length).replace(/[\\/]+/g, path.sep) : folder;
-      const dir = inside(folder, at) && fs.existsSync(at) ? at : folder;
-      text = text.replace(/^- Folder: .*$/m, () => `- Folder: ${dir}`).replace(/^- Full log: .*$/m, () => `- Full log: ${log}`);
+      const text = tidy(fs.readFileSync(f, 'utf8')).replace(/^- Full log: .*$/m, () => `- Full log: ${log}`);
       fs.writeFileSync(f, text);
       if (c.at) fs.utimesSync(f, new Date(c.at), new Date(c.at));
       chats.push({ ...c, notes: true, file: f, path: dir, folder: path.basename(dir), label: dayTime(c.at) });
     }
-    if (chats.every(c => c.native)) fs.rmSync(chatsDir, { recursive: true, force: true });
-    return { folder, files, skipped, chats: chats.sort((a, b) => b.at - a.at) };
+    if (!chats.length) fs.rmSync(chatsDir, { recursive: true, force: true });
+    return { folders: places.map(p => p.folder), files, skipped, chats: chats.sort((a, b) => b.at - a.at) };
   } catch (e) {
-    // Both folders are new, so only what this import wrote is removed.
-    for (const f of [...restored]) fs.rmSync(f, { force: true });
-    fs.rmSync(chatsDir, { recursive: true, force: true });
-    if (create && e.code !== 'EEXIST') fs.rmSync(folder, { recursive: true, force: true });
+    // All of these are new, so only what this import wrote is removed.
+    for (const f of restored) fs.rmSync(f, { force: true });
+    for (const f of [chatsDir, ...made]) fs.rmSync(f, { recursive: true, force: true });
     throw e;
   }
 }
 
-module.exports = { plan, projectFiles, exportTo, peek, importFrom, entries, head, padding };
+module.exports = { projects, plan, projectFiles, exportTo, peek, importFrom, entries, head, padding };
 if (require.main === module) {
   const a = JSON.parse(process.argv[2] || '{}');
-  Promise.resolve().then(() => (a.plan ? plan(a.plan) : a.peek ? peek(a.peek) : a.export ? exportTo(a.export) : importFrom(a.import)))
+  Promise.resolve().then(() => (a.projects ? projects() : a.plan ? plan(a.plan) : a.peek ? peek(a.peek) : a.export ? exportTo(a.export) : importFrom(a.import)))
     .then(r => fs.writeSync(1, JSON.stringify(r)), e => { console.error(e.message); process.exitCode = 1; });
 }

@@ -111,14 +111,14 @@ function activate(context) {
     child.on('close', () => { send(done || { error: problem.trim().split('\n')[0] || 'Search stopped' }); if (searcher === child) searcher = null; });
     found = [];
   }
-  function reopen(id) {
+  function reopen(id, copy) {
     const c = found.find(x => x.id === id);
     if (!c) return;
     if (c.notes) { vscode.window.showTextDocument(vscode.Uri.file(c.file)); return; }
     const { bin } = data.tools[c.tool];
     if (!bin) { vscode.window.showWarningMessage(`QuotaBoo: ${NAMES[c.tool]} was not found on this computer.`); return; }
     if (!fs.existsSync(c.path)) { vscode.window.showWarningMessage(`QuotaBoo: folder not found: ${c.path}`); return; }
-    try { terminal(`${NAMES[c.tool]}: ${c.name}`, c.path, resume({ tool: c.tool, bin, id: c.id })); }
+    try { terminal(`${NAMES[c.tool]}: ${c.name}`, c.path, resume({ tool: c.tool, bin, id: c.id, copy })); }
     catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${e.message}`); }
   }
 
@@ -188,35 +188,67 @@ function activate(context) {
   const transfer = async (title, request) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, async () => JSON.parse(await run('transfer.js', [JSON.stringify(request)], { timeout: 30 * 60e3 })));
 
   // Chats of a folder, and its files if wanted, as one file. only: the one chat to tick.
+  // Every project with chats, and any other folder added with the button.
+  async function pickProjects() {
+    const list = await transfer('Finding projects…', { projects: true });
+    const qp = vscode.window.createQuickPick();
+    const item = p => ({ label: p.name, description: `${p.chats === undefined ? '' : `${plural(p.chats, 'chat')}, `}${p.path}${p.exists ? '' : ' (folder missing, chats only)'}`, path: p.path });
+    Object.assign(qp, { title: 'Export: select projects', placeholder: 'Select one or more projects', canSelectMany: true, matchOnDescription: true, ignoreFocusOut: true, items: list.map(item), buttons: [{ iconPath: new vscode.ThemeIcon('new-folder'), tooltip: 'Add another folder' }] });
+    let picking = false;
+    return new Promise(resolve => {
+      qp.onDidTriggerButton(async () => {
+        picking = true;
+        const dir = await pickFolder('Export this folder');
+        const chosen = qp.selectedItems.map(x => x.path);
+        if (dir) {
+          chosen.push(dir);
+          if (!qp.items.some(x => x.path === dir)) qp.items = [item({ name: path.basename(dir), path: dir, exists: true }), ...qp.items];
+          qp.selectedItems = qp.items.filter(x => chosen.includes(x.path));
+        }
+        qp.show();
+        setTimeout(() => { picking = false; }, 300);
+      });
+      qp.onDidAccept(() => { if (!qp.selectedItems.length) return; resolve(qp.selectedItems.map(x => x.path)); qp.dispose(); });
+      // The folder dialog hides this list for a moment, which doesn't end it.
+      qp.onDidHide(() => setTimeout(() => { if (!picking) { resolve(null); qp.dispose(); } }, 200));
+      qp.show();
+    });
+  }
+
+  const both = r => [r.chats && plural(r.chats, 'chat'), r.files && plural(r.files, 'file')].filter(Boolean).join(' and ');
   async function exportChats(folder, only) {
     try {
-      if (!folder) {
-        const pick = await vscode.window.showQuickPick([...(data ? data.folders : []).filter(f => f.path !== os.tmpdir() && fs.existsSync(f.path)).map(f => ({ label: f.name, description: f.path, path: f.path })), { label: '$(folder) Another folder…' }], { title: 'Export: select a folder', matchOnDescription: true });
-        if (!pick) return;
-        folder = pick.path || await pickFolder('Export this folder');
-        if (!folder) return;
-      }
-      const p = await transfer('Finding chats and files…', { plan: folder });
+      const folders = folder ? [folder] : await pickProjects();
+      if (!folders) return;
+      const p = await transfer('Finding chats and files…', { plan: folders });
+      const many = p.folders.length > 1;
       let chats = [];
       if (p.chats.length) {
-        const picks = await vscode.window.showQuickPick(p.chats.map(c => ({ label: c.name || 'Unnamed chat', description: `${NAMES[c.tool]}, ${c.label}, ${sized(c.bytes)}`, picked: !only || c.id === only, c })), { title: 'Export: select chats', canPickMany: true, matchOnDescription: true });
+        const row = c => ({ label: c.name || 'Unnamed chat', description: `${NAMES[c.tool]}, ${c.label}, ${sized(c.bytes)}`, picked: !only || c.id === only, c });
+        const items = many ? p.folders.flatMap((f, i) => {
+          const own = p.chats.filter(c => c.project === i);
+          return own.length ? [{ label: path.basename(f), kind: vscode.QuickPickItemKind.Separator }, ...own.map(row)] : [];
+        }) : p.chats.map(row);
+        const picks = await vscode.window.showQuickPick(items, { title: 'Export: select chats', canPickMany: true, matchOnDescription: true });
         if (!picks) return;
         chats = picks.map(x => x.c);
       }
-      if (!chats.length && !p.files) { vscode.window.showInformationMessage('Nothing to export.'); return; }
+      if (!chats.length && !p.exact.files) { vscode.window.showInformationMessage('Nothing to export.'); return; }
       const how = chats.length ? await vscode.window.showQuickPick([
         { label: 'Full chats', description: sized(chats.reduce((n, c) => n + c.bytes, 0)), detail: 'Shows in /resume in Claude and Codex. May contain passwords and private code.', full: true },
         { label: 'Short notes', detail: 'Continue in any AI. Known password formats are removed.' }], { title: 'Export: what to save' }) : {};
       if (!how) return;
-      const what = p.files && chats.length ? await vscode.window.showQuickPick([
-        { label: 'Chats only' },
-        { label: 'Chats and project files', description: `${plural(p.files, 'file')}, ${sized(p.bytes)}`, detail: 'Without Git history, ignored files, .env and key files.', project: true }], { title: 'Export: project files' }) : { project: Boolean(p.files) };
+      const size = x => `${plural(x.files, 'file')}, ${sized(x.bytes)}`;
+      const what = p.exact.files ? await vscode.window.showQuickPick([
+        { label: 'Exact copy', description: size(p.exact), detail: `Includes Git history, .env and ignored files.${p.exact.without.length ? ` Leaves out ${p.exact.without.slice(0, 5).join(', ')}${p.exact.without.length > 5 ? ' and similar' : ''}.` : ''}`, files: 'exact' },
+        ...(p.clean.files ? [{ label: 'Code only', description: size(p.clean), detail: 'Without Git history, ignored files, .env and key files.', files: 'clean' }] : []),
+        ...(chats.length ? [{ label: 'No project files', files: 'none' }] : [])], { title: 'Export: project files' }) : { files: 'none' };
       if (!what) return;
-      const target = await vscode.window.showSaveDialog({ title: 'Export', defaultUri: vscode.Uri.file(path.join(os.homedir(), `${path.basename(folder)}-${new Date().toISOString().slice(0, 10)}.tar.gz`)), filters: { 'QuotaBoo export': ['gz'] } });
+      const name = many ? `quotaboo-${p.folders.length}-projects` : path.basename(p.folders[0]);
+      const target = await vscode.window.showSaveDialog({ title: 'Export', defaultUri: vscode.Uri.file(path.join(os.homedir(), `${name}-${new Date().toISOString().slice(0, 10)}.tar.gz`)), filters: { 'QuotaBoo export': ['gz'] } });
       if (!target) return;
-      const r = await transfer('Exporting…', { export: { target: target.fsPath, folder, ids: chats.map(c => c.id), full: Boolean(how.full), project: Boolean(what.project), size: data.settings.notesSize } });
-      const parts = [r.chats && plural(r.chats, 'chat'), r.files && plural(r.files, 'file')].filter(Boolean).join(' and ');
-      if (await vscode.window.showInformationMessage(`Exported ${parts} (${sized(r.bytes)}).${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}${p.chats.length ? '' : ' No chats found for this folder.'}`, 'Show file') === 'Show file') vscode.commands.executeCommand('revealFileInOS', target);
+      const r = await transfer('Exporting…', { export: { target: target.fsPath, folders: p.folders, ids: chats.map(c => c.id), full: Boolean(how.full), files: what.files, size: data.settings.notesSize } });
+      if (await vscode.window.showInformationMessage(`Exported ${many ? `${r.projects} projects: ` : ''}${both(r)} (${sized(r.bytes)}).${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}${what.files === 'exact' ? ' It may contain passwords.' : ''}${p.chats.length ? '' : ' No chats found.'}`, 'Show file') === 'Show file') vscode.commands.executeCommand('revealFileInOS', target);
     } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: export failed: ${e.message}`); }
   }
 
@@ -225,23 +257,46 @@ function activate(context) {
       const file = await vscode.window.showOpenDialog({ title: 'Import', openLabel: 'Import', filters: { 'QuotaBoo export': ['gz'] } });
       if (!file) return;
       const about = JSON.parse(await run('transfer.js', [JSON.stringify({ peek: file[0].fsPath })]));
-      const parts = [about.chats.length && plural(about.chats.length, 'chat'), about.files && plural(about.files, 'file')].filter(Boolean).join(' and ');
-      if (await vscode.window.showWarningMessage(`Import "${about.name}"?`, { modal: true, detail: `${parts}, ${sized(about.bytes)}. Exported ${about.label}.${about.full ? ' Full chats are added to Claude and Codex.' : ''}\n\nOnly import files you trust.` }, 'Import') !== 'Import') return;
-      const NEW = { label: 'New project folder', detail: 'Unpacks the project files there.' };
-      const where = about.files && about.chats.length ? await vscode.window.showQuickPick([NEW, { label: 'Existing folder', detail: 'Imports only the chats.' }], { title: 'Import: project folder' }) : about.files ? NEW : {};
+      const count = i => ({ chats: about.chats.filter(c => c.project === i).length, files: about.projects[i].files });
+      const title = about.projects.length === 1 ? `"${about.projects[0].name}"` : `${about.projects.length} projects`;
+      if (await vscode.window.showWarningMessage(`Import ${title}?`, { modal: true, detail: `${both({ chats: about.chats.length, files: about.files })}, ${sized(about.bytes)}. Exported ${about.label}.${about.full ? ' Full chats are added to Claude and Codex.' : ''}\n\nOnly import files you trust.` }, 'Import') !== 'Import') return;
+      let chosen = about.projects.map((p, i) => ({ ...p, project: i }));
+      if (chosen.length > 1) {
+        const picks = await vscode.window.showQuickPick(chosen.map(p => ({ label: p.name, description: both(count(p.project)), picked: true, p })), { title: 'Import: select projects', canPickMany: true });
+        if (!picks || !picks.length) return;
+        chosen = picks.map(x => x.p);
+      }
+      const files = chosen.some(p => p.files);
+      const chats = chosen.some(p => count(p.project).chats);
+      const one = chosen.length === 1;
+      const where = files && chats ? await vscode.window.showQuickPick([
+        { label: one ? 'New project folder' : 'New project folders', detail: 'Unpacks the project files there.', files: true },
+        { label: one ? 'Existing folder' : 'Existing folders', detail: one ? 'Imports only the chats.' : 'Imports only the chats, into folders with the same names.' }], { title: 'Import: project files' }) : { files };
       if (!where) return;
-      const picked = await pickFolder(where === NEW ? `Create "${about.name}" here` : 'Select project folder', os.homedir());
+      const places = chosen.filter(p => !p.home);
+      const direct = one && !where.files;
+      const picked = places.length ? await pickFolder(where.files ? (one ? `Create "${chosen[0].name}" here` : 'Create the projects here') : direct ? 'Select project folder' : 'Select the folder that holds the projects', os.homedir()) : os.homedir();
       if (!picked) return;
-      const r = await transfer('Importing…', { import: { file: file[0].fsPath, folder: where === NEW ? path.join(picked, about.name) : picked, create: where === NEW } });
+      // A name that is taken gets a number, so nothing is overwritten.
+      const free = name => { let to = path.join(picked, name); for (let n = 2; fs.existsSync(to); n++) to = path.join(picked, `${name}-${n}`); return to; };
+      const into = chosen.map(p => ({ project: p.project, folder: p.home ? os.homedir() : direct ? picked : where.files && p.files ? free(p.name) : path.join(picked, p.name) }));
+      const r = await transfer('Importing…', { import: { file: file[0].fsPath, into, files: Boolean(where.files) } });
       found = [...r.chats, ...found];
-      const done = [r.chats.length && plural(r.chats.length, 'chat'), r.files && plural(r.files, 'file')].filter(Boolean).join(' and ');
-      const next = await vscode.window.showInformationMessage(`Imported ${done}.${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}`, ...(r.chats.length ? ['Open a chat'] : []), 'Open folder');
-      if (next === 'Open folder') vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(r.folder), { forceNewWindow: true });
+      const next = await vscode.window.showInformationMessage(`Imported ${one ? '' : `${chosen.length} projects: `}${both({ chats: r.chats.length, files: r.files })}.${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}`, ...(r.chats.length ? ['Open a chat'] : []), 'Open folder');
+      if (next === 'Open folder') {
+        const dir = r.folders.length === 1 ? { path: r.folders[0] } : await vscode.window.showQuickPick(r.folders.map(f => ({ label: path.basename(f), description: f, path: f })), { title: 'Select a folder to open' });
+        if (dir) vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(dir.path), { forceNewWindow: true });
+      }
       if (next !== 'Open a chat') return;
-      const pick = r.chats.length === 1 ? { c: r.chats[0] } : await vscode.window.showQuickPick(r.chats.map(c => ({ label: c.name, description: `${NAMES[c.tool]}, ${c.label}`, c })), { title: 'Select a chat to open' });
+      const pick = r.chats.length === 1 ? { c: r.chats[0] } : await vscode.window.showQuickPick(r.chats.map(c => ({ label: c.name, description: `${one ? '' : `${c.folder}, `}${NAMES[c.tool]}, ${c.label}`, c })), { title: 'Select a chat to open', matchOnDescription: true });
       if (!pick) return;
       if (!found.includes(pick.c)) found.unshift(pick.c);
-      if (pick.c.native) reopen(pick.c.id); else continueChat(pick.c);
+      if (!pick.c.native) { continueChat(pick.c); return; }
+      const as = await vscode.window.showQuickPick([
+        { label: 'Same account', detail: 'Continues the full chat.' },
+        { label: 'Different account', detail: 'Continues in a copy. Some team accounts may block this.', copy: true },
+        { label: 'New chat from notes', detail: 'Starts fresh in any account and any AI.', notes: true }], { title: `Open "${pick.c.name}"` });
+      if (as) { if (as.notes) continueChat({ ...pick.c, notes: true, file: pick.c.notesFile }); else reopen(pick.c.id, as.copy); }
     } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: import failed: ${e.message}`); }
   }
 

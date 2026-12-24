@@ -913,16 +913,16 @@ test('export and import: chats and files arrive in a new folder, and nothing pri
   const id = 'aaaabbbb-trip';
   put(`${root}/claude/projects/trip/${id}.jsonl`, lines([{ type: 'user', timestamp: ts, cwd: `${dir}/src`, sessionId: id, message: { content: `Zebra crossing in ${dir}/a.txt, password: hunter22x` } }, { type: 'assistant', timestamp: ts, message: { id: 'm', content: [{ type: 'text', text: 'Painted.' }] } }, { type: 'permission-mode', permissionMode: 'auto', sessionId: id }]));
   put(`${root}/claude/projects/trip/ccccdddd-near.jsonl`, lines([{ type: 'user', timestamp: ts, cwd: `${dir} two`, message: { content: 'Another project' } }]));
-  const p = plan(dir);
-  assert.deepStrictEqual([p.chats.map(c => c.id), p.files], [[id], 4]);
+  const p = plan([dir]);
+  assert.deepStrictEqual([p.chats.map(c => c.id), p.clean.files], [[id], 4]);
 
   const target = `${root}/trip/out.tar.gz`;
-  assert.deepStrictEqual((r => [r.chats, r.files, r.skipped])(await exportTo({ target, folder: dir, ids: [id], full: true, project: true })), [1, 4, 0]);
+  assert.deepStrictEqual((r => [r.chats, r.files, r.skipped])(await exportTo({ target, folders: [dir], ids: [id], full: true, files: 'clean' })), [1, 4, 0]);
   if (linux) assert.match(require('child_process').execFileSync('tar', ['tzf', target], { encoding: 'utf8' }), /^quotaboo\.json\nchats\/claude-aaaabbbb-trip\.md\n/);
-  assert.deepStrictEqual((a => [a.name, a.files, a.full, a.chats.length])(await peek(target)), ['my app', 4, true, 1]);
+  assert.deepStrictEqual((a => [a.projects[0].name, a.files, a.full, a.chats.length])(await peek(target)), ['my app', 4, true, 1]);
 
   const to = `${root}/trip/new place`;
-  const r = await importFrom({ file: target, folder: to, create: true });
+  const r = await importFrom({ file: target, into: [{ project: 0, folder: to }], files: true });
   assert.strictEqual(r.files, 4);
   assert.strictEqual(fs.readFileSync(`${to}/${deep}`, 'utf8').length, 1500);
   assert.ok(!fs.existsSync(`${to}/.env`) && fs.existsSync(`${to}/.env.example`) && !fs.existsSync(`${to}/link`));
@@ -934,51 +934,107 @@ test('export and import: chats and files arrive in a new folder, and nothing pri
   assert.deepStrictEqual([path.normalize(said.cwd), said.sessionId], [path.join(fs.realpathSync(to), 'src'), back.id]);
   assert.ok(said.message.content.includes(`Zebra crossing in ${dir}/a.txt`)); // what was said is untouched
   assert.ok(!fs.readFileSync(back.file, 'utf8').includes('permission-mode'));
+  // Its notes stay too, on their own, and aren't found as a second chat.
+  const kept = fs.readFileSync(back.notesFile, 'utf8');
+  assert.ok(kept.includes(`- Folder: ${path.join(to, 'src')}`) && !/Full log|essential is missing/.test(kept));
+  assert.strictEqual(search('zebra').items.filter(c => c.id === back.id).length, 1);
+  const { resume } = require('../handoff.js');
+  assert.match(resume({ tool: 'claude', bin: '/x/claude', id: back.id, copy: true }), /--resume .*--fork-session$/);
+  assert.match(resume({ tool: 'codex', bin: '/x/codex', id: back.id, copy: true }), / fork /);
   const counted = JSON.parse(fs.readFileSync(`${root}/data/imported/logs.json`, 'utf8'))[back.file];
   assert.strictEqual(counted.offset, fs.statSync(back.file).size); // so its history isn't counted as usage
 
-  await exportTo({ target, folder: dir, ids: [id], project: true });
-  const text = fs.readFileSync((await importFrom({ file: target, folder: to })).chats[0].file, 'utf8');
+  await exportTo({ target, folders: [dir], ids: [id], files: 'clean' });
+  const text = fs.readFileSync((await importFrom({ file: target, into: [{ project: 0, folder: to }] })).chats[0].file, 'utf8');
   assert.strictEqual(path.normalize(/^- Folder: (.*)$/m.exec(text)[1]), path.join(to, 'src'));
   assert.ok(text.includes(`Zebra crossing in ${to}/a.txt`) && !text.includes('hunter22x') && !text.includes(dir));
-  await assert.rejects(importFrom({ file: target, folder: to, create: true }), /already exists/);
+  await assert.rejects(importFrom({ file: target, into: [{ project: 0, folder: to }], files: true }), /already exists/);
   // A chat that began elsewhere counts for every folder it worked in.
   const state = `${root}/data/state-6.json`;
   const saved = fs.existsSync(state) ? fs.readFileSync(state) : null;
   put(state, JSON.stringify({ files: { 'claude:trip/ccccdddd-near.jsonl': { last: { [`${dir}/src`]: 1 } } } }));
-  assert.deepStrictEqual(plan(dir).chats.map(c => c.id).sort(), [id, 'ccccdddd-near']);
+  assert.deepStrictEqual(plan([dir]).chats.map(c => c.id).sort(), [id, 'ccccdddd-near']);
   if (saved) fs.writeFileSync(state, saved); else fs.rmSync(state);
   // Exported on Windows, imported here.
   const win = Buffer.from(JSON.stringify({ quotaboo: 1, name: 'app', root: 'C:\\Users\\me\\app', chats: [{ tool: 'claude', id: 'eeeeffff-win', name: 'W' }], files: 0, bytes: 200 }));
   const note = Buffer.from('# N\n- Folder: c:\\Users\\me\\app\\src\n\nSee C:/Users/me/app/a.txt and C:\\Users\\me\\app-two');
   fs.writeFileSync(target, require('zlib').gzipSync(Buffer.concat([...head('quotaboo.json', win.length), win, padding(win.length), ...head('chats/claude-eeeeffff-win.md', note.length), note, padding(note.length), Buffer.alloc(1024)])));
-  const [w] = (await importFrom({ file: target, folder: to })).chats;
+  const [w] = (await importFrom({ file: target, into: [{ project: 0, folder: to }] })).chats;
   assert.strictEqual(path.normalize(w.path), path.join(to, 'src'));
   assert.ok(fs.readFileSync(w.file, 'utf8').endsWith(`See ${to}/a.txt and C:\\Users\\me\\app-two`));
-  await exportTo({ target, folder: dir, ids: [id], full: true, project: true });
+  await exportTo({ target, folders: [dir], ids: [id], full: true, files: 'clean' });
   fs.rmSync(`${root}/claude/projects`, { recursive: true });
-  assert.deepStrictEqual(search('zebra').items.map(c => [c.tool, c.id, c.notes]), [['claude', id, true]]);
+  const left = search('zebra').items; // only notes are left now, each chat once
+  assert.ok(left.some(c => c.id === id) && left.every(c => c.notes) && new Set(left.map(c => c.id)).size === left.length);
 
-  assert.strictEqual(plan(root).files, 0); // the home folder
+  assert.strictEqual(plan([root]).exact.files, 0); // the home folder
 
   // Notes only: no log, and no files.
   put(`${root}/claude/projects/trip/${id}.jsonl`, lines([{ type: 'user', timestamp: ts, cwd: dir, message: { content: 'Again' } }]));
-  await exportTo({ target, folder: dir, ids: [id] });
+  await exportTo({ target, folders: [dir], ids: [id] });
   fs.rmSync(`${root}/data/imported`, { recursive: true });
-  const n = await importFrom({ file: target, folder: to });
+  const n = await importFrom({ file: target, into: [{ project: 0, folder: to }] });
   assert.ok(n.files === 0 && !fs.existsSync(n.chats[0].file.replace(/md$/, 'jsonl')) && !/Full log/.test(fs.readFileSync(n.chats[0].file, 'utf8')));
-  await assert.rejects(exportTo({ target, folder: dir }), /nothing to export/);
+  await assert.rejects(exportTo({ target, folders: [dir] }), /nothing to export/);
 
   // A file made to escape the folder, one that is cut off, and one that is something else.
   const about = Buffer.from(JSON.stringify({ quotaboo: 1, name: '../x', chats: [], files: 2, bytes: 10 }));
   const pack = (...items) => require('zlib').gzipSync(Buffer.concat([...items.flatMap(([name, body]) => [...head(name, body.length), body, padding(body.length)]), Buffer.alloc(1024)]));
   fs.writeFileSync(target, pack(['quotaboo.json', about], ['project/../../evil', Buffer.from('x')], ['project//evil', Buffer.from('x')], ['../evil', Buffer.from('x')], ['project/ok', Buffer.from('x')]));
-  const e = await importFrom({ file: target, folder: `${root}/trip/safe`, create: true });
+  const e = await importFrom({ file: target, into: [{ project: 0, folder: `${root}/trip/safe` }], files: true });
   assert.deepStrictEqual([e.files, e.skipped, fs.readdirSync(`${root}/trip/safe`), fs.existsSync(`${root}/evil`) || fs.existsSync(`${root}/trip/evil`)], [1, 2, ['ok'], false]);
-  assert.ok(!/[\\/]/.test((await peek(target)).name));
+  assert.ok(!/[\\/]/.test((await peek(target)).projects[0].name));
   fs.writeFileSync(target, pack(['quotaboo.json', about], ['project/big', Buffer.alloc(70e6)]));
-  await assert.rejects(importFrom({ file: target, folder: `${root}/trip/trap`, create: true }), /larger than it says/);
+  await assert.rejects(importFrom({ file: target, into: [{ project: 0, folder: `${root}/trip/trap` }], files: true }), /larger than it says/);
   assert.ok(!fs.existsSync(`${root}/trip/trap`));
   fs.writeFileSync(target, 'hello');
   await assert.rejects(peek(target), /not a QuotaBoo export/);
+});
+
+test('export and import: several projects at once, as exact copies', async () => {
+  const { projects, plan, exportTo, peek, importFrom, head, padding } = require('../transfer.js');
+  const base = `${root}/many`;
+  const [one, two] = [`${base}/x/app`, `${base}/y/app`]; // the same name twice
+  const git = (dir, ...a) => require('child_process').execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', ...a], { encoding: 'utf8' });
+  for (const [f, s] of [['a.js', 'one'], ['.gitignore', '.env\nnode_modules\ndata.db\n.next\nvenv\nfar\nweb/bin/*\n!web/bin/keep.txt\n'], ['.env', 'KEY=1'], ['data.db', 'rows'], ['node_modules/m/i.js', 'no'], ['.next/x', 'no'], ['venv/pyvenv.cfg', ''], ['web/A.csproj', ''], ['web/bin/A.dll', 'no'], ['web/bin/keep.txt', 'in Git'], ['tool/bin/run', 'yes'], ['target/plan.txt', 'yes']]) put(`${one}/${f}`, s);
+  fs.mkdirSync(`${one}/empty`);
+  git(one, 'init', '-q'); git(one, 'add', '.'); git(one, 'commit', '-qm', 'First'); git(one, 'branch', 'bin');
+  put(`${one}/a.js`, 'changed');
+  if (linux) { fs.symlinkSync('a.js', `${one}/near`); fs.symlinkSync('/etc/passwd', `${one}/far`); }
+  put(`${two}/b.js`, 'two');
+  for (const [id, dir] of [['11112222-one', one], ['33334444-two', two]]) put(`${root}/claude/projects/many/${id}.jsonl`, lines([{ type: 'user', timestamp: ts, cwd: dir, sessionId: id, message: { content: 'Hello' } }]));
+  assert.ok(projects().every(p => p.path !== os.tmpdir() && p.chats > 0));
+  assert.strictEqual(plan([`${root}/claude`]).exact.files, 0); // it may hold a sign-in
+
+  const p = plan([one, two, `${one}/web`]); // web is inside the first one
+  assert.deepStrictEqual([p.folders, p.chats.map(c => c.project).sort(), p.exact.without.sort()], [[one, two], [0, 1], ['.next', 'bin', 'node_modules', 'venv']]);
+  const target = `${base}/out.tar.gz`;
+  const x = await exportTo({ target, folders: [one, two], ids: ['11112222-one', '33334444-two'], full: true, files: 'exact' });
+  assert.deepStrictEqual([x.projects, x.chats, x.skipped], [2, 2, 0]);
+  assert.deepStrictEqual((await peek(target)).projects.map(q => q.name), ['app', 'app-2']);
+  if (linux) assert.match(require('child_process').execFileSync('tar', ['tvzf', target], { encoding: 'utf8' }), /projects\/app\/near -> a\.js/);
+
+  const to = [`${base}/new-one`, `${base}/new-two`];
+  const r = await importFrom({ file: target, into: to.map((folder, project) => ({ project, folder })), files: true });
+  assert.deepStrictEqual([r.files, r.skipped, r.chats.map(c => c.path).sort()], [x.files, 0, to]);
+  assert.strictEqual(git(to[0], 'log', '--format=%s').trim(), 'First');
+  assert.strictEqual(git(to[0], 'status', '--porcelain'), git(one, 'status', '--porcelain'));
+  assert.ok(git(to[0], 'branch').includes('bin'));
+  assert.deepStrictEqual(['.env', 'data.db', 'empty', 'tool/bin/run', 'target/plan.txt', 'node_modules', '.next', 'venv', 'web/bin/A.dll', 'far', 'web/bin/keep.txt'].map(f => fs.existsSync(`${to[0]}/${f}`)), [true, true, true, true, true, false, false, false, false, false, true]);
+  assert.strictEqual(Math.floor(fs.statSync(`${to[0]}/a.js`).mtimeMs / 1000), Math.floor(fs.statSync(`${one}/a.js`).mtimeMs / 1000));
+  if (linux) assert.strictEqual(fs.readlinkSync(`${to[0]}/near`), 'a.js');
+  assert.strictEqual(fs.readFileSync(`${to[1]}/b.js`, 'utf8'), 'two');
+
+  // Only one of them, chats only.
+  const only = await importFrom({ file: target, into: [{ project: 1, folder: `${base}/third` }] });
+  assert.deepStrictEqual([only.files, only.chats.map(c => c.path), fs.readdirSync(`${base}/third`)], [0, [`${base}/third`], []]);
+
+  // Links that lead out, and files for a project said to have none.
+  const pack = (about, ...items) => require('zlib').gzipSync(Buffer.concat([['quotaboo.json', Buffer.from(JSON.stringify(about))], ...items].flatMap(([name, body, type, link]) => [...head(name, body.length, 0o600, 0, type, link), body, padding(body.length)]).concat(Buffer.alloc(1024))));
+  const none = Buffer.alloc(0);
+  const about = { quotaboo: 2, chats: [], bytes: 10, projects: [{ name: 'p', files: 3 }, { name: 'q', files: 0 }] };
+  fs.writeFileSync(target, pack(about, ['projects/p/up', none, '2', '..'], ['projects/p/abs', none, '2', '/etc'], ['projects/p/l', none, '2', 's'], ['projects/p/l/f', Buffer.from('x')], ['projects/q/evil', Buffer.from('x')]));
+  const e = await importFrom({ file: target, into: [{ project: 0, folder: `${base}/p` }, { project: 1, folder: base }], files: true });
+  assert.deepStrictEqual([e.files, e.skipped, fs.readdirSync(`${base}/p`), fs.existsSync(`${base}/evil`)], [1, 3, ['l'], false]);
+  assert.ok(fs.lstatSync(`${base}/p/l`).isDirectory());
 });

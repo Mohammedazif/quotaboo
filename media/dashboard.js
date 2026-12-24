@@ -120,10 +120,12 @@ function coachSection(data, tools) {
 }
 
 function workingNow(sessions, folders) {
-  const busy = sessions.filter(s => s.busy);
+  // The same folders as in the status bar popup, the panel and the widget.
+  const active = folders.filter(f => f.activeTools.length);
   return section('Working now', sessions.length ? el('button', { className: 'link', onclick: () => go('chats') }, `All ${sessions.length} open chats`) : null,
-    busy.length ? table(['Chat', 'AI', 'Folder'], busy.slice(0, 5).map(s => [el('span', { className: 'clip', title: s.name }, s.name), who(s.tool), el('span', { title: s.path || '' }, s.folder)]), 3)
-      : el('p', { className: 'muted' }, folders.length ? `No active chats. Last folder: ${folders[0].name}, ${folders[0].lastLabel}.` : 'No active chats.'));
+    active.length ? table(['Folder', 'AI', 'Last used'], active.slice(0, 5).map(f => [el('span', { className: 'clip', title: f.path || '' }, f.name), el('span', {}, ...f.activeTools.flatMap((id, n) => [n ? ' ' : '', who(id)])), f.lastLabel]), 3)
+      : el('p', { className: 'muted' }, folders.length ? `No recent activity. Last folder: ${folders[0].name}, ${folders[0].lastLabel}.` : 'No recent activity.'),
+    active.length ? el('p', { className: 'muted small note' }, `Used in the last 10 minutes.${active.length > 5 ? ` ${active.length - 5} more in Folders.` : ''}`) : null);
 }
 
 const tip = el('div', { className: 'tip small', hidden: '' });

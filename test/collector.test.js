@@ -1177,7 +1177,7 @@ test('antigravity: tokens, folder, notes and search come from its own files', { 
   const r = await collect({ force: true });
   assert.deepStrictEqual(r.tools.antigravity.today, { input: 120, cached: 300, output: 15 });
   assert.strictEqual(r.tools.antigravity.dormant, false);
-  assert.ok(r.folders.some(f => f.path === cwd));
+  assert.ok(r.folders.some(f => f.path === projectOf(cwd, new Map())));
   const { file } = handoff({ tool: 'antigravity', id, name: 'Gate colours' });
   const text = fs.readFileSync(file, 'utf8');
   assert.match(text, /Antigravity chat[\s\S]*Paint the gate x[\s\S]*The gate is green\.[\s\S]*gate\.txt/);

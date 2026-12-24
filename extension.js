@@ -655,10 +655,31 @@ function activate(context) {
   const extra = [...copies.filter(t => t !== keep), ...tabsOf('aiUsage.panel')];
   if (extra.length) vscode.window.tabGroups.close(extra, true);
 
+  function openPanel(where) {
+    if (panel) { panel.reveal(); return; }
+    const asleep = tabsOf('quotaboo.panel'); // tabs that aren't connected are replaced, instead of adding another
+    adopt(vscode.window.createWebviewPanel('quotaboo.panel', 'QuotaBoo', where, {}));
+    if (asleep.length) vscode.window.tabGroups.close(asleep, true);
+  }
+
+  // When you look at a tab from before a reload, VS Code connects it at once. One from before the extension was disabled
+  // or restarted stays open too, but is never connected, so it is replaced.
+  let waiting = null;
+  function reconnect() {
+    const lost = () => !panel && tabsOf('quotaboo.panel').find(t => t.isActive);
+    if (waiting || !lost()) return;
+    waiting = setTimeout(() => {
+      waiting = null;
+      const tab = lost();
+      if (tab) openPanel({ viewColumn: tab.group.viewColumn, preserveFocus: true });
+    }, 1500);
+  }
+
   const timer = setInterval(() => refresh(false), REFRESH_MS);
   context.subscriptions.push(
     status,
-    { dispose: () => clearInterval(timer) },
+    { dispose: () => { clearInterval(timer); clearTimeout(waiting); } },
+    vscode.window.tabGroups.onDidChangeTabs(reconnect),
     listen(),
     vscode.commands.registerCommand('quotaboo.refresh', () => refresh(true)),
     vscode.commands.registerCommand('quotaboo.exportCsv', exportCsv),
@@ -668,15 +689,7 @@ function activate(context) {
     vscode.commands.registerCommand('quotaboo.import', () => importChats()),
     vscode.commands.registerCommand('quotaboo.searchChats', () => show('chats')),
     vscode.commands.registerCommand('quotaboo.setup', () => show('setup')),
-    vscode.commands.registerCommand('quotaboo.open', async () => {
-      if (panel) return panel.reveal();
-      // After a reload, a dashboard tab that hasn't been looked at yet isn't connected. Replace it instead of adding another.
-      const asleep = tabsOf('quotaboo.panel');
-      if (asleep.length) await vscode.window.tabGroups.close(asleep, true);
-      if (panel) return panel.reveal();
-      adopt(vscode.window.createWebviewPanel('quotaboo.panel', 'QuotaBoo', vscode.ViewColumn.Active, {}));
-    }),
-    // Brings the dashboard tab back after a window reload, and closes any extra copies.
+    vscode.commands.registerCommand('quotaboo.open', () => openPanel(vscode.ViewColumn.Active)),
     vscode.window.registerWebviewPanelSerializer('quotaboo.panel', {
       async deserializeWebviewPanel(restored) {
         if (panel) restored.dispose(); else adopt(restored);
@@ -703,6 +716,7 @@ function activate(context) {
     greet();
   }).catch(() => {});
   refresh(false);
+  reconnect();
 }
 
 const NAMES = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' };

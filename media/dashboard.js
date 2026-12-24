@@ -701,7 +701,9 @@ function loading(percent) {
   box.querySelector('p').textContent = percent < 100 ? `Reading your usage… ${percent}%` : 'Checking your limits…';
 }
 
+let answered = false;
 addEventListener('message', e => {
+  answered = true;
   if (e.data.view) { view = e.data.view; remember(); }
   if ('progress' in e.data) { loading(e.data.progress); return; }
   if (e.data.search) { if (e.data.search.query !== searching) return; results = e.data.search; if (!results.searching) searching = false; }
@@ -712,4 +714,8 @@ addEventListener('message', e => {
   render();
 });
 vscode.postMessage('ready');
+setTimeout(() => {
+  const text = document.querySelector('.loading p');
+  if (!answered && text) text.textContent = `QuotaBoo isn't running. Check that the extension is enabled.`;
+}, 5000);
 if (view === 'cleanup') lookAgain();

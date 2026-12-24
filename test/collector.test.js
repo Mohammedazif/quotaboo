@@ -372,7 +372,7 @@ test('reading many logs pauses now and then, so limit checks get their answers i
   assert.strictEqual(Object.keys(state.files).length, 30);
 });
 
-test('first start: the dashboard opens by itself with Buddy, then says welcome, and only once', { skip: !linux }, async () => {
+test('first start and restart: the dashboard opens by itself once, and a tab that lost its connection is replaced', { skip: !linux }, async () => {
   const windows = [{ name: '', used_percent: 40, window_minutes: 10080, resets_at: (Date.now() + 50 * h) / 1000 }];
   const start = (name, config, ...how) => new Promise((resolve, reject) => {
     const dir = `${root}/${name}`;
@@ -380,11 +380,15 @@ test('first start: the dashboard opens by itself with Buddy, then says welcome, 
     if (config) put(`${dir}/data/config.json`, JSON.stringify(config));
     put(`${dir}/codex/sessions/r.jsonl`, lines([{ timestamp: ts, type: 'session_meta', payload: { id: 'r', cwd: '/srv/one' } }, { type: 'event_msg', timestamp: ts, payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 1 }, last_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 0 } } } }]));
     const env = { ...process.env, QUOTABOO_SILENT: '1', CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_GEMINI_DIR: `${dir}/gemini`, QUOTABOO_DATA_DIR: `${dir}/data` };
-    require('child_process').execFile(process.execPath, [path.join(__dirname, 'start-extension.js'), '0', 'new', ...how], { env }, (err, out) => (err ? reject(err) : resolve(out.trim().split('\n'))));
+    require('child_process').execFile(process.execPath, [path.join(__dirname, 'start-extension.js'), '0', ...how], { env }, (err, out) => (err ? reject(err) : resolve(out.trim().split('\n'))));
   });
-  const [first, done, behind] = await Promise.all([start('new1', null), start('new2', { setupDone: true }), start('new3', null, 'behind')]);
+  const [first, done, behind, left, kept] = await Promise.all([start('new1', null, 'new'), start('new2', { setupDone: true }, 'new'), start('new3', null, 'new', 'behind'), start('left', { setupDone: true }, 'left'), start('kept', { setupDone: true }, 'kept')]);
   assert.deepStrictEqual(first.filter(s => !/^progress/.test(s)), ['opens by itself', 'Buddy is loading', 'page setup', 'new: 60% left, sizes false, bar $(graph) Codex wk 40%', 'remembers setupShown', 'new: 60% left, sizes true, bar $(graph) Codex wk 40%']);
   assert.deepStrictEqual([done, behind], Array(2).fill(['stays closed, bar $(graph) Codex wk 40%'])); // set up before, or another window is in use
+  // Disabling and enabling the extension leaves its tab without a connection. It is replaced in the same place.
+  assert.deepStrictEqual(left.slice(0, 3), ['new tab in {"viewColumn":2,"preserveFocus":true}', 'closes 1 tab', 'Buddy is loading']);
+  assert.match(left[3], /^new: 60% left/);
+  assert.ok(kept.some(x => /^new: 60% left/.test(x)) && !kept.some(x => /new tab|closes|closed/.test(x)), kept.join(', ')); // after a reload
 });
 
 test('working now: only where an AI is replying at this moment, others say when', () => {

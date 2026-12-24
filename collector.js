@@ -857,7 +857,12 @@ function openSessions(state) {
   for (const s of Array.isArray(grok) ? grok : []) {
     if (!alive(s.pid, s.pid_start)) continue;
     const st = find('grok', s.session_id);
-    push(s.session_id, 'grok', null, s.cwd, false, latest(st) || Date.parse(s.opened_at), st);
+    // Grok keeps a chat's title and size in its folder.
+    const summary = walk(path.join(DIRS.grok, 'sessions'), n => n === 'summary.json').find(f => path.basename(path.dirname(f)) === s.session_id);
+    const about = summary ? readJson(summary, {}) : {};
+    const size = summary ? readJson(path.join(path.dirname(summary), 'signals.json'), {}) : {};
+    push(s.session_id, 'grok', about.generated_title || about.session_summary, s.cwd, false, latest(st) || Date.parse(s.opened_at),
+      { ctx: size.contextTokensUsed, ctxMax: size.contextWindowTokens });
   }
   return out.sort((a, b) => b.busy - a.busy || b.last - a.last);
 }

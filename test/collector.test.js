@@ -63,6 +63,19 @@ test('grok: replaces a session when its usage file changes', async () => {
   assert.deepStrictEqual((await collect()).tools.grok.today, { input: 8, cached: 12, output: 4 });
 });
 
+test('grok: an open chat shows its title and size', async () => {
+  const dir = `${root}/grok/sessions/w/dddddddd-4`;
+  put(`${dir}/summary.json`, JSON.stringify({ info: { cwd: root }, session_summary: 'First words', generated_title: 'Fix the poster' }));
+  put(`${dir}/signals.json`, JSON.stringify({ contextTokensUsed: 212057, contextWindowTokens: 500000 }));
+  put(`${root}/grok/active_sessions.json`, JSON.stringify(['dddddddd-4', 'eeeeeeee-5'].map(id => ({ session_id: id, pid: process.pid, cwd: root, opened_at: ts }))));
+  const open = (await collect()).sessions.filter(s => s.tool === 'grok');
+  fs.rmSync(`${root}/grok/active_sessions.json`);
+  fs.rmSync(dir, { recursive: true });
+  const of = id => { const { name, context, contextMax } = open.find(s => s.id === id); return { name, context, contextMax }; };
+  assert.deepStrictEqual(of('dddddddd-4'), { name: 'Fix the poster', context: 212057, contextMax: 500000 });
+  assert.deepStrictEqual(of('eeeeeeee-5'), { name: 'Untitled', context: 0, contextMax: 0 });
+});
+
 test('codex live: resets, credits and a window that has not started', () => {
   const at = new Date().toISOString();
   const soon = Math.floor(Date.now() / 1000);

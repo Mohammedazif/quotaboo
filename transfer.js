@@ -279,7 +279,8 @@ async function exportTo({ target, folders: chosen, ids = [], full = false, files
     const text = Buffer.from(notes({ tool: c.tool, name, log: full ? `${key}.jsonl` : null, chat, size }));
     parts.push([`chats/${key}.md`, { text }, text.length]);
     if (full) parts.push([`chats/${key}.jsonl`, { from: c.file }, Math.min(fs.statSync(c.file).size, BIGGEST)]);
-    chats.push({ tool: c.tool, id: c.id, name, at: c.at, project: c.project });
+    const model = c.tool === 'grok' ? readJson(path.join(path.dirname(c.file), 'summary.json'), {}).current_model_id : null;
+    chats.push({ tool: c.tool, id: c.id, name, at: c.at, project: c.project, ...(model ? { model } : {}) });
   }
   if (files !== 'none') {
     folders.forEach((folder, i) => {
@@ -349,7 +350,7 @@ async function peek(file) {
   const list = about.quotaboo === 1 ? [about] : Array.isArray(about.projects) ? about.projects : [];
   const projects = list.map((p, i) => ({ name: fileName(p && p.name, `project-${i + 1}`), dir: about.quotaboo === 1 ? 'project/' : `projects/${p && p.name}/`, root: String((p && p.root) || ''), files: Number(p && p.files) || 0, home: Boolean(p && p.home) }));
   return { projects, label: dayTime(Number(about.at) || 0), full: Boolean(about.full), exact: Boolean(about.exact), files: projects.reduce((n, p) => n + p.files, 0), bytes: Number(about.bytes) || 0,
-    chats: about.chats.filter(c => c && TOOLS[c.tool] && /^[\w-]{8,}$/.test(c.id) && projects[c.project || 0]).map(c => ({ tool: c.tool, id: c.id, name: String(c.name || '').slice(0, 80), at: Number(c.at) || 0, project: c.project || 0 })) };
+    chats: about.chats.filter(c => c && TOOLS[c.tool] && /^[\w-]{8,}$/.test(c.id) && projects[c.project || 0]).map(c => ({ tool: c.tool, id: c.id, name: String(c.name || '').slice(0, 80), at: Number(c.at) || 0, project: c.project || 0, ...(/^[\w.:/-]{1,80}$/.test(c.model || '') ? { model: c.model } : {}) })) };
 }
 
 // ---- Putting a full chat back into its own tool, so its resume list shows it
@@ -357,8 +358,8 @@ async function peek(file) {
 // Not worth carrying over: records of single requests, undo copies that stayed behind, costs, and the permissions
 // chosen elsewhere. The account a chat belongs to is left as it is, so the tool can still refuse another one.
 const LEAVE_OUT = /^(api-request|file-history-snapshot|cost-state|permission-mode)/;
-function restore({ tool, id, log, folder, map, name }) {
-  if ((tool !== 'claude' && tool !== 'codex') || !fs.existsSync(tool === 'claude' ? path.join(DIRS.claude, 'projects') : path.join(DIRS.codex, 'sessions'))) return null;
+function restore({ tool, id, log, folder, map, name, at, model }) {
+  if (!fs.existsSync(path.join(DIRS[tool], tool === 'claude' ? 'projects' : 'sessions'))) return null;
   const real = fs.realpathSync(folder);
   const to = findLog(tool, id) || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? crypto.randomUUID() : id;
   let target;
@@ -366,6 +367,10 @@ function restore({ tool, id, log, folder, map, name }) {
     const dir = real.replace(/[^a-zA-Z0-9]/g, '-');
     if (dir.length > 200) return null; // Claude Code shortens these in its own way
     target = path.join(DIRS.claude, 'projects', dir, `${to}.jsonl`);
+  } else if (tool === 'grok') {
+    const dir = encodeURIComponent(real).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+    if (dir.length > 200) return null; // Grok names long folders in its own way
+    target = path.join(DIRS.grok, 'sessions', dir, to, 'chat_history.jsonl');
   } else {
     let began = new Date();
     try { readLines(log, 0, l => { began = new Date(JSON.parse(l.toString('utf8')).timestamp); throw new Error('first line only'); }); } catch { /* read */ }
@@ -388,18 +393,30 @@ function restore({ tool, id, log, folder, map, name }) {
   const fd = fs.openSync(target, 'wx', 0o600);
   let offset = 0;
   let started = false;
+  let count = 0;
   try {
     readLines(log, 0, l => {
       let d;
       try { d = JSON.parse(l.toString('utf8')); } catch { return; }
       if (!d || typeof d !== 'object' || (tool === 'claude' && LEAVE_OUT.test(d.type))) return;
-      if (tool === 'claude' ? d.type === 'assistant' || d.type === 'user' : d.type === 'session_meta') started = true;
-      swap(d);
+      count++;
+      if (tool !== 'codex' ? d.type === 'assistant' || d.type === 'user' : d.type === 'session_meta') started = true;
+      if (tool !== 'grok') swap(d);
       offset += fs.writeSync(fd, `${JSON.stringify(d)}\n`);
     });
   } catch (e) { fs.closeSync(fd); fs.rmSync(target); throw e; }
   fs.closeSync(fd);
   if (!started) { fs.rmSync(target); return null; }
+  if (tool === 'grok') {
+    // Grok finds a chat by this file, and writes the rest of the folder itself.
+    const when = new Date(at || Date.now()).toISOString();
+    fs.writeFileSync(path.join(path.dirname(target), 'summary.json'), JSON.stringify({ info: { id: to, cwd: real }, session_summary: name || '', generated_title: name || '', created_at: when, updated_at: when, num_messages: count, num_chat_messages: count, current_model_id: model || 'grok-4.5', chat_format_version: 1 }, null, 2), { mode: 0o600 });
+    // What Grok shows on screen comes from a second file. Without it the chat would look empty, though Grok knows it.
+    const shown = readChat('grok', target).turns.flatMap((t, n) => [['user_message_chunk', t.ask, { _meta: { promptIndex: n } }], ['agent_message_chunk', t.reply, {}]]).filter(([, text]) => text);
+    const ms = Date.parse(when);
+    fs.writeFileSync(path.join(path.dirname(target), 'updates.jsonl'), shown.map(([kind, text, more], n) => `${JSON.stringify({ timestamp: Math.floor(ms / 1e3), timestamp_us: ms * 1e3, method: 'session/update', params: { sessionId: to, update: { sessionUpdate: kind, content: { type: 'text', text }, ...more }, _meta: { eventId: `${to}-${n + 1}`, agentTimestampMs: ms } } })}\n`).join(''), { mode: 0o600 });
+    return { id: to, file: target, counted: null };
+  }
   return { id: to, file: target, counted: { offset, ...(name ? { name } : {}), ...(tool === 'codex' ? { cwd: real } : {}) } };
 }
 
@@ -490,9 +507,9 @@ async function importFrom({ file, into, files: unpack = false }) {
       };
       const back = fs.existsSync(log) && restore({ ...c, log, folder, map: mapper(root) });
       if (back) {
-        restored.push(back.file);
+        restored.push(c.tool === 'grok' ? path.dirname(back.file) : back.file);
         if (c.at) fs.utimesSync(back.file, new Date(c.at), new Date(c.at));
-        fs.writeFileSync(logs, JSON.stringify({ ...readJson(logs, {}), [back.file]: back.counted }), { mode: 0o600 });
+        if (back.counted) fs.writeFileSync(logs, JSON.stringify({ ...readJson(logs, {}), [back.file]: back.counted }), { mode: 0o600 });
         fs.rmSync(log); // the tool has the chat itself now
         // The notes stay, for a new chat that doesn't build on the old one.
         const kept = path.join(chatsDir, `${c.tool}-${back.id}.md`);
@@ -511,7 +528,7 @@ async function importFrom({ file, into, files: unpack = false }) {
     return { folders: places.map(p => p.folder), files, skipped, chats: chats.sort((a, b) => b.at - a.at) };
   } catch (e) {
     // All of these are new, so only what this import wrote is removed.
-    for (const f of restored) fs.rmSync(f, { force: true });
+    for (const f of restored) fs.rmSync(f, { recursive: true, force: true });
     for (const f of [chatsDir, ...made]) fs.rmSync(f, { recursive: true, force: true });
     throw e;
   }

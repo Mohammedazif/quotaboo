@@ -271,7 +271,7 @@ async function compact({ pid, busy }) {
 // copy: carry on in a copy, which is what the tools offer for a chat from another account.
 function resume({ tool, bin, id, copy }) {
   if (!/^[\w-]{8,}$/.test(id)) throw new Error('This chat can\'t be opened from here.');
-  return [callOf(bin), ...(tool === 'codex' ? [copy ? 'fork' : 'resume'] : ['--resume']), quote(id), ...(copy && tool === 'claude' ? ['--fork-session'] : [])].join(' ');
+  return [callOf(bin), ...(tool === 'codex' ? [copy ? 'fork' : 'resume'] : ['--resume']), quote(id), ...(copy && tool !== 'codex' ? ['--fork-session'] : [])].join(' ');
 }
 
 module.exports = { findLog, readChat, writeNotes, resume, compact, ancestors, handoff, models, command, hide, cut, notes, findModel, findBin, start, TOOLS, DIR, WINDOWS };

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Claude Code and Codex (with "codex" as argument) run this when you send a prompt, when a reply is finished
+// Claude Code, Codex and Grok (the last two with their name as argument) run this when you send a prompt, when a reply is finished
 // and when they need an answer. It must never get in their way: any problem ends quietly with no output.
 const fs = require('fs');
 const os = require('os');
@@ -10,8 +10,9 @@ const shared = f => require(fs.existsSync(path.join(__dirname, f)) ? `./${f}` : 
 const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const CODEX = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-const TOOL = process.argv[2] === 'codex' ? 'codex' : 'claude';
-const NAME = TOOL === 'codex' ? 'Codex' : 'Claude';
+const GROK = process.env.GROK_HOME || path.join(os.homedir(), '.grok');
+const TOOL = ['codex', 'grok'].includes(process.argv[2]) ? process.argv[2] : 'claude';
+const NAME = { claude: 'Claude', codex: 'Codex', grok: 'Grok' }[TOOL];
 const TURNS = path.join(DATA, 'turns');
 const ASKS = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog', 'agent_needs_input'];
 const readJson = (f, other) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return other; } };
@@ -25,6 +26,14 @@ function sessionName(id) {
     let name = null;
     try { for (const l of fs.readFileSync(path.join(CODEX, 'session_index.jsonl'), 'utf8').split('\n')) if (l.includes(id)) name = JSON.parse(l).thread_name || name; } catch { /* unnamed */ }
     return name;
+  }
+  if (TOOL === 'grok') {
+    const chats = path.join(GROK, 'sessions');
+    for (const f of fs.existsSync(chats) ? fs.readdirSync(chats) : []) {
+      const s = readJson(path.join(chats, f, String(id), 'summary.json'), null);
+      if (s) return s.generated_title || s.session_summary || null;
+    }
+    return null;
   }
   const dir = path.join(CLAUDE, 'sessions');
   for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
@@ -46,9 +55,9 @@ function folderLimit(cwd) {
 }
 
 // "/continue-in codex luna" is answered here, before it reaches the model, so it uses no tokens.
-// Codex refuses commands it doesn't know, so there it is typed without the slash, as the whole message.
-const TYPED = TOOL === 'codex' ? /^\s*\/?continue-in((?:\s+\S+){0,4})\s*$/i : /^\s*\/continue-in(?:\s+([\s\S]*))?$/;
-const COMMAND = TOOL === 'codex' ? 'continue-in' : '/continue-in';
+// Codex refuses commands it doesn't know, so there it is typed without the slash, as the whole message. Grok takes both.
+const TYPED = TOOL !== 'claude' ? /^\s*\/?continue-in((?:\s+\S+){0,4})\s*$/i : /^\s*\/continue-in(?:\s+([\s\S]*))?$/;
+const COMMAND = TOOL !== 'claude' ? 'continue-in' : '/continue-in';
 async function continueIn(d, words) {
   const { start, models, findBin, TOOLS } = shared('handoff.js');
   const [to = '', ...model] = words.toLowerCase().split(/\s+/).filter(Boolean);
@@ -65,7 +74,7 @@ async function main(d) {
   const config = readJson(path.join(DATA, 'config.json'), {});
   const id = String(d.session_id || '').replace(/[^\w-]/g, '');
   const turn = path.join(TURNS, id || 'none');
-  const where = () => `${sessionName(d.session_id) || (TOOL === 'codex' ? 'Codex' : 'Claude Code')} (${path.basename(d.cwd || '')})`;
+  const where = () => `${sessionName(d.session_id) || (TOOL === 'claude' ? 'Claude Code' : NAME)} (${path.basename(d.cwd || '')})`;
 
   if (d.hook_event_name === 'UserPromptSubmit') {
     const typed = TYPED.exec(d.prompt || '');
@@ -81,13 +90,14 @@ async function main(d) {
       try { if (Date.now() - fs.statSync(path.join(TURNS, n)).mtimeMs > 7 * 864e5) fs.rmSync(path.join(TURNS, n)); } catch { /* gone */ }
     }
     fs.writeFileSync(turn, String(Date.now()), { mode: 0o600 });
-  } else if (d.hook_event_name === 'Stop') {
+  } else if (/^Stop(Cancelled|Failure)$/.test(d.hook_event_name)) fs.rmSync(turn, { force: true });
+  else if (d.hook_event_name === 'Stop') {
     let started = 0;
     try { started = Number(fs.readFileSync(turn, 'utf8')); fs.rmSync(turn); } catch { return null; }
     const took = Date.now() - started;
     if (config.done !== false && took >= (Number.isFinite(config.doneMinutes) ? config.doneMinutes : 1) * 60e3) // you are probably still watching a shorter reply
       notify(`${NAME} is done`, `${where()}, after ${Math.round(took / 60e3)} min.`);
-  } else if (d.hook_event_name === 'PermissionRequest' || (d.hook_event_name === 'Notification' ? ASKS.includes(d.notification_type) : d.hook_event_name === 'PreToolUse' && d.tool_name === 'AskUserQuestion')) {
+  } else if (d.hook_event_name === 'PermissionRequest' || (d.hook_event_name === 'Notification' ? ASKS.includes(d.notification_type || d.notificationType) : d.hook_event_name === 'PreToolUse' && /^ask_?(user_?)?question$/i.test(d.tool_name || d.toolName || ''))) {
     if (config.ask === false) return null;
     // A question can be reported twice, a few seconds apart.
     const asked = `${turn}-asked`;
@@ -102,6 +112,7 @@ async function main(d) {
 let input = '';
 process.stdin.on('data', c => { input += c; }).on('end', async () => {
   if (process.env.QUOTABOO_CHECK) return; // the monitor's own limit check
+  if (TOOL === 'claude' && process.env.GROK_HOOK_EVENT) return; // Grok runs Claude Code's hooks too, but has its own
   try {
     const out = await main(JSON.parse(input));
     if (out) process.stdout.write(JSON.stringify(out));

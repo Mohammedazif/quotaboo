@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// Adds QuotaBoo's hooks and status line to Claude Code and Codex, and the /continue-in command to Claude Code.
-// --remove takes them out again. --only=claude or --only=codex leaves the other alone. --update changes only the tools
+// Adds QuotaBoo's hooks and status line to Claude Code, Codex and Grok, and the /continue-in command to Claude Code.
+// --remove takes them out again. --only=claude, codex or grok leaves the others alone. --update changes only the tools
 // that already have them.
 // Everything else in those files is kept, and a copy is saved before any change.
 const fs = require('fs');
@@ -17,13 +17,15 @@ const command = f => `node "${slashes(path.join(BIN, f))}"`;
 const ours = c => typeof c === 'string' && slashes(c).includes(slashes(BIN));
 
 const CODEX = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+const GROK = process.env.GROK_HOME || path.join(os.homedir(), '.grok');
+const GROK_HOOKS = path.join(GROK, 'hooks', 'quotaboo.json');
 const remove = process.argv.includes('--remove');
 const only = (process.argv.find(a => a.startsWith('--only=')) || '').slice(7);
 const has = file => { try { return slashes(fs.readFileSync(file, 'utf8').replace(/\\\\/g, '\\')).includes(slashes(BIN)); } catch { return false; } };
 const wanted = (tool, file) => (!only || only === tool) && (!process.argv.includes('--update') || has(file));
 if (remove && !only) {
   const { setCompact } = require(fs.existsSync(path.join(__dirname, 'compact.js')) ? './compact.js' : '../compact.js');
-  for (const tool of ['claude', 'codex']) setCompact(tool, null);
+  for (const tool of ['claude', 'codex', 'grok']) setCompact(tool, null);
 }
 
 // Saves a copy before the first change to a file that isn't ours.
@@ -63,6 +65,7 @@ function setHooks(file, argument, events, more = () => {}) {
 
 if (wanted('claude', FILE)) claude();
 if (fs.existsSync(CODEX) && wanted('codex', path.join(CODEX, 'hooks.json'))) codex();
+if (fs.existsSync(GROK) && wanted('grok', GROK_HOOKS)) grok();
 
 function claude() {
 if (!setHooks(FILE, '', [['UserPromptSubmit'], ['Stop'], ['PreToolUse', 'AskUserQuestion'], ['Notification', 'permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input']], settings => {
@@ -107,4 +110,25 @@ function codex() {
     else lines.push(...(lines[lines.length - 1] === '' ? [] : ['']), '[tui]', LINE, '');
     write(file, before, lines.join('\n'));
   } else if (theirs) console.log('Codex: you already have a status line or an unusual [tui] setting, so it was left as it is.');
+}
+
+function grok() {
+  setHooks(GROK_HOOKS, ' grok', [['UserPromptSubmit'], ['Stop'], ['StopCancelled'], ['StopFailure'], ['PreToolUse', 'AskUserQuestion'], ['Notification', 'permission_prompt']]);
+
+  // A status line you chose yourself is kept.
+  const file = path.join(GROK, 'config.toml');
+  const before = read(file);
+  const lines = (before || '').split('\n');
+  const at = lines.findIndex(l => /^\s*\[\s*ui\s*\.\s*status_line\s*\]/.test(l));
+  const length = at < 0 ? 0 : 1 + lines.slice(at + 1).findIndex((l, n, rest) => n === rest.length || /^\s*\[/.test(l));
+  const end = at < 0 ? -1 : length ? at + length : lines.length;
+  const mine = at >= 0 && lines.slice(at, end).some(l => /^\s*command\s*=/.test(l) && ours(l.replace(/\\"/g, '"')));
+  if (remove) {
+    if (!mine) return;
+    lines.splice(at, end - at);
+    write(file, before, `${lines.join('\n').replace(/\n+$/, '')}\n`);
+  } else if (at < 0 && !lines.some(l => /^\s*(ui\s*=|(ui\s*\.\s*)?status_line\s*[.=])/.test(l))) {
+    const text = (before || '').replace(/\n*$/, '');
+    write(file, before, `${text}${text ? '\n\n' : ''}[ui.status_line]\ntype = "command"\ncommand = ${JSON.stringify(`${command('statusline.js')} grok`)}\nrefresh_interval = 60\n`);
+  } else if (!mine) console.log('Grok: you already have a status line, so it was left as it is.');
 }

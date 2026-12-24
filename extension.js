@@ -129,17 +129,17 @@ function activate(context) {
     if (await vscode.window.showInformationMessage(`Picture saved to ${target.fsPath}`, 'Show it') === 'Show it') vscode.commands.executeCommand('revealFileInOS', target);
   }
 
-  // Adds QuotaBoo's hooks to Claude Code or Codex, or takes them out. The scripts are copied to the data folder first,
+  // Adds QuotaBoo's hooks to Claude Code, Codex or Grok, or takes them out. The scripts are copied to the data folder first,
   // because this extension's own folder changes with every update.
   async function setUp(tool, on) {
-    if (!['claude', 'codex'].includes(tool)) return;
+    if (!NAMES[tool]) return;
     if (on && !findBin('node')) { vscode.window.showWarningMessage('QuotaBoo: Node.js is required. Install it from nodejs.org.'); publish({ saved: true }); return; }
     try {
       const dir = path.join(DATA_DIR, 'claude-code');
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       for (const f of ['collector.js', 'insights.js', 'settings.js', 'compact.js', 'storage.js', 'handoff.js', 'platform.js', 'search.js', 'media/logo.png', 'claude-code/hook.js', 'claude-code/setup.js', 'claude-code/statusline.js']) fs.copyFileSync(path.join(context.extensionPath, f), path.join(dir, path.basename(f)));
       await run('claude-code/setup.js', [`--only=${tool}`, ...(on ? [] : ['--remove'])]);
-      vscode.window.showInformationMessage(!on ? `Removed from ${NAMES[tool]}.` : tool === 'codex' ? 'Added to Codex. Approve the hooks when Codex next starts.' : 'Added to Claude Code. Applies to new chats.');
+      vscode.window.showInformationMessage(!on ? `Removed from ${NAMES[tool]}.` : tool === 'codex' ? 'Added to Codex. Approve the hooks when Codex next starts.' : `Added to ${tool === 'claude' ? 'Claude Code' : NAMES[tool]}. Applies to new chats.`);
     } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${NAMES[tool]} settings not changed: ${e.message}`); }
     saveConfig(() => {});
   }
@@ -235,7 +235,7 @@ function activate(context) {
       }
       if (!chats.length && !p.exact.files) { vscode.window.showInformationMessage('Nothing to export.'); return; }
       const how = chats.length ? await vscode.window.showQuickPick([
-        { label: 'Full chats', description: sized(chats.reduce((n, c) => n + c.bytes, 0)), detail: 'Shows in /resume in Claude and Codex. May contain passwords and private code.', full: true },
+        { label: 'Full chats', description: sized(chats.reduce((n, c) => n + c.bytes, 0)), detail: 'Shows in /resume in Claude, Codex and Grok. May contain passwords and private code.', full: true },
         { label: 'Short notes', detail: 'Continue in any AI. Known password formats are removed.' }], { title: 'Export: what to save' }) : {};
       if (!how) return;
       const size = x => `${plural(x.files, 'file')}, ${sized(x.bytes)}`;

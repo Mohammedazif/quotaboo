@@ -415,6 +415,7 @@ function setupPage(data) {
     el('section', { className: 'card settings' }, el('h2', {}, 'Options'),
       has('claude') ? pick(data.setup.claude, hook('claude'), 'Add to Claude Code', 'Alerts, status line, folder limits and /continue-in. Edits settings.json and saves a backup.') : null,
       has('codex') ? pick(data.setup.codex, hook('codex'), 'Add to Codex', 'Alerts, status line and continue-in. Edits hooks.json and config.toml and saves a backup. Codex will ask for approval.') : null,
+      has('grok') ? pick(data.setup.grok, hook('grok'), 'Add to Grok', 'Alerts, status line and continue-in. Adds a hooks file, edits config.toml and saves a backup.') : null,
       pick(s.status, v => save('status', v), 'Service status', 'Checks the public status pages every 5 minutes.'),
       pick(s.keepNotes, v => save('keepNotes', v), 'Save notes from expiring Claude chats', 'Claude deletes chats after about 30 days. Notes include parts of the chat and stay on this computer.')),
   ];
@@ -440,8 +441,8 @@ function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTip
     if (!a || !tools[id].bin) return null;
     const send = value => vscode.postMessage({ autoCompact: id, value });
     return line(el('span', { className: 'name' }, key(id), name),
-      select(`${name} automatic compacting`, a.at === null ? 'tool' : 'own', [['tool', `${name} default`], ['own', 'At my own size']], v => send(v === 'tool' ? null : 200)),
-      a.at !== null && el('span', { className: 'field' }, el('input', { type: 'number', value: a.at, 'aria-label': `${name} compacts at, in thousands of tokens`, onchange: e => send(Number(e.currentTarget.value)) }), 'K tokens'),
+      select(`${name} automatic compacting`, a.at === null ? 'tool' : 'own', [['tool', `${name} default`], ['own', 'At my own size']], v => send(v === 'tool' ? null : a.unit ? 60 : 200)),
+      a.at !== null && el('span', { className: 'field' }, el('input', { type: 'number', value: a.at, 'aria-label': `${name} compacts at, in ${a.unit ? 'percent of the maximum chat size' : 'thousands of tokens'}`, onchange: e => send(Number(e.currentTarget.value)) }), a.unit ? '% of the maximum' : 'K tokens'),
       a.now && el('span', { className: 'muted small' }, a.now));
   };
   return [
@@ -455,7 +456,7 @@ function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTip
         check('resetReminders', 'Free reset expiring'),
         check('switch', 'Suggest another AI when one runs low'),
         part('Chats'), check('done', 'Reply finished'), line('Only if it took at least', number('doneMinutes', 'Shortest reply in minutes', 'min')),
-        check('ask', 'Claude or Codex needs your input'),
+        check('ask', 'An AI needs your input'),
         check('longChat', 'Long chat'), line('Alert from', number('longChatAt', 'Long chat size in thousands of tokens', 'K tokens')),
         part('Other'), check('status', 'Service outage'), check('weekly', 'Weekly summary'), check('coach', 'Saving tips'), check('planCheck', 'Monthly plan check')),
       el('div', { className: 'stack' },
@@ -470,10 +471,10 @@ function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTip
           hint('Desktop widget and panel: right-click > Configure.')),
         group('Extras', check('keepNotes', 'Save notes from expiring Claude chats'), hint('Saved on this computer before Claude deletes the chat.'),
           el('div', { className: 'filter' }, el('button', { onclick: () => go('setup') }, 'Open setup'), hiddenTips ? el('button', { onclick: () => vscode.postMessage('showTips') }, `Restore hidden tips (${hiddenTips})`) : null)))),
-    group('Long chats', part('Auto-compact'), shorten('claude', 'Claude'), shorten('codex', 'Codex'),
-      hint('Replaces older messages with a summary, so some detail is lost. 200K is recommended. Applies to new and resumed chats.'),
+    group('Long chats', part('Auto-compact'), shorten('claude', 'Claude'), shorten('codex', 'Codex'), shorten('grok', 'Grok'),
+      hint('Replaces older messages with a summary, so some detail is lost. 200K is recommended for Claude and Codex. Applies to new and resumed chats.'),
       part('Continue in a new chat'), line('Notes size', select('Size of the notes', s.notesSize, [['short', 'Short, up to 6K tokens'], ['normal', 'Normal, up to 15K tokens'], ['long', 'Long, up to 22K tokens']], v => save('notesSize', v))),
-      hint('Notes are sent to the AI you choose. In a chat, type /continue-in (Claude) or continue-in (Codex).')),
+      hint('Notes are sent to the AI you choose. In a chat, type /continue-in (Claude) or continue-in (Codex and Grok).')),
   ];
 }
 

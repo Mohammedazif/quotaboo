@@ -616,6 +616,7 @@ test('automatic compacting: set, changed and put back exactly as it was', () => 
   const now = () => JSON.parse(fs.readFileSync(`${dir}/claude/settings.json`, 'utf8'));
   const codex = () => fs.readFileSync(`${dir}/codex/config.toml`, 'utf8');
   const start = run('c.status()');
+  delete start.grok;
   assert.deepStrictEqual(start, { claude: { at: null, since: null, now: 'Now automatic for Opus 5.5; 1M for Fable 5.2; about 400K for newer models not listed' }, codex: { at: null, since: null, now: 'Now automatic, set by the model' } });
   assert.deepStrictEqual(run("[t('claude',99),t('claude',1.5),t('claude','200'),t('codex',49),t('x',200),t('claude',null)]"), ['Enter 100 to 1000', 'Enter 100 to 1000', 'Enter 100 to 1000', 'Enter 50 to 1000', 'Unknown tool', 'ok']);
   assert.deepStrictEqual([now(), codex()], [claude, toml]);
@@ -624,6 +625,7 @@ test('automatic compacting: set, changed and put back exactly as it was', () => 
   assert.deepStrictEqual([now().autoCompactWindow, ...Object.values(now().modelSettings).map(m => m.autoCompactWindow)], [300000, 300000, 300000, undefined]);
   assert.strictEqual(codex(), `model_auto_compact_token_limit = 150000 # set in QuotaBoo\n${toml}`);
   const set = run('c.status()');
+  delete set.grok;
   assert.ok(Math.abs(Date.now() - set.claude.since) < 60e3 && set.codex.since);
   assert.deepStrictEqual(set, { claude: { at: 300, since: set.claude.since, now: '' }, codex: { at: 150, since: set.codex.since, now: '' } });
   assert.strictEqual(JSON.parse(fs.readFileSync(`${dir}/data/config.json`, 'utf8')).budgetClaude, 20);
@@ -1051,4 +1053,94 @@ test('export and import: several projects at once, as exact copies', async () =>
   const e = await importFrom({ file: target, into: [{ project: 0, folder: `${base}/p` }, { project: 1, folder: base }], files: true });
   assert.deepStrictEqual([e.files, e.skipped, fs.readdirSync(`${base}/p`), fs.existsSync(`${base}/evil`)], [1, 3, ['l'], false]);
   assert.ok(fs.lstatSync(`${base}/p/l`).isDirectory());
+});
+
+test('grok: hooks and status line are added, updated, and taken out again', () => {
+  const dir = `${root}/gk1`;
+  const toml = '[ui]\ncompact_mode = false\n\n[models]\ndefault = "m"\n';
+  put(`${dir}/grok/config.toml`, toml);
+  const setup = (...a) => require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../claude-code/setup.js'), ...a], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_DATA_DIR: `${dir}/data` } });
+  const config = () => fs.readFileSync(`${dir}/grok/config.toml`, 'utf8');
+  const hooks = `${dir}/grok/hooks/quotaboo.json`;
+  setup('--update');
+  assert.ok(!fs.existsSync(hooks) && config() === toml); // nothing is added unasked
+  setup('--only=grok');
+  assert.ok(!fs.existsSync(`${dir}/claude/settings.json`));
+  const h = JSON.parse(fs.readFileSync(hooks, 'utf8')).hooks;
+  assert.deepStrictEqual(Object.keys(h), ['UserPromptSubmit', 'Stop', 'StopCancelled', 'StopFailure', 'PreToolUse', 'Notification']);
+  assert.match(h.Stop[0].hooks[0].command, /hook\.js" grok$/);
+  const once = config();
+  assert.ok(once.startsWith(toml) && /\[ui\.status_line\]\ntype = "command"\ncommand = ".*statusline\.js\\" grok"\nrefresh_interval = 60\n$/.test(once));
+  setup('--only=grok');
+  assert.strictEqual(config(), once);
+  put(`${dir}/grok/config.toml`, `${once}\n[later]\nx = 1\n`);
+  setup('--only=grok', '--remove');
+  assert.ok(!fs.existsSync(hooks));
+  assert.strictEqual(config(), `${toml}\n[later]\nx = 1\n`);
+  const own = `${toml}\n[ui.status_line]\ntype = "builtin"\n`;
+  put(`${dir}/grok/config.toml`, own);
+  assert.match(setup('--only=grok'), /already have a status line/);
+  setup('--only=grok', '--remove');
+  assert.strictEqual(config(), own);
+});
+
+test('grok: its own hooks answer, and the Claude ones it also runs stay quiet', () => {
+  const dir = `${root}/gk2`;
+  const later = Date.now() + 36e5;
+  const week = percent => [{ short: 'wk', percent, resetsAt: later }];
+  put(`${dir}/data/latest.json`, JSON.stringify({ generatedAt: ts, folders: [{ path: dir, name: 'gk2', limit: {}, weekShare: 90 }], tools: { claude: { limits: week(30) }, codex: { dormant: true, limits: week(5) }, grok: { limits: week(12) } } }));
+  put(`${dir}/data/config.json`, JSON.stringify({ projects: { [dir]: { percent: 10, stop: true } } }));
+  const env = { ...process.env, GROK_HOME: `${dir}/grok`, QUOTABOO_DATA_DIR: `${dir}/data`, GROK_HOOK_EVENT: 'x' };
+  const run = (f, args, input, e = env) => require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, `../claude-code/${f}`), ...args], { encoding: 'utf8', input: JSON.stringify(input), env: e });
+  const ask = { hook_event_name: 'UserPromptSubmit', session_id: 'gggggggg-1', cwd: dir, prompt: 'hi' };
+  const turn = `${dir}/data/turns/gggggggg-1`;
+  assert.strictEqual(run('hook.js', [], ask), ''); // the limit is a share of the Claude week, so it must not stop Grok
+  assert.ok(!fs.existsSync(turn));
+  assert.match(run('hook.js', [], ask, { ...env, GROK_HOOK_EVENT: '' }), /"block"/);
+  assert.strictEqual(run('hook.js', ['grok'], ask), '');
+  assert.ok(fs.existsSync(turn));
+  run('hook.js', ['grok'], { ...ask, hook_event_name: 'StopCancelled' });
+  assert.ok(!fs.existsSync(turn));
+  for (const prompt of ['continue-in nothing', '/continue-in nothing']) assert.match(JSON.parse(run('hook.js', ['grok'], { ...ask, prompt })).reason, /"nothing" isn't available/);
+  const line = run('statusline.js', ['grok'], { context_window: { context_tokens: 212057, context_window_size: 500000 } }).replace(/\x1b\[[\d;]*m/g, '').trim();
+  assert.strictEqual(line, 'Grok wk 12%  |  chat 212K, /compact to shorten  |  Claude wk 30%');
+});
+
+test('grok: automatic compacting is set in its [session] table and put back', () => {
+  const dir = `${root}/gk3`;
+  const run = code => JSON.parse(require('child_process').execFileSync(process.execPath, ['-e', `const c=require(${JSON.stringify(path.resolve(__dirname, '../compact.js'))});const t=v=>{try{c.setCompact('grok',v);return 'ok'}catch(e){return e.message}};console.log(JSON.stringify(${code}))`], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_DATA_DIR: `${dir}/data` } }));
+  const f = `${dir}/grok/config.toml`;
+  for (const [toml, now] of [['[ui]\nx = 1\n', 85], ['[session]\nauto_compact_threshold_percent = 70\nother = 2\n\n[ui]\nx = 1\n', 70], ['[session]\nother = 2\n', 85]]) {
+    put(f, toml);
+    assert.strictEqual(run('c.status().grok').now, `Now ${now}% of the model's maximum`);
+    assert.deepStrictEqual(run('[t(19),t(96),t(60),t(50)]'), ['Enter 20 to 95', 'Enter 20 to 95', 'ok', 'ok']);
+    assert.strictEqual(fs.readFileSync(f, 'utf8').match(/^auto_compact_threshold_percent = 50 /gm).length, 1);
+    const { at, unit } = run('c.status().grok');
+    assert.deepStrictEqual([at, unit], [50, '%']);
+    run('t(null)');
+    assert.strictEqual(fs.readFileSync(f, 'utf8'), toml);
+  }
+});
+
+test('grok: a full chat goes back into Grok in the new folder', async () => {
+  const { exportTo, importFrom } = require('../transfer.js');
+  const id = '01a2a78d-0774-7ab1-91e6-27c1ce02f7aa';
+  const from = `${root}/gk4/old`;
+  fs.mkdirSync(from, { recursive: true });
+  const chat = `${root}/grok/sessions/old/${id}`;
+  const text = lines([{ type: 'system', content: 's' }, { type: 'user', content: [{ type: 'text', text: '<user_query>\nDraw a poster\n</user_query>' }] }, { type: 'assistant', content: 'Done.' }]);
+  put(`${chat}/chat_history.jsonl`, text);
+  put(`${chat}/summary.json`, JSON.stringify({ info: { id, cwd: from }, generated_title: 'Poster', current_model_id: 'grok-4.7' }));
+  const target = `${root}/gk4/x.tar.gz`;
+  await exportTo({ target, folders: [from], ids: [id], full: true, files: 'none' });
+  fs.rmSync(chat, { recursive: true });
+  const to = `${root}/gk4/new`;
+  const [back] = (await importFrom({ file: target, into: [{ project: 0, folder: to }] })).chats;
+  assert.ok(back.native && back.id === id && fs.existsSync(back.notesFile));
+  assert.strictEqual(path.basename(path.dirname(path.dirname(back.file))), encodeURIComponent(fs.realpathSync(to)));
+  assert.strictEqual(fs.readFileSync(back.file, 'utf8'), text);
+  const s = JSON.parse(fs.readFileSync(path.join(path.dirname(back.file), 'summary.json'), 'utf8'));
+  assert.deepStrictEqual([s.info, s.generated_title, s.current_model_id], [{ id, cwd: fs.realpathSync(to) }, 'Poster', 'grok-4.7']);
+  const shown = fs.readFileSync(path.join(path.dirname(back.file), 'updates.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).params.update);
+  assert.deepStrictEqual(shown.map(u => [u.sessionUpdate, u.content.text]), [['user_message_chunk', 'Draw a poster'], ['agent_message_chunk', 'Done.']]);
 });

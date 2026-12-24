@@ -665,7 +665,7 @@ function markLongChats(sessions) {
   for (const s of sessions) {
     s.long = s.context >= settings.longChatAt * 1e3 || Boolean(s.contextMax && s.context / s.contextMax >= 0.8);
     if (!s.long || !settings.longChat || !(s.busy || Date.now() - s.last < ACTIVE_MS)) continue;
-    notifyOnce(`chat-${s.tool}-${s.id}`, `Long chat: ${shortCount(s.context)} tokens`, `${s.name} (${s.folder}). ${s.tool !== 'grok' ? 'Type /compact or start' : 'Start'} a new chat.`, 'normal');
+    notifyOnce(`chat-${s.tool}-${s.id}`, `Long chat: ${shortCount(s.context)} tokens`, `${s.name} (${s.folder}). Type /compact or start a new chat.`, 'normal');
   }
 }
 
@@ -785,7 +785,7 @@ function chatNames(state = readJson(path.join(DIRS.data, STATE), { files: {} }))
   const names = codexNames();
   for (const [k, st] of Object.entries(state.files)) if (st.name) names[insights.chatOf(k)] = st.name;
   for (const f of walk(path.join(DIRS.claude, 'sessions'), n => /^\d+\.json$/.test(n))) { const s = readJson(f, {}); if (s.name) names[s.sessionId] = s.name; }
-  for (const f of walk(path.join(DIRS.grok, 'sessions'), n => n === 'summary.json')) { const s = readJson(f, {}).session_summary; if (s) names[path.basename(path.dirname(f))] = String(s).slice(0, 120); }
+  for (const f of walk(path.join(DIRS.grok, 'sessions'), n => n === 'summary.json')) { const d = readJson(f, {}); const s = d.generated_title || d.session_summary; if (s) names[path.basename(path.dirname(f))] = String(s).slice(0, 120); }
   return names;
 }
 
@@ -816,7 +816,19 @@ function weeklyTip(tips, now = new Date()) {
 // Whether the tools' own settings already hold QuotaBoo's hooks, for the setup page.
 function hooked(id) {
   const ours = JSON.stringify(path.join(DIRS.data, 'claude-code')).slice(1, -1);
-  try { const t = fs.readFileSync(path.join(DIRS[id], id === 'claude' ? 'settings.json' : 'hooks.json'), 'utf8'); return t.includes(ours) || t.includes(path.join(DIRS.data, 'claude-code').split(path.sep).join('/')); } catch { return false; }
+  try { const t = fs.readFileSync(path.join(DIRS[id], { claude: 'settings.json', codex: 'hooks.json', grok: 'hooks/quotaboo.json' }[id]), 'utf8'); return t.includes(ours) || t.includes(path.join(DIRS.data, 'claude-code').split(path.sep).join('/')); } catch { return false; }
+}
+
+// The last whole line of a log that may be very long.
+function lastEvent(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file);
+    const { size } = fs.fstatSync(fd);
+    const b = Buffer.alloc(Math.min(size, 16384));
+    fs.readSync(fd, b, 0, b.length, size - b.length);
+    return b.toString('utf8').split('\n').map(parse).filter(Boolean).pop() || null;
+  } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
 // Sessions that are open right now. Names come from the tools themselves.
@@ -861,8 +873,10 @@ function openSessions(state) {
     const summary = walk(path.join(DIRS.grok, 'sessions'), n => n === 'summary.json').find(f => path.basename(path.dirname(f)) === s.session_id);
     const about = summary ? readJson(summary, {}) : {};
     const size = summary ? readJson(path.join(path.dirname(summary), 'signals.json'), {}) : {};
-    push(s.session_id, 'grok', about.generated_title || about.session_summary, s.cwd, false, latest(st) || Date.parse(s.opened_at),
-      { ctx: size.contextTokensUsed, ctxMax: size.contextWindowTokens });
+    const seen = summary ? lastEvent(path.join(path.dirname(summary), 'events.jsonl')) : null;
+    const busy = Boolean(seen) && !/^turn_ended$/.test(seen.type) && Date.now() - Date.parse(seen.ts) < ACTIVE_MS;
+    push(s.session_id, 'grok', about.generated_title || about.session_summary, s.cwd, busy, latest(st) || Date.parse(s.opened_at),
+      { ctx: size.contextTokensUsed, ctxMax: size.contextWindowTokens }, s.pid);
   }
   return out.sort((a, b) => b.busy - a.busy || b.last - a.last);
 }
@@ -1011,7 +1025,7 @@ async function collect({ force = false } = {}) {
     t.room = t.limits.filter(l => l.short && !l.expired).map(l => `${Math.max(0, Math.round(100 - l.percent))}% of ${l.short === '5h' ? '5h' : 'week'} left`).join(', ');
   }
   const autoCompact = compacting.status();
-  for (const [id, a] of Object.entries(autoCompact)) a.savings = insights.savings(state.files, id, a.at === null ? null : a.since);
+  for (const [id, a] of Object.entries(autoCompact)) a.savings = id === 'grok' ? null : insights.savings(state.files, id, a.at === null ? null : a.since);
   const sessions = openSessions(state);
   markLongChats(sessions);
   const weeks = costs(tools, sessions, state);
@@ -1024,11 +1038,11 @@ async function collect({ force = false } = {}) {
   // Offered only for chats in use, so a limit reached hours ago doesn't come up again.
   const move = !settings.switch ? null : Object.keys(tools).map(id => insights.switchTo(tools, id, settings.urgentAt)).find(Boolean) || null;
   if (move) Object.assign(move, { key: `switch-${move.from}-${move.resetsAt}`, chats: sessions.filter(s => s.tool === move.from && (s.busy || now - s.last < 3600e3)).map(s => s.id) });
-  const hooks = { claude: hooked('claude'), codex: hooked('codex') };
+  const hooks = { claude: hooked('claude'), codex: hooked('codex'), grok: hooked('grok') };
   const result = {
     app: APP, build: BUILD, hiddenTips: (config.hiddenTips || []).length, generatedAt: new Date().toISOString(), updatedLabel: dayTime(now), tools, folders, limitWeeks,
     left: whatIsLeft(tools), sessions, company: { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI' }, others: otherTools(), party: settings.party ? party : null, buddy: drawBuddy(tools),
-    costs: weeks, tips: tipList, move, setup: { done: Boolean(config.setupDone || hooks.claude || hooks.codex), ...hooks },
+    costs: weeks, tips: tipList, move, setup: { done: Boolean(config.setupDone || hooks.claude || hooks.codex || hooks.grok), ...hooks },
     settings, storage: storage(Object.fromEntries(Object.entries(tools).map(([id, t]) => [id, t.bin])), force), autoCompact, folderLimits: Object.entries(config.projects || {}).map(([p, l]) => {
       const f = folders.find(x => x.path === p);
       return { path: p, name: path.basename(p), percent: l.percent, stop: Boolean(l.stop), used: f ? f.weekShare : 0 };

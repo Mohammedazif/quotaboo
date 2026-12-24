@@ -12,7 +12,7 @@ QuotaBoo shows your Claude Code, Codex and Grok limits and token use, from the c
 - [Continue a chat](#continue-a-chat)
 - [Export and import](#export-and-import)
 - [Clean up](#clean-up)
-- [Claude Code and Codex add-ons](#claude-code-and-codex-add-ons)
+- [Add-ons for Claude Code, Codex and Grok](#add-ons-for-claude-code-codex-and-grok)
 - [Data and privacy](#data-and-privacy)
 - [Development](#development)
 
@@ -91,17 +91,17 @@ Change or turn off any of these under **Settings > Alerts**.
 | Unused weekly limit before reset | 30% or more left |
 | Free reset expiring | On |
 | Reply finished | Replies over 1 minute |
-| Claude or Codex needs your input | On |
+| An AI needs your input | On |
 | Long chat | From 200K tokens |
 | Service outage | On |
 | Weekly summary, saving tips and monthly plan check | On |
 
-VS Code or the widget must be running. The reply and input alerts also need the [add-ons](#claude-code-and-codex-add-ons).
+VS Code or the widget must be running. The reply and input alerts also need the [add-ons](#add-ons-for-claude-code-codex-and-grok).
 
 ## Use fewer tokens
 
-- **Auto-compact:** **Settings > Long chats** sets the size at which Claude or Codex summarizes a chat by itself. It's off by default; 200K is recommended.
-- **Compact:** the link beside a long Claude chat types `/compact` in its terminal. You press Enter. In Codex, type `/compact` yourself.
+- **Auto-compact:** **Settings > Long chats** sets the size at which Claude, Codex or Grok summarizes a chat by itself. It's off by default. 200K is recommended for Claude and Codex; Grok uses a percentage of the model's maximum.
+- **Compact:** the link beside a long Claude or Grok chat types `/compact` in its terminal. You press Enter. In Codex, type `/compact` yourself.
 - **Daily budget:** splits the remaining weekly limit across the days left, or uses your own percentage.
 - **Folder limits:** warn, or block new prompts, when a folder uses too much of your Claude week.
 - **Saving tips:** suggestions based on your last 14 days.
@@ -115,7 +115,7 @@ Start a new chat in Claude, Codex or Grok, with any model, from notes about the 
 - **Dashboard:** click **Continue in…** beside a chat. **Change folder…** starts it somewhere else.
 - **Panel icon:** click **Continue a chat**.
 - **Claude Code:** type `/continue-in codex`. You can add a model, as in `/continue-in claude sonnet`.
-- **Codex:** type `continue-in claude`, without a slash.
+- **Codex and Grok:** type `continue-in claude`, without a slash.
 
 Making the notes uses no tokens; the new chat uses some to read them. The notes cover recent messages, earlier requests and changed files, but not images or command output.
 
@@ -127,7 +127,7 @@ Move chats and projects to another computer in one `.tar.gz` file.
 
 | Chats | |
 |---|---|
-| **Full chats** | Complete Claude and Codex chats, plus notes |
+| **Full chats** | Complete chats, plus notes |
 | **Short notes** | Small, and work with any AI or account |
 
 | Project files | |
@@ -144,7 +144,7 @@ An exact copy leaves out folders that can be made again, such as `node_modules`,
 - **Different account:** continues in a copy. Account and organization rules still apply.
 - **New chat from notes:** works with any account and any AI.
 
-Grok chats are always imported as notes. Sign-ins are never exported, so sign in on the other computer.
+For Grok, only messages and the title are restored on screen, not the steps between them. Sign-ins are never exported, so sign in on the other computer.
 
 > The file isn't encrypted. Full chats and exact copies can contain passwords and keys. Import only files you trust.
 
@@ -157,17 +157,17 @@ Grok chats are always imported as notes. Sign-ins are never exported, so sign in
 - Saved chats, settings and projects are never listed.
 - Deleted files don't go to the trash.
 
-## Claude Code and Codex add-ons
+## Add-ons for Claude Code, Codex and Grok
 
 Add these from the setup page. A backup of each changed file is saved first.
 
-| | Claude Code | Codex |
-|---|---|---|
-| Alerts | Reply finished, needs input | Reply finished, needs approval |
-| Status line | Limits, daily budget and chat size | Codex limits and chat size |
-| Continue a chat | `/continue-in` | `continue-in` |
-| Folder limits | Yes | No |
-| Files changed | `~/.claude/settings.json`, `~/.claude/commands/continue-in.md` | `~/.codex/hooks.json`, `~/.codex/config.toml` |
+| | Claude Code | Codex | Grok |
+|---|---|---|---|
+| Alerts | Reply finished, needs input | Reply finished, needs approval | Reply finished, needs input |
+| Status line | Limits, daily budget and chat size | Codex limits and chat size | Limits and chat size |
+| Continue a chat | `/continue-in` | `continue-in` | `continue-in` |
+| Folder limits | Yes | No | No |
+| Files changed | `~/.claude/settings.json`, `~/.claude/commands/continue-in.md` | `~/.codex/hooks.json`, `~/.codex/config.toml` | `~/.grok/hooks/quotaboo.json`, `~/.grok/config.toml` |
 
 They work in chats started afterwards. Codex asks you to approve its hooks first. A status line you already have is kept.
 
@@ -233,7 +233,7 @@ npm test
 | `platform.js` | Differences between Linux, Windows and macOS |
 | `extension.js`, `media/` | VS Code extension and dashboard |
 | `desklet/`, `applet/` | Cinnamon widget and panel icon |
-| `claude-code/` | Claude Code and Codex add-ons |
+| `claude-code/` | Add-ons for Claude Code, Codex and Grok |
 | `logo-options/` | Logo artwork |
 
 Every push runs the tests on Linux, Windows and macOS.

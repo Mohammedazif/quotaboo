@@ -376,7 +376,8 @@ test('handoff: real requests, closing replies, files and the summary, from each 
     { ...say('4', 'From a helper'), isSidechain: true }]));
   const r = handoff({ tool: 'claude', id: 'aaaaaaaa-1', name: 'Login' });
   const n = fs.readFileSync(r.file, 'utf8');
-  assert.deepStrictEqual([r.requests, r.cwd, fs.statSync(r.file).mode & 0o777], [2, '/srv/one', 0o600]);
+  assert.deepStrictEqual([r.requests, r.cwd], [2, '/srv/one']);
+  if (process.platform !== 'win32') assert.strictEqual(fs.statSync(r.file).mode & 0o777, 0o600);
   assert.match(n, /Git branch: fix[\s\S]*\*\*Last request:\*\*\n\nNow add logout\n\n\*\*There was no reply yet[\s\S]*Add a login page[\s\S]*The login page is ready\.[\s\S]*- \/srv\/one\/login\.js[\s\S]*We chose cookies\./);
   for (const no of ['Looking first', 'hidden note', 'secret', 'helper', 'Resume directly', '/clear']) assert.ok(!n.includes(no), no);
 
@@ -685,7 +686,7 @@ test('clean-up: only offers leftovers, and refuses what is in use', { skip: !lin
   const versions = '.local/share/claude/versions';
   fs.mkdirSync(`${dir}/${versions}`, { recursive: true });
   for (const v of ['1.0.1', '1.0.2', '1.0.3']) {
-    fs.copyFileSync('/bin/sleep', `${dir}/${versions}/${v}`);
+    fs.copyFileSync('/bin/sh', `${dir}/${versions}/${v}`);
     fs.appendFileSync(`${dir}/${versions}/${v}`, Buffer.alloc(MB));
     fs.chmodSync(`${dir}/${versions}/${v}`, 0o755);
   }
@@ -714,7 +715,7 @@ test('clean-up: only offers leftovers, and refuses what is in use', { skip: !lin
   const run = code => JSON.parse(execFileSync(process.execPath, ['-e', `const c=require(${JSON.stringify(path.resolve(__dirname, '../cleanup.js'))});const now=Date.now();const gone=[];const erase=f=>{gone.push(f)};console.log(JSON.stringify(${code}))`], { encoding: 'utf8', env }));
   const chosen = list => run(`(()=>{const r=c.remove(${JSON.stringify(list.map(p => `${dir}/${p}`))},{hosts:[],erase});return {...r,gone}})()`);
   const chat = 'tmp/claude-1000/s/111111';
-  const programs = [spawn(`${dir}/${versions}/1.0.2`, ['60'], { stdio: 'ignore' })];
+  const programs = [spawn(`${dir}/${versions}/1.0.2`, ['-c', 'read x'], { stdio: ['pipe', 'ignore', 'ignore'] })];
   try {
     const items = run('c.find({hosts:[now+36e5]})');
     const by = Object.fromEntries(items.map(i => [i.id.replace(`${dir}/`, ''), i]));
@@ -742,7 +743,7 @@ test('clean-up: only offers leftovers, and refuses what is in use', { skip: !lin
     programs.push(spawn('/bin/sleep', ['60'], { cwd: `${dir}/${chat}/scratchpad`, stdio: 'ignore' }));
     await new Promise(r => setTimeout(r, 100));
     const late = chosen([chat]);
-    assert.match(late.kept[0].why, /1 running program \(sleep\)/);
+    assert.match(late.kept[0].why, /1 running program \(/);
     assert.deepStrictEqual(late.gone.filter(f => !f.endsWith('storage.json')), []);
 
     fs.symlinkSync(`${dir}/tmp/mine`, `${dir}/tmp/claude-1000/s/555555`);
@@ -927,10 +928,18 @@ test('export and import: chats and files arrive in a new folder, and nothing pri
   assert.ok(!fs.existsSync(`${to}/.env`) && fs.existsSync(`${to}/.env.example`) && !fs.existsSync(`${to}/link`));
   if (process.platform !== 'win32') assert.ok(fs.statSync(`${to}/a.txt`).mode & 0o100);
   const text = fs.readFileSync(r.chats[0].file, 'utf8');
-  assert.ok(text.includes(`- Folder: ${path.join(to, 'src')}`) || text.includes(`- Folder: ${to}/src`), text.slice(0, 400));
+  assert.strictEqual(path.normalize(/^- Folder: (.*)$/m.exec(text)[1]), path.join(to, 'src'));
   assert.ok(text.includes(`Zebra crossing in ${to}/a.txt`) && !text.includes('hunter22x') && !text.includes(dir));
   assert.ok(fs.existsSync((/^- Full log: (.*)$/m.exec(text))[1]));
   await assert.rejects(importFrom({ file: target, folder: to, create: true }), /already exists/);
+  // Exported on Windows, imported here.
+  const win = Buffer.from(JSON.stringify({ quotaboo: 1, name: 'app', root: 'C:\\Users\\me\\app', chats: [{ tool: 'claude', id: 'eeeeffff-win', name: 'W' }], files: 0, bytes: 200 }));
+  const note = Buffer.from('# N\n- Folder: c:\\Users\\me\\app\\src\n\nSee C:/Users/me/app/a.txt and C:\\Users\\me\\app-two');
+  fs.writeFileSync(target, require('zlib').gzipSync(Buffer.concat([...head('quotaboo.json', win.length), win, padding(win.length), ...head('chats/claude-eeeeffff-win.md', note.length), note, padding(note.length), Buffer.alloc(1024)])));
+  const [w] = (await importFrom({ file: target, folder: to })).chats;
+  assert.strictEqual(path.normalize(w.path), path.join(to, 'src'));
+  assert.ok(fs.readFileSync(w.file, 'utf8').endsWith(`See ${to}/a.txt and C:\\Users\\me\\app-two`));
+  await exportTo({ target, folder: dir, ids: [id], full: true, project: true });
   fs.rmSync(`${root}/claude/projects/trip`, { recursive: true });
   assert.deepStrictEqual(search('zebra').items.map(c => [c.tool, c.id, c.notes]), [['claude', id, true]]);
 

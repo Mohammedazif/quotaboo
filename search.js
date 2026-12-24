@@ -80,7 +80,7 @@ function keepNotes(now = Date.now()) {
   let made = 0;
   for (const c of allChats()) {
     const target = path.join(KEPT, `claude-${c.id}.md`);
-    if (c.tool !== 'claude' || now - c.at < Math.max(0, limit - KEEP_AFTER) * 864e5 || time(target) >= c.at) continue;
+    if (c.tool !== 'claude' || now - c.at < Math.max(0, limit - KEEP_AFTER) * 864e5 || time(target) + 1000 > c.at) /* some disks round the time */ continue;
     try {
       const chat = readChat('claude', c.file);
       if (!chat.turns.length) continue;

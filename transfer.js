@@ -18,7 +18,9 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__
 const PRIVATE = /^(\.env(\.(?!example$|sample$|template$).*)?|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|jks|keystore))$/i;
 const BIGGEST = 8 * 1024 ** 3 - 1; // what the size field of a tar entry can hold
 const CHAT_FILE = /^chats\/((claude|codex|grok)-[\w-]{8,})\.(md|jsonl)$/;
-const inside = (dir, f) => f === dir || f.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+// Windows writes one folder in several ways: either slash, and any case.
+const plain = process.platform === 'win32' ? f => path.normalize(f).toLowerCase() : f => f;
+const inside = (dir, f) => { const [d, x] = [plain(dir), plain(f)]; return x === d || x.startsWith(d.endsWith(path.sep) ? d : d + path.sep); };
 
 // ---- Which chats and files belong to a folder
 
@@ -273,7 +275,8 @@ async function importFrom({ file, folder, create = false }) {
         try { await save(e, path.join(folder, ...parts), e.mode & 0o777 | 0o600); files++; } catch (err) { if (err.code !== 'EEXIST') throw err; skipped++; }
       }
     }
-    const root = about.root && new RegExp(`${about.root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'g');
+    // The old folder, with either slash, because the file may come from another system.
+    const root = about.root && new RegExp(`${about.root.split(/[\\/]/).map(x => x.replace(/[.*+?^${}()|[\]]/g, '\\$&')).join('[\\\\/]')}(?![\\w-])`, /^[a-z]:/i.test(about.root) ? 'gi' : 'g');
     const chats = [];
     for (const c of about.chats) {
       const f = texts[`${c.tool}-${c.id}`];
@@ -281,7 +284,8 @@ async function importFrom({ file, folder, create = false }) {
       const log = f.replace(/md$/, 'jsonl');
       let text = fs.readFileSync(f, 'utf8');
       if (root) text = text.replace(root, () => folder);
-      const at = (/^- Folder: (.*)$/m.exec(text) || [])[1] || folder;
+      const line = (/^- Folder: (.*)$/m.exec(text) || [])[1] || folder;
+      const at = line.startsWith(folder) ? folder + line.slice(folder.length).replace(/[\\/]+/g, path.sep) : folder;
       const dir = inside(folder, at) && fs.existsSync(at) ? at : folder;
       text = text.replace(/^- Folder: .*$/m, () => `- Folder: ${dir}`).replace(/^- Full log: .*$/m, () => `- Full log: ${log}`);
       fs.writeFileSync(f, text);

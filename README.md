@@ -2,139 +2,238 @@
 
 **Know what's left.**
 
-Shows Claude Code, Codex and Grok limits and token use, from both the CLI and the editor extensions.
+QuotaBoo shows your Claude Code, Codex and Grok limits and token use, from the command line and the editor extensions. It runs on your computer and needs no account of its own.
 
-- **VS Code:** status bar percentages, a QuotaBoo icon in the activity bar, and `QuotaBoo: Open Dashboard`.
-- **Desktop:** a Cinnamon desklet (right-click it > Configure for size, text, background and contents) and a panel icon. Both can be set to show only some tools, under Configure.
-- **Export:** `QuotaBoo: Export CSV`, or `node collector.js --csv`.
+- [Install](#install)
+- [Where you see it](#where-you-see-it)
+- [Dashboard](#dashboard)
+- [Alerts](#alerts)
+- [Use fewer tokens](#use-fewer-tokens)
+- [Continue a chat](#continue-a-chat)
+- [Export and import](#export-and-import)
+- [Clean up](#clean-up)
+- [Claude Code and Codex add-ons](#claude-code-and-codex-add-ons)
+- [Data and privacy](#data-and-privacy)
+- [Development](#development)
 
-Install or update with `./install.sh`. Run the tests with `npm test`.
+## Install
 
-## Alerts, forecast and reminders
+You need VS Code, Node.js, and at least one of Claude Code, Codex or Grok.
 
-Also notified: a used-up limit resetting, a good moment for a free reset (week at 85%), and a summary of last week each Monday.
+**Linux**
 
-A desktop notification appears when a limit reaches 80% and again at 95%, once per window. The forecast projects your average pace since the window began, or since a reset part-way through it.
+```bash
+./install.sh
+```
 
-Desktop notifications appear 24, 16, 4 and 1 hours before a free reset expires. They need the widget or VS Code to be running. After using a reset, click **I used it** in the dashboard to stop them.
+This installs the VS Code extension and copies the Cinnamon widget and panel icon. Run it again to update.
 
-More alerts: a very long chat (200K tokens), Claude finishing a reply that took over a minute, Claude needing an answer, Claude or Codex being down, a day going over its budget, and a week that is about to reset with 30% or more unused.
+- **Widget:** right-click the desktop > **Add Desklets** > QuotaBoo.
+- **Panel icon:** right-click the panel > **Applets** > QuotaBoo.
 
-Every alert, and the numbers in it, can be changed under **Settings** in the dashboard, or with `QuotaBoo: Settings`. The choices are saved in `config.json` in the data folder and apply everywhere. **Popup size** there has a compact version for the status bar and panel popups. **Show less** and **Show more** in the panel popup change it too.
+**Windows and macOS**
 
-## Saving your limit
+```bash
+npx @vscode/vsce package --allow-missing-repository --skip-license --out quotaboo.vsix
+code --install-extension quotaboo.vsix
+```
 
-- **Where it went:** use by chat length, effort, skill or connector, and git branch. Estimated from token types, because the formula behind the limits isn't published.
-- **Daily budget:** what was left when the day began, shared evenly until the reset, or your own percentage per day.
-- **Folder limits:** open a folder in the dashboard and choose **Set weekly limit**. It can warn, or stop new prompts there in Claude Code. A reply that is already running is never cut off.
+Reload VS Code afterwards. A setup page opens the first time; everything on it is optional.
 
-## Compacting a chat
+| | Linux | Windows and macOS |
+|---|---|---|
+| VS Code extension | Yes | Automated tests only, not yet tried by hand |
+| Desktop widget and panel icon | Cinnamon only | No |
+| Clean up | Yes | Shows files but can't delete them |
 
-**Compact** beside a long Claude session opens its terminal with `/compact` typed in. Press Enter, and Claude Code replaces the chat's history with a summary. That reads the whole chat once more, and every reply after it is lighter. QuotaBoo never presses Enter itself. Codex has `/compact` too: type it in the chat.
+## Where you see it
 
-## Continuing a chat somewhere else
+- **VS Code:** the status bar, the QuotaBoo icon in the activity bar, and the dashboard.
+- **Desktop:** the widget and the panel icon. Right-click either one > **Configure** to choose what it shows.
 
-**Continue in…** beside a session, or `QuotaBoo: Continue a Chat in Another Tool or Model`, opens a new chat in Claude, Codex or Grok with the model you pick, in the same folder. The old chat is not changed.
+Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all commands:
 
-Two more ways: **Continue a chat** in the panel icon's popup, which needs no VS Code, and typing `/continue-in codex` (or `claude`, `grok`, with a model name after it if you like) in a Claude Code chat. That command is answered by QuotaBoo's hook before it reaches Claude, so it uses no tokens. The new chat opens in the same VS Code window if you typed it there, and in a terminal window otherwise.
+| Command | What it does |
+|---|---|
+| Open Dashboard | Opens the full view |
+| Refresh | Reads the latest numbers |
+| Continue a Chat in Another Tool or Model | Starts a new chat from notes |
+| Search Old Chats | Finds saved chats |
+| Export Chats or Project | Saves chats and projects to one file |
+| Import Chats or Project | Opens an exported file |
+| Export CSV | Saves your token counts |
+| Settings | Opens the settings |
+| Set Up | Opens the setup page |
 
-The new chat starts from notes, not the full history: the last request and reply, recent exchanges, files changed, earlier requests and the last summary the chat made. They are put together on this computer from the chat's log, without using tokens. Images and command output are left out, and things that look like passwords or keys are removed, though that cannot catch everything. The new chat reads the notes, so their text goes to the company behind the tool you pick.
+## Dashboard
 
-Notes are kept in `handoffs` in the data folder, readable only by you. Those older than a week are deleted the next time you continue a chat.
+| Tab | What's in it |
+|---|---|
+| **Overview** | Limits left, reset times, forecast, warnings, saving tips and current work |
+| **Chats** | Open chats, usage by chat, search, export and import |
+| **Folders** | Tokens, models and weekly limit for each folder |
+| **Usage** | Tokens per day, usage breakdown, auto-compact savings, busy hours, weekly peaks, models, CSV and weekly picture |
+| **Storage** | Disk space used by each AI, cloud storage rules and **Clean up** |
+| **Settings** | Alerts, budgets, folder limits, popup size and long chats |
 
-## Inside Claude Code
+The buttons at the top show one AI or all of them.
 
-`install.sh` adds four hooks and a status line to `~/.claude/settings.json`, after saving a copy of it in the data folder. It also adds `~/.claude/commands/continue-in.md`. They work in sessions started afterwards. Undo with `node claude-code/setup.js --remove`.
+## Alerts
 
-## Inside Codex
+Change or turn off any of these under **Settings > Alerts**.
 
-If Codex is installed, `install.sh` also adds three hooks to `~/.codex/hooks.json`, and a status line to `~/.codex/config.toml` unless you already chose one. A copy of a changed file is saved in the data folder first. Codex runs new hooks only after you approve them: it shows **Hooks need review** the next time it starts, or use `/hooks`.
+| Alert | Default |
+|---|---|
+| Limit running low | At 80% and 95% |
+| Limit has reset | On |
+| Another AI has room when one runs low | On |
+| Daily budget exceeded | On |
+| Unused weekly limit before reset | 30% or more left |
+| Free reset expiring | On |
+| Reply finished | Replies over 1 minute |
+| Claude or Codex needs your input | On |
+| Long chat | From 200K tokens |
+| Service outage | On |
+| Weekly summary, saving tips and monthly plan check | On |
 
-- **Alerts:** a finished reply, and an approval Codex is waiting for.
-- **`continue-in claude`:** typed without a slash, because Codex refuses commands it doesn't know. It uses no tokens. `continue-in` alone lists the choices.
-- **Status line:** Codex's own readings of the chat size, 5-hour limit and weekly limit. It can't show text from other programs, so Claude's limits and the daily budget aren't there.
+VS Code or the widget must be running. The reply and input alerts also need the [add-ons](#claude-code-and-codex-add-ons).
 
-Folder limits don't apply to Codex, because they are a share of your Claude week. `node claude-code/setup.js --remove` undoes this part too.
+## Use fewer tokens
 
-## Shorten chats automatically
+- **Auto-compact:** **Settings > Long chats** sets the size at which Claude or Codex summarizes a chat by itself. It's off by default; 200K is recommended.
+- **Compact:** the link beside a long Claude chat types `/compact` in its terminal. You press Enter. In Codex, type `/compact` yourself.
+- **Daily budget:** splits the remaining weekly limit across the days left, or uses your own percentage.
+- **Folder limits:** warn, or block new prompts, when a folder uses too much of your Claude week.
+- **Saving tips:** suggestions based on your last 14 days.
 
-Every reply carries the whole chat with it, so long chats use up limits faster. Under **Settings > Long chats** you can choose the size at which Claude Code or Codex replaces a chat's history with a summary by itself.
+Compacting replaces older messages with a summary, so some detail is lost.
 
-- It is off until you choose a size, and applies to chats you start or resume afterwards.
-- Claude takes 100K to 1000K and begins about 33K before the size you set. Codex takes 50K to 1000K.
-- QuotaBoo writes the tool's own setting: `autoCompactWindow` in `~/.claude/settings.json`, or `model_auto_compact_token_limit` in `~/.codex/config.toml`. It saves a copy of the file first. **As set in Claude** or **As set in Codex** puts back what was there before, and so does `setup.js --remove`.
+## Continue a chat
 
-## Switching, costs and saving tips
+Start a new chat in Claude, Codex or Grok, with any model, from notes about the old one. The old chat doesn't change.
 
-- **Switch alert:** when a limit reaches your second alert level (95%) and another AI has at least 20% left, VS Code offers **Continue in …**. Notes go to the other company only if you click it.
-- **Cost per chat:** the Chats tab shows how much of your week each chat took, closed ones and subagents included. This is an estimate.
-- **Ways to use less:** tips from your last 14 days, on Overview and once a week.
-- **Best time to start** and the **plan check** are in the Usage tab. The plan check needs four finished weeks.
-- **Weekly picture:** in the Usage tab. It shows totals only, without folder or chat names.
+- **Dashboard:** click **Continue in…** beside a chat. **Change folder…** starts it somewhere else.
+- **Panel icon:** click **Continue a chat**.
+- **Claude Code:** type `/continue-in codex`. You can add a model, as in `/continue-in claude sonnet`.
+- **Codex:** type `continue-in claude`, without a slash.
 
-## Searching old chats
-
-**Chats > Search chats** looks through your requests, the replies and chat names in Claude, Codex and Grok. Newest chats show first, as they are found. No copy or index is kept. **Keep notes of old Claude chats** (off by default) saves short notes, with parts of what was said, in `~/.local/share/quotaboo/kept` before Claude Code deletes a chat. Those notes are never deleted automatically.
+Making the notes uses no tokens; the new chat uses some to read them. The notes cover recent messages, earlier requests and changed files, but not images or command output.
 
 ## Export and import
 
-- **Export…** (Chats) saves one or more projects, or all of them, as one `.tar.gz`, with every chat that worked in them: full chats, or short notes. A folder or a search result can also be exported alone. For the project files, choose:
-  - **Exact copy:** everything, with Git history, `.env`, ignored files, empty folders and links inside the project. Only folders that can be made again are left out: `node_modules`, `.venv`, `.next`, `__pycache__`, `.gradle`, .NET `bin`/`obj`, Rust and Maven `target`, `Pods` and similar.
-  - **Code only:** without Git history, ignored files, `.env` and key files.
-  - **No project files**
-- **Import…** opens that file on any computer with QuotaBoo. Full Claude and Codex chats are added to those tools, so `/resume` in the project's folder shows them. A chat that is already there gets a new ID; nothing is overwritten. **Open a chat** then offers **Same account**, **Different account** (a copy, through the tool's own fork option) and **New chat from notes** (any account, any AI). QuotaBoo never changes the record of which account a chat belongs to.
-- Short notes, and Grok chats, are kept in `~/.local/share/quotaboo/imported` and continue in a new chat with any AI. They show up in Search chats.
-- Imported history is not counted as usage. Project files go into new folders; a name that is taken gets a number. You can import only some of the projects.
-- **Another folder:** choose **Change folder…** in **Continue in…**.
-- Notes remove known password formats but can miss some. Full chats are saved as they are. Check a file before you share it, and import only files you trust.
+Move chats and projects to another computer in one `.tar.gz` file.
 
-## Windows and macOS
+**Export:** go to **Chats > Export…**, tick the projects and chats, then choose:
 
-The VS Code extension is written for all three systems. The desktop widget and panel icon need Linux with Cinnamon. On Windows and macOS:
+| Chats | |
+|---|---|
+| **Full chats** | Complete Claude and Codex chats, plus notes |
+| **Short notes** | Small, and work with any AI or account |
 
-- **Clean up** can't tell what is in use, so it deletes nothing.
-- Codex chats count as open when they were used in the last 30 minutes.
-- Alerts inside Claude Code and Codex need Node.js. On Windows, new chats open in PowerShell.
+| Project files | |
+|---|---|
+| **Exact copy** | Everything, including Git history, `.env` and ignored files |
+| **Code only** | No Git history, ignored files, `.env` or key files |
+| **No project files** | Chats only |
 
-`install.sh` is for Linux. Elsewhere, package the extension with `npx @vscode/vsce package --allow-missing-repository --skip-license` and install the `.vsix` file. A setup page opens the first time and asks before it changes any settings of Claude Code or Codex.
+An exact copy leaves out folders that can be made again, such as `node_modules`, `.venv`, `.next`, and .NET `bin` and `obj`.
 
-## The dashboard
+**Import:** click **Import…** on the other computer, tick the projects and choose where they go. Nothing is overwritten. **Open a chat** then offers:
 
-- **Overview:** what is left of each limit, everything that needs attention in one list, the limits in detail and the chats that are working now.
-- **Chats:** open chats, their size, and **Compact** or **Continue in…** for each.
-- **Folders:** tokens per folder. Click one for its days, models and weekly limit.
-- **Usage:** tokens per day, what used them up, busy hours, auto-compact savings, weekly peaks and models. **Export CSV** is here.
-- **Storage:** disk space, cloud rules and **Clean up…**.
-- **Settings:** alerts, budgets, folder limits, popup size and long chats.
+- **Same account:** continues the full chat.
+- **Different account:** continues in a copy. Account and organization rules still apply.
+- **New chat from notes:** works with any account and any AI.
 
-The buttons at the top show one AI or all of them, on every tab except Settings.
+Grok chats are always imported as notes. Sign-ins are never exported, so sign in on the other computer.
 
-## Storage
-
-The dashboard shows how much of your disk Claude, Codex and Grok use: temporary files, saved chats, the programs, old versions left behind by updates, and everything else. It is measured at most every ten minutes, or when you press **Refresh**. Only file sizes are read.
-
-For the cloud it shows how long each company says it keeps your data and where to look. The size isn't available: Claude shows none, and ChatGPT shows it only on its own **Settings > Storage** page.
+> The file isn't encrypted. Full chats and exact copies can contain passwords and keys. Import only files you trust.
 
 ## Clean up
 
-**Storage > Clean up…** lists old versions and temporary files. Each line shows what it is, its size and whether it is in use. Click a name to see where it is and what is inside. Nothing is ticked for you, and you confirm the list before anything is deleted. Deleted files don't go to the trash.
+**Storage > Clean up** lists old versions and temporary files, with their size and whether they're in use.
 
-- **In use** means a chat it belongs to is open, a running program uses it, or a VS Code window was opened before the update and may still run the old version. Those can't be ticked. This is checked again right before deleting.
-- Temporary files that changed in the last hour are kept too.
-- Saved chats, settings and projects are never listed. Neither are leftovers under 1 MB, nor data the tools would download again.
-- Claude doesn't record which chat a temporary folder belongs to, so QuotaBoo picks the chat that mentions it most.
+- Nothing is selected for you, and you confirm before anything is deleted.
+- Files in use, or changed in the last hour, can't be selected.
+- Saved chats, settings and projects are never listed.
+- Deleted files don't go to the trash.
 
-## Where the numbers come from
+## Claude Code and Codex add-ons
 
-| Tool | Tokens | Limits |
+Add these from the setup page. A backup of each changed file is saved first.
+
+| | Claude Code | Codex |
 |---|---|---|
-| Claude | `~/.claude/projects` | `claude -p "/usage"`, at most every 5 minutes; uses no tokens |
-| Codex | `~/.codex/sessions` | Codex's local app server (`account/rateLimits/read`), at most every 5 minutes; uses no tokens. Its logs, when newer |
-| Grok | `~/.grok/sessions/**/usage.json` | Grok's own log, as of its last check |
+| Alerts | Reply finished, needs input | Reply finished, needs approval |
+| Status line | Limits, daily budget and chat size | Codex limits and chat size |
+| Continue a chat | `/continue-in` | `continue-in` |
+| Folder limits | Yes | No |
+| Files changed | `~/.claude/settings.json`, `~/.claude/commands/continue-in.md` | `~/.codex/hooks.json`, `~/.codex/config.toml` |
 
-Token counts exclude cached input unless you turn on "Include cached tokens".
-Only this computer's sessions are counted; limits cover the whole account.
-Folders are grouped by project: subfolders count toward the project they are in. "Working now" means a reply in the last 10 minutes.
-Daily totals and folder paths are kept in `~/.local/share/quotaboo`. Names of open sessions, as shown by the tools themselves, are kept in `latest.json` until the next refresh. Git branch, skill and connector names are kept for 35 days. Apart from the notes made by **Continue in…**, no prompts, replies or login tokens are stored. The only web requests of its own are to the public status pages of Claude and OpenAI, and they carry nothing about you.
+They work in chats started afterwards. Codex asks you to approve its hooks first. A status line you already have is kept.
 
-Codex's plan end date is read from its login file; only the date is used. Claude and Grok don't report one, so set it from the dashboard. Credits and free resets are shown where the tool reports them, and never spent. Claude's limited-time offers come from the notices Claude Code downloads; it doesn't say whether a free reset was already used.
+To remove them, and undo auto-compact:
+
+```bash
+node claude-code/setup.js --remove
+```
+
+## Data and privacy
+
+**Where the numbers come from**
+
+| AI | Tokens | Limits |
+|---|---|---|
+| Claude | `~/.claude/projects` | Claude Code's `/usage` |
+| Codex | `~/.codex/sessions` | Codex's local app server, or its logs |
+| Grok | `~/.grok/sessions` | Grok's log, as of its last check |
+
+- Checking limits uses no tokens.
+- Tokens count this computer only. Limits cover your whole account.
+- Cached tokens are left out unless you turn on **Include cached tokens**.
+- Usage by chat, usage breakdown and savings are estimates, because the formula behind the limits isn't published.
+
+**What is saved**
+
+Everything is in `~/.local/share/quotaboo`:
+
+| Saved | Contents |
+|---|---|
+| Usage | Token counts, limits, dates, and model, folder, chat and branch names |
+| `config.json` | Your settings |
+| `handoffs/` | Notes from **Continue in…**. Those over a week old are deleted the next time you continue a chat |
+| `kept/` | Notes from Claude chats about to expire. Off by default |
+| `imported/` | Notes from imported chats |
+
+**What leaves your computer**
+
+- Limits are checked through Claude Code and Codex, with your existing sign-in.
+- Service status comes from the public Claude and OpenAI status pages. Nothing about you is sent.
+- Chat notes go to another AI only when you choose to continue there.
+
+Notes remove passwords and keys they recognize, but can miss some.
+
+## Development
+
+Plain JavaScript, with no build step.
+
+```bash
+npm test
+```
+
+| File | What it does |
+|---|---|
+| `collector.js` | Reads logs and limits, sends alerts, prints the data as JSON (`--csv` for CSV) |
+| `insights.js` | Estimates, tips and forecasts |
+| `settings.js` | Settings and their defaults |
+| `compact.js` | Auto-compact |
+| `handoff.js` | Notes and continuing chats |
+| `search.js` | Chat search |
+| `transfer.js` | Export and import |
+| `storage.js`, `cleanup.js` | Disk space and clean-up |
+| `platform.js` | Differences between Linux, Windows and macOS |
+| `extension.js`, `media/` | VS Code extension and dashboard |
+| `desklet/`, `applet/` | Cinnamon widget and panel icon |
+| `claude-code/` | Claude Code and Codex add-ons |
+| `logo-options/` | Logo artwork |
+
+Every push runs the tests on Linux, Windows and macOS.

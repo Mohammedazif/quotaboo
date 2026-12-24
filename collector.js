@@ -300,7 +300,7 @@ function checkCodex() {
       if (d.result) finish(resolve, parseCodexLimits(d.result));
       else finish(reject, new Error('codex could not read limits'));
     });
-    send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'quotaboo', version: '0.2.0' } } });
+    send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'quotaboo', version: APP } } });
     send({ method: 'initialized' });
     send({ id: 1, method: 'account/rateLimits/read' });
   });

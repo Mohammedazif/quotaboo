@@ -61,7 +61,8 @@ const TYPED = TOOL !== 'claude' ? /^\s*\/?continue-in((?:\s+\S+){0,4})\s*$/i : /
 const COMMAND = TOOL !== 'claude' ? 'continue-in' : '/continue-in';
 async function continueIn(d, words) {
   const { start, models, findBin, TOOLS } = shared('handoff.js');
-  const [to = '', ...model] = words.toLowerCase().split(/\s+/).filter(Boolean);
+  const [typed = '', ...model] = words.toLowerCase().split(/\s+/).filter(Boolean);
+  const to = { gemini: 'antigravity', agy: 'antigravity' }[typed] || typed;
   if (TOOLS[to]) return (await start({ tool: TOOL, id: d.session_id, name: sessionName(d.session_id) || path.basename(d.cwd || ''), cwd: d.cwd, to, model: model.join(' ') })).text;
   const { tools = {} } = readJson(path.join(DATA, 'latest.json'), {});
   const rows = await Promise.all(Object.keys(TOOLS).filter(findBin).map(async t => {
@@ -79,7 +80,12 @@ async function antigravity(d) {
   if (d.hookEventName === 'PreInvocation' && !d.invocationNum) {
     const prompt = shared('antigravity.js').asked(d.lastUserInput);
     const out = await main({ ...same, hook_event_name: 'UserPromptSubmit', prompt });
-    if (out && out.decision === 'block') return { injectSteps: [{ errorMessage: { userMessage: out.reason } }], terminationBehavior: 'terminate' };
+    if (out && out.decision === 'block') {
+      // The app and the editor panel fold an error into one line, so there it is a message that only you see.
+      const panel = /[\\/]\.gemini[\\/](?!antigravity-cli[\\/])/.test(d.transcriptPath || '');
+      const markdown = out.reason.replace(/^ {6}(models: .*)$/gm, '  - $1').replace(/^ {2}(continue-in \S+)/gm, '- `$1`').replace(/^(Optional model|To shorten)/gm, '\n$1');
+      return { injectSteps: [panel ? { systemMessage: { systemMessage: '', metadata: { user_markdown: markdown } } } : { errorMessage: { userMessage: out.reason } }], terminationBehavior: 'terminate' };
+    }
   } else if (d.hookEventName === 'Stop' && d.fullyIdle !== false) {
     await main({ ...same, hook_event_name: /CANCEL|ERROR|HOOK/.test(d.terminationReason || '') ? 'StopCancelled' : 'Stop' });
   }

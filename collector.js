@@ -350,9 +350,10 @@ function checkCodex() {
 function checkAntigravity() {
   const bin = findBin('antigravity');
   if (!bin) return Promise.reject(new Error('agy command not found'));
+  const listed = antigravity.models({ renew: true }).catch(() => {});
   return new Promise((resolve, reject) => {
     execFile(...launch(bin, ['usage', '--json'], { cwd: DIRS.data, env: { ...process.env, QUOTABOO_CHECK: '1' }, timeout: 30e3 }), (err, stdout) => {
-      try { resolve(antigravity.parseLimits(String(stdout))); } catch { reject(new Error('agy could not read limits')); }
+      try { const r = antigravity.parseLimits(String(stdout)); listed.then(() => resolve(r)); } catch { reject(new Error('agy could not read limits')); }
     }).stdin.end();
   });
 }

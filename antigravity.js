@@ -5,6 +5,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { fileURLToPath } = require('url');
+const { execFile } = require('child_process');
+const { findBin, launch } = require('./platform.js');
 
 const HOME = process.env.QUOTABOO_GEMINI_DIR || path.join(os.homedir(), '.gemini');
 const ROOTS = ['antigravity', 'antigravity-cli', 'antigravity-ide'];
@@ -34,10 +36,12 @@ function about() {
     let db;
     try {
       db = new DatabaseSync(file, { readOnly: true });
-      for (const r of db.prepare('SELECT conversation_id AS id, title, workspace_uris AS folders, status, parent_conversation_id AS parent FROM conversation_summaries').all()) {
+      for (const r of db.prepare('SELECT * FROM conversation_summaries').all()) {
         let cwd = '';
-        try { cwd = fileURLToPath(JSON.parse(r.folders)[0]); } catch { /* a chat without a folder */ }
-        out[r.id] = { name: String(r.title || '').slice(0, 120), cwd, busy: /RUNNING/.test(r.status || ''), sub: Boolean(r.parent) };
+        try { cwd = fileURLToPath(JSON.parse(r.workspace_uris)[0]); } catch { /* a chat without a folder */ }
+        // A new chat has no title yet, so its first message stands in for it.
+        const name = String(r.title || '').slice(0, 120) || String(r.preview || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+        out[r.conversation_id] = { name, cwd, busy: /RUNNING/.test(r.status || ''), sub: Boolean(r.parent_conversation_id) };
       }
     } catch { /* busy or changed: tried again next time */ } finally { if (db) db.close(); }
   }
@@ -66,6 +70,26 @@ function parseLimits(text, at = Date.now()) {
   return { windows };
 }
 
+// Listing the models takes about 6 seconds, and Antigravity waits at most 10 for an add-on. So the list is saved, and
+// renewed once a day together with the limits.
+const MODELS = path.join(process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo'), 'antigravity-models.json');
+async function models({ renew = false } = {}) {
+  let saved = null;
+  try { saved = JSON.parse(fs.readFileSync(MODELS, 'utf8')); } catch { /* none yet */ }
+  if (saved && (!renew || Date.now() - saved.at < 864e5)) return { signedOut: false, models: saved.models };
+  const bin = findBin('antigravity');
+  if (!bin) return { models: [] };
+  const out = await new Promise(resolve => { execFile(...launch(bin, ['models'], { timeout: 15e3 }), (e, stdout, stderr) => resolve(`${stdout}\n${stderr}`)).stdin.end(); });
+  const list = [...out.matchAll(/^([\w.-]+)\t(.+)$/gm)].map(m => ({ id: m[1], label: m[2].trim() }));
+  const signedOut = /please sign in/i.test(out);
+  if (list.length) {
+    fs.mkdirSync(path.dirname(MODELS), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(`${MODELS}.${process.pid}`, JSON.stringify({ at: Date.now(), models: list }), { mode: 0o600 });
+    fs.renameSync(`${MODELS}.${process.pid}`, MODELS);
+  } else if (signedOut) fs.rmSync(MODELS, { force: true });
+  return { signedOut, models: list };
+}
+
 // Chats that are open: Antigravity holds a lock on each. Only Linux shows locks, so elsewhere recent use has to do.
 function held(root, id) {
   try {
@@ -74,4 +98,4 @@ function held(root, id) {
   } catch { return false; }
 }
 
-module.exports = { HOME, installed, transcripts, idOf, about, asked, parseLimits, held };
+module.exports = { HOME, installed, transcripts, idOf, about, asked, parseLimits, models, held };

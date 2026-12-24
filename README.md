@@ -116,6 +116,7 @@ Start a new chat in Claude, Codex, Grok or Antigravity, with any model, from not
 - **Panel icon:** click **Continue a chat**.
 - **Claude Code:** type `/continue-in codex`. You can add a model, as in `/continue-in claude sonnet`.
 - **Codex, Grok and Antigravity:** type `continue-in claude`, without a slash.
+- **To Antigravity:** `antigravity` and `gemini` both work as its name.
 
 Making the notes uses no tokens; the new chat uses some to read them. The notes cover recent messages, earlier requests and changed files, but not images or command output.
 

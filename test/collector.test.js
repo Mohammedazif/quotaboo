@@ -1170,8 +1170,11 @@ test('antigravity: tokens, folder, notes and search come from its own files', { 
   assert.deepStrictEqual(first.today, { input: 110, cached: 170, output: 10 });
   // Its database names the chat a little later. Nothing is counted twice.
   const db = new sqlite.DatabaseSync(`${home}/conversation_summaries.db`);
-  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, status TEXT, parent_conversation_id TEXT)');
-  db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?)').run(id, 'Gate colours', JSON.stringify([require('url').pathToFileURL(cwd).href]), 'CASCADE_RUN_STATUS_IDLE', '');
+  db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, status TEXT, parent_conversation_id TEXT, preview TEXT)');
+  db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?)').run(id, '', JSON.stringify([require('url').pathToFileURL(cwd).href]), 'CASCADE_RUN_STATUS_IDLE', '', 'Paint the\n gate');
+  const { about } = require('../antigravity.js');
+  assert.strictEqual(about()[id].name, 'Paint the gate'); // until it has a title
+  db.exec("UPDATE conversation_summaries SET title = 'Gate colours'");
   db.close();
   fs.appendFileSync(log, lines([{ ...steps(cwd, 'x')[3], step_index: 4, output_tokens: 5 }]));
   const r = await collect({ force: true });
@@ -1217,6 +1220,10 @@ test('antigravity: its add-on is added, answers, and is taken out again', { skip
   const stopped = say({ hookEventName: 'PreInvocation', lastUserInput: 'continue-in nothing' });
   assert.strictEqual(stopped.terminationBehavior, 'terminate');
   assert.match(stopped.injectSteps[0].errorMessage.userMessage, /"nothing" isn't available/);
+  const inPanel = app => say({ hookEventName: 'PreInvocation', lastUserInput: 'continue-in nothing', transcriptPath: `/x/.gemini/${app}/brain/t.jsonl` });
+  assert.match(inPanel('antigravity').injectSteps[0].systemMessage.metadata.user_markdown, /isn't available/);
+  assert.strictEqual(inPanel('antigravity').terminationBehavior, 'terminate');
+  assert.ok(inPanel('antigravity-cli').injectSteps[0].errorMessage);
   assert.ok(!fs.existsSync(`${dir}/data/turns/c1c1c1c1-2`));
   assert.deepStrictEqual(say({ hookEventName: 'PreInvocation', lastUserInput: 'paint it' }), {});
   assert.ok(fs.existsSync(`${dir}/data/turns/c1c1c1c1-2`));
@@ -1227,4 +1234,42 @@ test('antigravity: its add-on is added, answers, and is taken out again', { skip
   node('setup.js', ['--only=antigravity', '--remove']);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${g}/config/hooks.json`, 'utf8')), theirs);
   assert.ok(!fs.existsSync(`${g}/antigravity-cli/settings.json`));
+});
+
+test('antigravity: the list of models is saved, so asking again is instant', { skip: !linux }, () => {
+  const dir = `${root}/gem3`;
+  put(`${dir}/bin/agy`, `#!/bin/sh\necho x >> ${dir}/asked\nprintf 'Fetching...\\ngem-9-high\\tGem 9 (High)\\n'\n`);
+  fs.chmodSync(`${dir}/bin/agy`, 0o755);
+  const list = () => JSON.parse(require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../handoff.js'), '{"models":"antigravity"}'], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, QUOTABOO_DATA_DIR: `${dir}/data` } }));
+  for (let i = 0; i < 2; i++) assert.deepStrictEqual(list().models, [{ id: 'gem-9-high', label: 'Gem 9 (High)' }]);
+  assert.strictEqual(fs.readFileSync(`${dir}/asked`, 'utf8'), 'x\n');
+});
+
+test('continue-in moves a chat from every AI to Antigravity, and from Antigravity to Claude', { skip: !linux }, async () => {
+  const dir = `${root}/ci4`;
+  const bin = `${dir}/bin`;
+  const stub = (n, body) => { put(`${bin}/${n}`, `#!/bin/bash\n${body}\n`); fs.chmodSync(`${bin}/${n}`, 0o755); };
+  stub('agy', "printf 'gem-9-high\\tGem 9 (High)\\n'");
+  stub('claude', '');
+  stub('x-terminal-emulator', `printf '%s\\n' "$@" > "${dir}/opened.tmp"; mv "${dir}/opened.tmp" "${dir}/opened"`);
+  const said = 'Paint the shed';
+  const ids = { claude: 'eeeeeeee-6', codex: '11111111-2222-4333-8444-555555555555', grok: 'cccccccc-6', antigravity: 'abababab-6' };
+  put(`${dir}/claude/projects/p/${ids.claude}.jsonl`, lines([{ type: 'user', timestamp: ts, cwd: dir, message: { content: said } }]));
+  put(`${dir}/codex/sessions/rollout-x-${ids.codex}.jsonl`, lines([{ type: 'session_meta', timestamp: ts, payload: { id: ids.codex, cwd: dir } }, { type: 'event_msg', timestamp: ts, payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: said }] } } }]));
+  put(`${dir}/grok/sessions/w/${ids.grok}/summary.json`, JSON.stringify({ info: { cwd: dir } }));
+  put(`${dir}/grok/sessions/w/${ids.grok}/chat_history.jsonl`, lines([{ type: 'user', content: [{ type: 'text', text: `<user_query>${said}</user_query>` }] }]));
+  put(`${dir}/gemini/antigravity/brain/${ids.antigravity}/.system_generated/logs/transcript.jsonl`, lines([{ step_index: 0, type: 'USER_INPUT', created_at: ts, content: `<USER_REQUEST>${said}</USER_REQUEST>` }]));
+  const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: dir, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_GEMINI_DIR: `${dir}/gemini`, QUOTABOO_DATA_DIR: `${dir}/data` };
+  for (const [from, prompt] of [['claude', '/continue-in antigravity'], ['codex', 'continue-in gemini'], ['grok', 'continue-in antigravity gem-9-high'], ['antigravity', 'continue-in claude']]) {
+    fs.rmSync(`${dir}/opened`, { force: true });
+    const input = from === 'antigravity' ? { hookEventName: 'PreInvocation', invocationNum: 0, conversationId: ids[from], cwd: dir, lastUserInput: prompt } : { hook_event_name: 'UserPromptSubmit', session_id: ids[from], cwd: dir, prompt };
+    const answer = require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../claude-code/hook.js'), ...(from === 'claude' ? [] : [from])], { encoding: 'utf8', env, input: JSON.stringify(input) });
+    assert.match(answer, from === 'antigravity' ? /Continuing in Claude/ : /Continuing in Antigravity/, from);
+    for (let i = 0; i < 100 && !fs.existsSync(`${dir}/opened`); i++) await new Promise(ok => setTimeout(ok, 40));
+    const opened = fs.readFileSync(`${dir}/opened`, 'utf8');
+    assert.ok(opened.includes(from === 'antigravity' ? `${bin}/claude` : `'${bin}/agy' -i 'Read all of `), `${from}: ${opened}`);
+    if (from === 'grok') assert.match(opened, /--model 'gem-9-high'/);
+    const note = /Read all of (\S+\.md)/.exec(opened)[1];
+    assert.match(fs.readFileSync(note, 'utf8'), /Paint the shed/, from);
+  }
 });

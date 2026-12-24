@@ -212,10 +212,7 @@ async function models(tool) {
     const list = readJson(path.join(DIRS.codex, 'models_cache.json'), {}).models || [];
     return { models: list.filter(m => m.visibility === 'list').sort((a, b) => a.priority - b.priority).map(m => ({ id: m.slug, label: m.display_name || m.slug })) };
   }
-  if (tool === 'antigravity' && findBin(tool)) {
-    const out = await new Promise(resolve => { execFile(...launch(findBin(tool), ['models'], { timeout: 15e3 }), (e, stdout, stderr) => resolve(`${stdout}\n${stderr}`)).stdin.end(); });
-    return { signedOut: /please sign in/i.test(out), models: [...out.matchAll(/^([\w.-]+)\t(.+)$/gm)].map(m => ({ id: m[1], label: m[2].trim() })) };
-  }
+  if (tool === 'antigravity') return antigravity.models();
   const bin = findBin('grok');
   if (tool !== 'grok' || !bin) return { models: [] };
   const text = await new Promise(resolve => { execFile(...launch(bin, ['models'], { timeout: 15e3 }), (e, stdout, stderr) => resolve(`${stdout}\n${stderr}`)).stdin.end(); });

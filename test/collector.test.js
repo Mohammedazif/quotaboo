@@ -911,7 +911,7 @@ test('export and import: chats and files arrive in a new folder, and nothing pri
   fs.chmodSync(`${dir}/a.txt`, 0o755);
   if (linux) fs.symlinkSync('/etc/passwd', `${dir}/link`);
   const id = 'aaaabbbb-trip';
-  put(`${root}/claude/projects/trip/${id}.jsonl`, lines([{ type: 'user', timestamp: ts, cwd: `${dir}/src`, message: { content: `Zebra crossing in ${dir}/a.txt, password: hunter22x` } }, { type: 'assistant', timestamp: ts, message: { id: 'm', content: [{ type: 'text', text: 'Painted.' }] } }]));
+  put(`${root}/claude/projects/trip/${id}.jsonl`, lines([{ type: 'user', timestamp: ts, cwd: `${dir}/src`, sessionId: id, message: { content: `Zebra crossing in ${dir}/a.txt, password: hunter22x` } }, { type: 'assistant', timestamp: ts, message: { id: 'm', content: [{ type: 'text', text: 'Painted.' }] } }, { type: 'permission-mode', permissionMode: 'auto', sessionId: id }]));
   put(`${root}/claude/projects/trip/ccccdddd-near.jsonl`, lines([{ type: 'user', timestamp: ts, cwd: `${dir} two`, message: { content: 'Another project' } }]));
   const p = plan(dir);
   assert.deepStrictEqual([p.chats.map(c => c.id), p.files], [[id], 4]);
@@ -927,11 +927,27 @@ test('export and import: chats and files arrive in a new folder, and nothing pri
   assert.strictEqual(fs.readFileSync(`${to}/${deep}`, 'utf8').length, 1500);
   assert.ok(!fs.existsSync(`${to}/.env`) && fs.existsSync(`${to}/.env.example`) && !fs.existsSync(`${to}/link`));
   if (process.platform !== 'win32') assert.ok(fs.statSync(`${to}/a.txt`).mode & 0o100);
-  const text = fs.readFileSync(r.chats[0].file, 'utf8');
+  // A full chat goes back into Claude Code, under the new folder and with its own id.
+  const back = r.chats[0];
+  assert.ok(back.native && back.id !== id && path.dirname(back.file) === path.join(root, 'claude', 'projects', fs.realpathSync(to).replace(/[^a-zA-Z0-9]/g, '-')));
+  const [said] = fs.readFileSync(back.file, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepStrictEqual([path.normalize(said.cwd), said.sessionId], [path.join(fs.realpathSync(to), 'src'), back.id]);
+  assert.ok(said.message.content.includes(`Zebra crossing in ${dir}/a.txt`)); // what was said is untouched
+  assert.ok(!fs.readFileSync(back.file, 'utf8').includes('permission-mode'));
+  const counted = JSON.parse(fs.readFileSync(`${root}/data/imported/logs.json`, 'utf8'))[back.file];
+  assert.strictEqual(counted.offset, fs.statSync(back.file).size); // so its history isn't counted as usage
+
+  await exportTo({ target, folder: dir, ids: [id], project: true });
+  const text = fs.readFileSync((await importFrom({ file: target, folder: to })).chats[0].file, 'utf8');
   assert.strictEqual(path.normalize(/^- Folder: (.*)$/m.exec(text)[1]), path.join(to, 'src'));
   assert.ok(text.includes(`Zebra crossing in ${to}/a.txt`) && !text.includes('hunter22x') && !text.includes(dir));
-  assert.ok(fs.existsSync((/^- Full log: (.*)$/m.exec(text))[1]));
   await assert.rejects(importFrom({ file: target, folder: to, create: true }), /already exists/);
+  // A chat that began elsewhere counts for every folder it worked in.
+  const state = `${root}/data/state-6.json`;
+  const saved = fs.existsSync(state) ? fs.readFileSync(state) : null;
+  put(state, JSON.stringify({ files: { 'claude:trip/ccccdddd-near.jsonl': { last: { [`${dir}/src`]: 1 } } } }));
+  assert.deepStrictEqual(plan(dir).chats.map(c => c.id).sort(), [id, 'ccccdddd-near']);
+  if (saved) fs.writeFileSync(state, saved); else fs.rmSync(state);
   // Exported on Windows, imported here.
   const win = Buffer.from(JSON.stringify({ quotaboo: 1, name: 'app', root: 'C:\\Users\\me\\app', chats: [{ tool: 'claude', id: 'eeeeffff-win', name: 'W' }], files: 0, bytes: 200 }));
   const note = Buffer.from('# N\n- Folder: c:\\Users\\me\\app\\src\n\nSee C:/Users/me/app/a.txt and C:\\Users\\me\\app-two');
@@ -940,7 +956,7 @@ test('export and import: chats and files arrive in a new folder, and nothing pri
   assert.strictEqual(path.normalize(w.path), path.join(to, 'src'));
   assert.ok(fs.readFileSync(w.file, 'utf8').endsWith(`See ${to}/a.txt and C:\\Users\\me\\app-two`));
   await exportTo({ target, folder: dir, ids: [id], full: true, project: true });
-  fs.rmSync(`${root}/claude/projects/trip`, { recursive: true });
+  fs.rmSync(`${root}/claude/projects`, { recursive: true });
   assert.deepStrictEqual(search('zebra').items.map(c => [c.tool, c.id, c.notes]), [['claude', id, true]]);
 
   assert.strictEqual(plan(root).files, 0); // the home folder
@@ -948,6 +964,7 @@ test('export and import: chats and files arrive in a new folder, and nothing pri
   // Notes only: no log, and no files.
   put(`${root}/claude/projects/trip/${id}.jsonl`, lines([{ type: 'user', timestamp: ts, cwd: dir, message: { content: 'Again' } }]));
   await exportTo({ target, folder: dir, ids: [id] });
+  fs.rmSync(`${root}/data/imported`, { recursive: true });
   const n = await importFrom({ file: target, folder: to });
   assert.ok(n.files === 0 && !fs.existsSync(n.chats[0].file.replace(/md$/, 'jsonl')) && !/Full log/.test(fs.readFileSync(n.chats[0].file, 'utf8')));
   await assert.rejects(exportTo({ target, folder: dir }), /nothing to export/);

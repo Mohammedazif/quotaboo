@@ -205,8 +205,8 @@ function activate(context) {
       }
       if (!chats.length && !p.files) { vscode.window.showInformationMessage('Nothing to export.'); return; }
       const how = chats.length ? await vscode.window.showQuickPick([
-        { label: 'Short notes', description: 'Recommended', detail: 'Works with any AI. Known password formats are removed.' },
-        { label: 'Notes and full chats', description: sized(chats.reduce((n, c) => n + c.bytes, 0)), detail: 'Full chats may contain passwords and private code.', full: true }], { title: 'Export: what to save' }) : {};
+        { label: 'Full chats', description: sized(chats.reduce((n, c) => n + c.bytes, 0)), detail: 'Shows in /resume in Claude and Codex. May contain passwords and private code.', full: true },
+        { label: 'Short notes', detail: 'Continue in any AI. Known password formats are removed.' }], { title: 'Export: what to save' }) : {};
       if (!how) return;
       const what = p.files && chats.length ? await vscode.window.showQuickPick([
         { label: 'Chats only' },
@@ -216,7 +216,7 @@ function activate(context) {
       if (!target) return;
       const r = await transfer('Exporting…', { export: { target: target.fsPath, folder, ids: chats.map(c => c.id), full: Boolean(how.full), project: Boolean(what.project), size: data.settings.notesSize } });
       const parts = [r.chats && plural(r.chats, 'chat'), r.files && plural(r.files, 'file')].filter(Boolean).join(' and ');
-      if (await vscode.window.showInformationMessage(`Exported ${parts} (${sized(r.bytes)}).${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}`, 'Show file') === 'Show file') vscode.commands.executeCommand('revealFileInOS', target);
+      if (await vscode.window.showInformationMessage(`Exported ${parts} (${sized(r.bytes)}).${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}${p.chats.length ? '' : ' No chats found for this folder.'}`, 'Show file') === 'Show file') vscode.commands.executeCommand('revealFileInOS', target);
     } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: export failed: ${e.message}`); }
   }
 
@@ -226,7 +226,7 @@ function activate(context) {
       if (!file) return;
       const about = JSON.parse(await run('transfer.js', [JSON.stringify({ peek: file[0].fsPath })]));
       const parts = [about.chats.length && plural(about.chats.length, 'chat'), about.files && plural(about.files, 'file')].filter(Boolean).join(' and ');
-      if (await vscode.window.showWarningMessage(`Import "${about.name}"?`, { modal: true, detail: `${parts}, ${sized(about.bytes)}. Exported ${about.label}.\n\nOnly import files you trust.` }, 'Import') !== 'Import') return;
+      if (await vscode.window.showWarningMessage(`Import "${about.name}"?`, { modal: true, detail: `${parts}, ${sized(about.bytes)}. Exported ${about.label}.${about.full ? ' Full chats are added to Claude and Codex.' : ''}\n\nOnly import files you trust.` }, 'Import') !== 'Import') return;
       const NEW = { label: 'New project folder', detail: 'Unpacks the project files there.' };
       const where = about.files && about.chats.length ? await vscode.window.showQuickPick([NEW, { label: 'Existing folder', detail: 'Imports only the chats.' }], { title: 'Import: project folder' }) : about.files ? NEW : {};
       if (!where) return;
@@ -235,11 +235,13 @@ function activate(context) {
       const r = await transfer('Importing…', { import: { file: file[0].fsPath, folder: where === NEW ? path.join(picked, about.name) : picked, create: where === NEW } });
       found = [...r.chats, ...found];
       const done = [r.chats.length && plural(r.chats.length, 'chat'), r.files && plural(r.files, 'file')].filter(Boolean).join(' and ');
-      const next = await vscode.window.showInformationMessage(`Imported ${done}.${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}`, ...(r.chats.length ? ['Continue a chat'] : []), 'Open folder');
+      const next = await vscode.window.showInformationMessage(`Imported ${done}.${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}`, ...(r.chats.length ? ['Open a chat'] : []), 'Open folder');
       if (next === 'Open folder') vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(r.folder), { forceNewWindow: true });
-      if (next !== 'Continue a chat') return;
-      const pick = r.chats.length === 1 ? { c: r.chats[0] } : await vscode.window.showQuickPick(r.chats.map(c => ({ label: c.name, description: `${NAMES[c.tool]}, ${c.label}`, c })), { title: 'Select a chat to continue' });
-      if (pick) { if (!found.includes(pick.c)) found.unshift(pick.c); continueChat(pick.c); }
+      if (next !== 'Open a chat') return;
+      const pick = r.chats.length === 1 ? { c: r.chats[0] } : await vscode.window.showQuickPick(r.chats.map(c => ({ label: c.name, description: `${NAMES[c.tool]}, ${c.label}`, c })), { title: 'Select a chat to open' });
+      if (!pick) return;
+      if (!found.includes(pick.c)) found.unshift(pick.c);
+      if (pick.c.native) reopen(pick.c.id); else continueChat(pick.c);
     } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: import failed: ${e.message}`); }
   }
 

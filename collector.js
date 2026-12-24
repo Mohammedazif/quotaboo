@@ -183,12 +183,14 @@ function codexLine(st, line, state) {
 }
 
 function scanLogs(state, tool, files, keyOf, onLine) {
+  // Imported chats were used elsewhere, or are counted already: only what is added here from now on counts.
+  const imported = readJson(path.join(DIRS.data, 'imported', 'logs.json'), {});
   for (const file of files) {
     let size;
     try { size = fs.statSync(file).size; } catch { continue; }
     const key = `${tool}:${keyOf(file)}`;
     let st = state.files[key];
-    if (!st || size < st.offset) st = { offset: 0, rows: {}, ids: [] };
+    if (!st || size < st.offset) st = { offset: 0, rows: {}, ids: [], ...(imported[file] && size >= imported[file].offset ? imported[file] : {}) };
     if (size > st.offset) {
       try { st.offset = readLines(file, st.offset, l => onLine(st, l, state)); } catch { continue; }
     }
@@ -1031,7 +1033,7 @@ async function collect({ force = false } = {}) {
   return result;
 }
 
-module.exports = { chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv };
+module.exports = { STATE, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv };
 if (require.main === module) {
   const has = f => process.argv.includes(f);
   const latest = has('--force') || has('--fresh') || has('--csv') ? null : readJson(path.join(DIRS.data, 'latest.json'), null);

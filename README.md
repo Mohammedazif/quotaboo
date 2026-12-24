@@ -78,8 +78,10 @@ Every reply carries the whole chat with it, so long chats use up limits faster. 
 
 ## Export and import
 
-- **Export…** (Chats, a folder, or a search result) saves chats as one `.tar.gz`: short notes, or notes and full chats. Project files can go with them, without Git history, ignored files, `.env` and key files.
-- **Import…** opens that file on any computer with QuotaBoo and lets you continue a chat in Claude, Codex or Grok. Project files go into a new folder; nothing is overwritten. Imported chats are kept in `~/.local/share/quotaboo/imported` and show up in Search chats.
+- **Export…** (Chats, a folder, or a search result) saves every chat that worked in a folder as one `.tar.gz`: full chats, or short notes. Project files can go with them, without Git history, ignored files, `.env` and key files.
+- **Import…** opens that file on any computer with QuotaBoo. Full Claude and Codex chats are added to those tools, so `/resume` in the project's folder shows them. A chat that is already there gets a new ID; nothing is overwritten. The account a chat belongs to is not changed, so a tool may refuse a chat from another account.
+- Short notes, and Grok chats, are kept in `~/.local/share/quotaboo/imported` and continue in a new chat with any AI. They show up in Search chats.
+- Imported history is not counted as usage. Project files go into a new folder.
 - **Another folder:** choose **Change folder…** in **Continue in…**.
 - Notes remove known password formats but can miss some. Full chats are saved as they are. Check a file before you share it, and import only files you trust.
 

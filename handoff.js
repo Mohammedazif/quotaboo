@@ -273,7 +273,7 @@ function resume({ tool, bin, id }) {
   return [callOf(bin), ...(tool === 'codex' ? ['resume'] : ['--resume']), quote(id)].join(' ');
 }
 
-module.exports = { readChat, writeNotes, resume, compact, ancestors, handoff, models, command, hide, cut, notes, findModel, findBin, start, TOOLS, DIR, WINDOWS };
+module.exports = { findLog, readChat, writeNotes, resume, compact, ancestors, handoff, models, command, hide, cut, notes, findModel, findBin, start, TOOLS, DIR, WINDOWS };
 if (require.main === module) {
   const a = JSON.parse(process.argv[2] || '{}');
   Promise.resolve().then(() => (a.models ? models(a.models) : a.start ? start(a.start) : a.compact ? compact(a.compact) : handoff(a))).then(r => process.stdout.write(JSON.stringify(r)), e => { console.error(e.message); process.exitCode = 1; });

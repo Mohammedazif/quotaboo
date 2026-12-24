@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 'use strict';
 // Exports the chats of a folder, and its files if wanted, as one .tar.gz, and imports such a file on this or
-// another computer. Imported chats are kept as notes, so any tool can carry on from them. The tools' own
-// folders are never written to.
+// another computer. Full Claude and Codex chats go back into those tools, so their resume lists show them.
+// Others are kept as notes, which any tool can carry on from.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { pipeline, Readable } = require('stream');
-const { DIRS, readJson, chatNames, dayTime } = require('./collector.js');
+const { DIRS, STATE, readJson, readLines, chatNames, dayTime } = require('./collector.js');
+const { chatOf } = require('./insights.js');
 const { allChats, IMPORTED } = require('./search.js');
-const { readChat, notes, hide, TOOLS } = require('./handoff.js');
+const { readChat, notes, hide, findLog, TOOLS } = require('./handoff.js');
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.next', '.gradle', 'DerivedData']);
 // Files that usually hold passwords or keys.
@@ -47,13 +49,22 @@ function movedTo(dir) {
   const m = Object.entries(readJson(path.join(DIRS.data, 'config.json'), {}).moved || {}).find(([old]) => inside(old, dir));
   return m ? m[1] + dir.slice(m[0].length) : dir;
 }
+// Chat id -> every folder it worked in, as the usage counts know them. A chat can begin in one folder and move on.
+function workedIn() {
+  const out = {};
+  for (const [k, st] of Object.entries(readJson(path.join(DIRS.data, STATE), { files: {} }).files)) (out[chatOf(k)] = out[chatOf(k)] || []).push(...Object.keys(st.last || {}).map(movedTo));
+  return out;
+}
 function chatsIn(folder) {
   const names = chatNames();
+  const worked = workedIn();
   const out = [];
   for (const c of allChats()) {
     try {
-      const cwd = movedTo(folderOf(c));
-      if (!cwd || !inside(folder, cwd)) continue;
+      const began = movedTo(folderOf(c));
+      if (!began) continue;
+      const cwd = [began, ...(worked[c.id] || [])].find(d => inside(folder, d));
+      if (!cwd) continue;
       const bytes = fs.statSync(c.file).size;
       let name = names[c.id];
       if (!name && bytes < 5e6) { // small ones are quick to read, and often hold no messages at all
@@ -239,6 +250,57 @@ async function peek(file) {
     chats: about.chats.filter(c => c && TOOLS[c.tool] && /^[\w-]{8,}$/.test(c.id)).map(c => ({ tool: c.tool, id: c.id, name: String(c.name || '').slice(0, 80), at: Number(c.at) || 0 })) };
 }
 
+// ---- Putting a full chat back into its own tool, so its resume list shows it
+
+// Not worth carrying over: records of single requests, undo copies that stayed behind, costs, and the permissions
+// chosen elsewhere. The account a chat belongs to is left as it is, so the tool can still refuse another one.
+const LEAVE_OUT = /^(api-request|file-history-snapshot|cost-state|permission-mode)/;
+function restore({ tool, id, log, folder, map, name }) {
+  if ((tool !== 'claude' && tool !== 'codex') || !fs.existsSync(tool === 'claude' ? path.join(DIRS.claude, 'projects') : path.join(DIRS.codex, 'sessions'))) return null;
+  const real = fs.realpathSync(folder);
+  const to = findLog(tool, id) || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? crypto.randomUUID() : id;
+  let target;
+  if (tool === 'claude') {
+    const dir = real.replace(/[^a-zA-Z0-9]/g, '-');
+    if (dir.length > 200) return null; // Claude Code shortens these in its own way
+    target = path.join(DIRS.claude, 'projects', dir, `${to}.jsonl`);
+  } else {
+    let began = new Date();
+    try { readLines(log, 0, l => { began = new Date(JSON.parse(l.toString('utf8')).timestamp); throw new Error('first line only'); }); } catch { /* read */ }
+    if (Number.isNaN(+began)) began = new Date();
+    const two = n => String(n).padStart(2, '0');
+    const [y, m, d] = [began.getFullYear(), two(began.getMonth() + 1), two(began.getDate())];
+    target = path.join(DIRS.codex, 'sessions', String(y), m, d, `rollout-${y}-${m}-${d}T${two(began.getHours())}-${two(began.getMinutes())}-${two(began.getSeconds())}-${to}.jsonl`);
+  }
+  // Only ids and the folder fields change. What was said stays exactly as it was.
+  const swap = (o, depth = 0) => {
+    if (!o || typeof o !== 'object' || depth > 4) return;
+    for (const k of Object.keys(o)) {
+      if (/^(session_?id|thread_id|id)$/i.test(k) && o[k] === id) o[k] = to;
+      else if (k === 'cwd' && typeof o[k] === 'string') o[k] = map(o[k], real);
+      else if (k === 'runtime_workspace_roots' && Array.isArray(o[k])) o[k] = [real];
+      else if (tool === 'codex' && k !== 'item') swap(o[k], depth + 1);
+    }
+  };
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+  const fd = fs.openSync(target, 'wx', 0o600);
+  let offset = 0;
+  let started = false;
+  try {
+    readLines(log, 0, l => {
+      let d;
+      try { d = JSON.parse(l.toString('utf8')); } catch { return; }
+      if (!d || typeof d !== 'object' || (tool === 'claude' && LEAVE_OUT.test(d.type))) return;
+      if (tool === 'claude' ? d.type === 'assistant' || d.type === 'user' : d.type === 'session_meta') started = true;
+      swap(d);
+      offset += fs.writeSync(fd, `${JSON.stringify(d)}\n`);
+    });
+  } catch (e) { fs.closeSync(fd); fs.rmSync(target); throw e; }
+  fs.closeSync(fd);
+  if (!started) { fs.rmSync(target); return null; }
+  return { id: to, file: target, counted: { offset, ...(name ? { name } : {}), ...(tool === 'codex' ? { cwd: real } : {}) } };
+}
+
 // folder: where the chats continue. create: it is a new folder, which gets the project's files.
 async function importFrom({ file, folder, create = false }) {
   const about = await peek(file);
@@ -253,6 +315,7 @@ async function importFrom({ file, folder, create = false }) {
   let files = 0;
   let skipped = 0;
   const texts = {};
+  const restored = [];
   const save = async (e, to, mode) => {
     fs.mkdirSync(path.dirname(to), { recursive: true });
     const fd = await fs.promises.open(to, 'wx', mode);
@@ -277,11 +340,27 @@ async function importFrom({ file, folder, create = false }) {
     }
     // The old folder, with either slash, because the file may come from another system.
     const root = about.root && new RegExp(`${about.root.split(/[\\/]/).map(x => x.replace(/[.*+?^${}()|[\]]/g, '\\$&')).join('[\\\\/]')}(?![\\w-])`, /^[a-z]:/i.test(about.root) ? 'gi' : 'g');
+    // A folder of the old computer as it is called here; anything outside the project becomes the project.
+    const here = (old, base) => {
+      const at = root ? old.replace(root, () => '\0') : old;
+      const dir = at.startsWith('\0') ? base + at.slice(1).replace(/[\\/]+/g, path.sep) : base;
+      return fs.existsSync(dir) ? dir : base;
+    };
     const chats = [];
+    const logs = path.join(IMPORTED, 'logs.json');
     for (const c of about.chats) {
       const f = texts[`${c.tool}-${c.id}`];
       if (!f) continue;
       const log = f.replace(/md$/, 'jsonl');
+      const back = fs.existsSync(log) && restore({ ...c, log, folder, map: here });
+      if (back) {
+        restored.push(back.file);
+        if (c.at) fs.utimesSync(back.file, new Date(c.at), new Date(c.at));
+        fs.writeFileSync(logs, JSON.stringify({ ...readJson(logs, {}), [back.file]: back.counted }), { mode: 0o600 });
+        fs.rmSync(f); fs.rmSync(log); // the tool has the chat itself now
+        chats.push({ ...c, id: back.id, native: true, file: back.file, path: folder, folder: path.basename(folder), label: dayTime(c.at) });
+        continue;
+      }
       let text = fs.readFileSync(f, 'utf8');
       if (root) text = text.replace(root, () => folder);
       const line = (/^- Folder: (.*)$/m.exec(text) || [])[1] || folder;
@@ -292,10 +371,11 @@ async function importFrom({ file, folder, create = false }) {
       if (c.at) fs.utimesSync(f, new Date(c.at), new Date(c.at));
       chats.push({ ...c, notes: true, file: f, path: dir, folder: path.basename(dir), label: dayTime(c.at) });
     }
-    if (!chats.length) fs.rmSync(chatsDir, { recursive: true, force: true });
+    if (chats.every(c => c.native)) fs.rmSync(chatsDir, { recursive: true, force: true });
     return { folder, files, skipped, chats: chats.sort((a, b) => b.at - a.at) };
   } catch (e) {
     // Both folders are new, so only what this import wrote is removed.
+    for (const f of [...restored]) fs.rmSync(f, { force: true });
     fs.rmSync(chatsDir, { recursive: true, force: true });
     if (create && e.code !== 'EEXIST') fs.rmSync(folder, { recursive: true, force: true });
     throw e;

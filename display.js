@@ -26,7 +26,7 @@ function projectsAt(root, projects) {
 
 // All that leaves in Privacy mode. A value that isn't named here stays out, so one that is added to the reading later
 // can't show a name by accident. Folders, chats and Buddy have their own lists.
-const PLAIN = ['app', 'build', 'hiddenTips', 'generatedAt', 'updatedLabel', 'limitWeeks', 'left', 'company', 'party', 'tips', 'setup', 'settings', 'storage', 'autoCompact'];
+const PLAIN = ['app', 'build', 'hiddenTips', 'generatedAt', 'updatedLabel', 'limitWeeks', 'left', 'company', 'party', 'tips', 'setup', 'settings', 'storage', 'autoCompact', 'warnsBeforeClose'];
 const TOOL = ['name', 'installed', 'dormant', 'plan', 'free', 'period', 'limits', 'limitsAt', 'limitsAtLabel', 'extras', 'reserve', 'lasts', 'room', 'fit', 'service', 'planEnds', 'planEndsManual', 'planEndsLabel', 'planDaysLeft',
   'daily', 'today', 'd7', 'prev7', 'd30', 'all', 'models', 'sources', 'hours'];
 const USE = ['models', 'daily', 'today', 'd7', 'd30', 'last', 'lastLabel', 'agoLabel', 'weekShare', 'limit'];

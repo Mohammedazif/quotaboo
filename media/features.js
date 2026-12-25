@@ -126,6 +126,21 @@ function liveSessions(data, sessions) {
         canCompact(s) && !s.busy ? commandButton('Compact', { compact: s.id }) : null) : null))) : hintText('No open chats.'),
     hintText('Tokens exclude cached input. Activity updates with each reading. Timers start when a prompt is detected.'));
 }
+// Chats that ended together with their VS Code window. Those of another project are opened there.
+function closedSection(data, tools) {
+  if (data.settings.privacy || !data.closed) return null;
+  const ids = tools.map(([id]) => id);
+  const own = data.closed.here.filter(c => ids.includes(c.tool));
+  const windows = data.closed.windows.map(w => ({ ...w, chats: w.chats.filter(c => ids.includes(c.tool)) })).filter(w => w.chats.length);
+  if (!own.length && !windows.length) return null;
+  const all = [...own.map(c => [el('span', { className: 'clip', title: c.name }, who(c.tool), ` ${c.name}`), c.folder, dateLabel(c.at),
+    c.problem ? mutedText(c.problem) : commandButton('Reopen', { reopenClosed: `${c.tool}:${c.id}` })]),
+  ...windows.map(w => [el('span', { className: 'clip', title: w.chats.map(c => c.name).join('\n') }, countOf(w.chats.length, 'chat')), w.name, dateLabel(w.at),
+    w.chats.every(c => c.problem) ? mutedText(w.chats[0].problem) : commandButton(w.place ? 'Open project' : 'Reopen here', { reopenClosed: w.key })])];
+  return section('Closed with VS Code', el('span', {}, own.filter(c => !c.problem).length > 1 ? commandButton('Reopen all', { reopenClosed: 'all' }) : null, allButton('closed', all)),
+    table(['Chat', 'Project', 'Closed', ''], firstRows('closed', all), 3),
+    hintText('Reopens the full chat in a terminal. If a reply was cut off, type "continue". Kept for 7 days.'));
+}
 function continuity(data, tools) {
   const ids = tools.map(([id]) => id);
   if (data.settings.privacy) return [];

@@ -11,6 +11,7 @@ QuotaBoo shows your Claude Code, Codex, Grok and Google Antigravity (Gemini) lim
 - [Alerts](#alerts)
 - [Use fewer tokens](#use-fewer-tokens)
 - [Continue a chat](#continue-a-chat)
+- [Reopen chats after VS Code closes](#reopen-chats-after-vs-code-closes)
 - [Export and import](#export-and-import)
 - [Clean up](#clean-up)
 - [Desktop app](#desktop-app)
@@ -72,6 +73,7 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 | Export Chats or Project | Saves chats and projects to one file |
 | Import Chats or Project | Opens an exported file |
 | Back Up Now | Makes a backup, or sets backups up the first time |
+| Reopen Closed Chats | Opens chats again that closed with VS Code |
 | Export CSV | Saves your token counts |
 | Settings | Opens the settings |
 | Set Up | Opens the setup page |
@@ -82,7 +84,7 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 |---|---|
 | **Overview** | Limits left and how long they last, reset times, forecast, warnings, saving tips and current work |
 | **Planner** | The best AI to use now, all resets, reserves and subscriptions |
-| **Sessions** | Open chats as they work, edit conflicts, handoffs between AIs, and recovery |
+| **Sessions** | Open chats as they work, edit conflicts, chats that closed with VS Code, handoffs between AIs, and recovery |
 | **Focus** | Only the project that is open in this window, also if you opened one of its subfolders |
 | **Chats** | Open chats, usage by chat, chat efficiency, search, export and import |
 | **Folders** | Tokens, models and limit for each folder |
@@ -163,6 +165,26 @@ The panel icon and the typed commands start the new chat at once, without showin
 **After a crash:** turn on **Sessions > Save checkpoints** to keep recent messages of your chats for 7 days. **Review and resume** then starts a new chat from them. It's off by default, and turning it off deletes the saved checkpoints.
 
 Making the notes uses no tokens; the new chat uses some to read them. The notes cover recent messages, earlier requests and changed files, but not images or command output.
+
+## Reopen chats after VS Code closes
+
+When VS Code closes or crashes, or the computer shuts down, the AIs in its terminals end too. Their chats are saved, and QuotaBoo remembers which were open.
+
+The next time you open the project, it asks: *3 chats were open when this window closed.*
+
+- **Reopen all** or **Choose…** opens the full chats, each in its own folder. A chat goes back into its old tab if VS Code restored it and it's empty.
+- **Not now** keeps them in the **Sessions** tab for 7 days. Chats from other projects are listed there too.
+- Nothing is sent to the AI. If a reply was cut off, type `continue`.
+
+Under **Settings > When VS Code closes** you can reopen chats without being asked, or turn this off. **Ask before closing** makes VS Code warn you first when something still runs in a terminal.
+
+Good to know:
+
+- Chats that you closed yourself aren't offered. If you closed one less than about two minutes before VS Code, it can still be.
+- A chat you started less than a minute before a crash can be missing.
+- Commands and servers that an AI was running don't come back, and options you typed when you started it aren't repeated.
+- Chats in side panels aren't included. On Windows and macOS, neither are Codex and Antigravity, because they don't say which terminal a chat is in.
+- The desktop app opens chats in your system's terminal, which stays open without it.
 
 ## Export and import
 
@@ -332,6 +354,7 @@ Everything is in `~/.local/share/quotaboo`:
 | `handoffs/` | Notes from **Continue in…**. Those over a week old are deleted the next time you continue a chat |
 | `timeline/` | Which chat was continued where. Up to 200, for 90 days |
 | `backups.json` | When and where backups were made, never the password |
+| `open-chats/` | Ids, names and folders of the chats in each VS Code window, to reopen them. For 7 days, no messages |
 | `checkpoints/` | Recent messages of your chats, for recovery. Up to 50 chats, for 7 days. Off by default |
 | `notifications/` | Your last 100 alerts, for 30 days |
 | `kept/` | Notes from Claude chats about to expire. Off by default |
@@ -372,6 +395,7 @@ cd app && npm ci && npm test   # the desktop app, in a real window
 | `activity.js` | Counts repeat reads, long results and failures in each chat |
 | `notifications.js` | Alert history, snooze and quiet hours |
 | `journal.js` | Handoff timeline and recovery |
+| `reopen.js` | Which chats were open when a window closed |
 | `settings.js` | Settings and their defaults |
 | `compact.js` | Auto-compact |
 | `handoff.js` | Notes and continuing chats |

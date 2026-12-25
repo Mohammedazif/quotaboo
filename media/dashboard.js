@@ -460,7 +460,7 @@ function setupPage(data) {
   return first ? [top, ...about, options] : [top, options, ...about];
 }
 
-function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTips, setup, backup, sync }) {
+function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTips, setup, backup, sync, warnsBeforeClose }) {
   const check = (key, ...label) => el('label', {}, el('input', { type: 'checkbox', ...(s[key] ? { checked: '' } : {}), onchange: e => save(key, e.currentTarget.checked) }), el('span', {}, ...label));
   // Once it is changed, a field counts as done, so the answer may redraw it. See the message handler.
   const typed = send => e => { const field = e.currentTarget; field.defaultValue = field.value; send(field.value); };
@@ -523,6 +523,10 @@ function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTip
       group('Extras', check('keepNotes', 'Save notes from expiring Claude chats'), hint('Saved on this computer before Claude deletes the chat.'),
         check('recovery', 'Save chat checkpoints for 7 days'), hint('Recent messages, kept on this computer. Turning this off deletes them.'),
         el('div', { className: 'filter' }, el('button', { onclick: () => go('setup') }, 'Open setup'), hiddenTips ? el('button', { onclick: () => vscode.postMessage('showTips') }, `Restore hidden tips (${hiddenTips})`) : null)),
+      warnsBeforeClose !== undefined && group('When VS Code closes', line('Reopen its chats', select('Reopen chats', s.reopen, [['ask', 'Ask me'], ['always', 'Always'], ['off', 'Off']], v => save('reopen', v))),
+        hint('Chats in terminals end with the window. QuotaBoo remembers which were open.'),
+        warnsBeforeClose ? hint('VS Code asks before it closes with programs in its terminals.') : commandButton('Ask before closing', 'warnBeforeClose'),
+        !warnsBeforeClose && hint('Changes the VS Code setting "Confirm On Exit".')),
       group('Several computers', ...syncLines(sync, { line, hint })),
       group('Backups', ...backupLines(s, backup, { line, hint, number, select })),
       group('Long chats', part('Auto-compact'), ...installed.map(([id, t]) => shorten(id, t.name)),
@@ -591,7 +595,7 @@ function render() {
   const pages = {
     planner: () => plannerPage(data, only ? tools : chosen),
     alerts: () => alertsPage(data),
-    sessions: () => [liveSessions(data, sessions), ...continuity(data, tools)],
+    sessions: () => [liveSessions(data, sessions), closedSection(data, tools), ...continuity(data, tools)].filter(Boolean),
     focus: () => projectPage(data, sessions, folders),
     overview: () => overviewTab(data, tools, sessions, folders),
     chats: () => data.settings.privacy ? [liveSessions(data, sessions)] : [sessionSection(sessions), costSection(data, tools), diagnostics(data, tools), searchSection(data), moveSection()].filter(Boolean),

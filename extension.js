@@ -10,14 +10,15 @@ const { display } = require('./display.js');
 const { preview } = require('./preview.js');
 const journal = require('./journal.js');
 const notices = require('./notifications.js');
-const { command: chatCommand, codexTerminals, openInWindow, writeDraft, resume, compact, ancestors, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
-const { WIN, findBin, socketOf, callOf } = require('./platform.js');
+const { command: chatCommand, codexTerminals, openInWindow, writeDraft, resume, compact, ancestors, findLog, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
+const { WIN, findBin, socketOf, callOf, idle } = require('./platform.js');
 const { KEPT } = require('./search.js');
 const net = require('net');
 const { setCompact, variable, VARIABLE } = require('./compact.js');
 const { buddySvg } = require('./insights.js');
 const backup = require('./backup.js');
 const sync = require('./sync.js');
+const openChats = require('./reopen.js');
 
 const APP = vscode.env.appName === 'QuotaBoo'; // in a window of its own, see app/
 const REFRESH_MS = 60e3;
@@ -71,7 +72,8 @@ function activate(context) {
     // The app has no folder open, so its current project is the one that was used last.
     const latest = APP && data ? data.folders.reduce((a, f) => (f.last > (a ? a.last : 0) ? f : a), null) : null;
     if (latest) roots.push(latest.path);
-    return display(data && { ...data, backup: backup.info() }, roots);
+    const warns = APP ? undefined : vscode.workspace.getConfiguration('terminal.integrated').get('confirmOnExit') !== 'never';
+    return display(data && { ...data, backup: backup.info(), closed: closedChats, warnsBeforeClose: warns }, roots);
   }
   const publish = more => { const shown = pageData(); for (const w of webviews) w.postMessage({ data: shown, error: shownError(), old: stale, ...more }); };
 
@@ -207,6 +209,7 @@ function activate(context) {
     passCompactSize();
     greet();
     if (!backingUp && backup.info()?.due) backUp().catch(() => {});
+    if (!APP) noting = noting || noteChats().catch(() => {}).finally(() => { noting = null; }); // the app's chats have terminals of their own, which stay
     if (!data.settings.privacy && !notices.quiet(data.settings) && data.move && data.move.chats.length) offerMove(data.move);
     const last = path.join(KEPT, '.checked');
     let checked = 0;
@@ -234,6 +237,179 @@ function activate(context) {
   function moveChat(m) {
     const [only, more] = m.chats;
     continueChat(more ? null : only, m.to, m.from);
+  }
+
+  // ---- The chats that were open when VS Code closed, see reopen.js
+
+  const began = Date.now();
+  let mine = null; // this window's list
+  let noting = null; // while the list is brought up to date
+  let closedChats = null; // for the page: { here, windows }
+  const lineage = new Map(); // of each chat's program. It never changes, and asking for it is slow on Windows
+  const chatsOf = new WeakMap(); // terminal -> the keys of the chats in it
+  const windowNow = () => {
+    const { workspaceFile, workspaceFolders } = vscode.workspace;
+    return { app: vscode.env.appName, workspace: workspaceFile?.scheme === 'file' ? workspaceFile.fsPath : null, folders: (workspaceFolders || []).map(f => f.uri.fsPath).sort() };
+  };
+  // Why a chat can't be opened now. It stays in the list, because its drive may only be unplugged.
+  const cantOpen = c => (!c.path || !fs.existsSync(c.path) ? 'Folder not found' : !findLog(c.tool, c.id) ? 'Chat not found' : null);
+
+  let restored = new Set(); // the terminals that were there first. VS Code brings back their text, but not what ran in them
+  // Terminals by the program in them. One that VS Code hasn't started yet has none, and may not get one for a long time.
+  async function terminalsByPid() {
+    const soon = t => Promise.race([t.processId, new Promise(ok => { setTimeout(ok, 2000).unref?.(); })]);
+    return new Map((await Promise.all(vscode.window.terminals.map(async t => [await soon(t), t]))).filter(([pid]) => pid));
+  }
+
+  // Puts chats back where they were, so that empty tabs don't pile up: chat -> a restored terminal in the same folder, in
+  // which nothing runs and nothing was typed. Tabs with the chat's own name go first.
+  async function emptyTabs(chats) {
+    const real = f => { try { return fs.realpathSync(f); } catch { return null; } };
+    const folderOf = (pid, t) => real(process.platform === 'linux' ? `/proc/${pid}/cwd` : t.shellIntegration?.cwd?.fsPath || '');
+    const all = [...await terminalsByPid()].filter(([, t]) => restored.has(t) && !t.exitStatus && !t.state?.isInteractedWith && (!WIN || /powershell|pwsh/i.test(t.creationOptions?.shellPath || '')));
+    const free = new Set(idle(all.map(([pid]) => pid)));
+    const tabs = all.filter(([pid]) => free.has(pid)).map(([pid, t]) => ({ t, folder: folderOf(pid, t) }));
+    const out = new Map();
+    for (const named of [true, false]) for (const c of chats) {
+      const i = out.has(c) ? -1 : tabs.findIndex(x => x.folder && x.folder === real(c.path) && (!named || x.t.name === tabName(c)));
+      if (i >= 0) out.set(c, tabs.splice(i, 1)[0].t);
+    }
+    return out;
+  }
+  const tabName = c => `${NAMES[c.tool]}: ${c.name}`.slice(0, 60);
+
+  // here: the chats in this window's terminals. open: all that are open anywhere.
+  async function lookAtChats() {
+    const terminals = await terminalsByPid();
+    const { sessions } = data;
+    for (const pid of lineage.keys()) if (!sessions.some(s => s.pid === pid)) lineage.delete(pid);
+    const here = [];
+    const open = new Set();
+    for (const s of sessions) {
+      if (s.pid && !lineage.has(s.pid)) lineage.set(s.pid, ancestors(s.pid));
+      const pids = s.pid ? lineage.get(s.pid) : s.tool === 'codex' ? codexTerminals(s.path) : [];
+      // Codex can keep a chat in its background program after the terminal is gone. That one isn't open.
+      if (s.pid || pids.length || s.tool !== 'codex') open.add(openChats.keyOf(s));
+      const t = pids.map(p => terminals.get(p)).find(Boolean);
+      if (!t || !s.path) continue;
+      if (!chatsOf.has(t)) chatsOf.set(t, new Set());
+      chatsOf.get(t).add(openChats.keyOf(s));
+      if (findLog(s.tool, s.id)) here.push(s); // without a message there is nothing to come back to
+    }
+    return { here, open };
+  }
+
+  async function noteChats() {
+    const first = !mine;
+    // Another window's reading can be from before this one opened, with older settings and with chats that were closed since.
+    if (first && Date.parse(data.generatedAt) < began) await refresh(false, true);
+    const when = Date.parse(data.generatedAt);
+    if (first && when < began) return;
+    if (data.settings.reopen === 'off') {
+      if (mine) mine.forget();
+      openChats.forgetAll();
+      const shown = closedChats;
+      mine = closedChats = null;
+      if (shown) publish();
+      return;
+    }
+    const { here, open } = await lookAtChats();
+    if (first) { mine = openChats.keep(windowNow); mine.takeOver(); restored = new Set(vscode.window.terminals); }
+    mine.saw(here, open, when);
+    listClosed(open);
+    if (first) offerChats();
+  }
+
+  // What the page shows. Another window's chats are best opened in their own project, where they are offered again.
+  function listClosed(open = new Set()) {
+    const row = c => ({ id: c.id, tool: c.tool, name: c.name, folder: path.basename(c.path || ''), at: c.at, problem: cantOpen(c) });
+    const now = windowNow();
+    const windows = openChats.others().map(w => ({ ...w, chats: w.chats.filter(c => !open.has(openChats.keyOf(c))) })).filter(w => w.chats.length).map(w => {
+      const place = w.workspace || (w.folders.length === 1 ? w.folders[0] : null);
+      return { key: w.file, at: w.at, name: place ? path.basename(place, '.code-workspace') : 'No project', place: w.app === now.app && !openChats.same(w, now) && place && fs.existsSync(place) ? place : null, chats: w.chats.map(row) };
+    });
+    const list = { here: mine.closed().map(row), windows };
+    const before = JSON.stringify(closedChats);
+    closedChats = list.here.length || windows.length ? list : null;
+    if (JSON.stringify(closedChats) !== before) publish();
+  }
+
+  async function offerChats() {
+    const waiting = mine.closed().filter(c => !c.asked);
+    const ready = waiting.filter(c => !cantOpen(c));
+    if (!ready.length) return;
+    if (data.settings.reopen === 'always') { reopenChats(ready); return; }
+    const one = ready.length === 1;
+    const [all, some] = [one ? 'Reopen' : 'Reopen all', 'Choose…'];
+    const missing = waiting.length - ready.length;
+    const answer = await vscode.window.showInformationMessage(`${plural(ready.length, 'chat')} ${one ? 'was' : 'were'} open when this window closed.${missing ? ` ${missing} more can't be found.` : ''}`,
+      all, ...(one || isPrivate() ? [] : [some]), 'Not now');
+    if (!mine) return; // turned off in the meantime
+    const chosen = answer === all ? ready : answer === some ? await chooseChats(ready) : [];
+    mine.asked(); // the rest stays in the Sessions tab
+    if (chosen.length) reopenChats(chosen);
+  }
+  async function chooseChats(chats) {
+    const picked = await vscode.window.showQuickPick(chats.map(c => ({ label: c.name, description: `${NAMES[c.tool]}, ${path.basename(c.path)}`, picked: true, c })), { title: 'Select chats to reopen', canPickMany: true, matchOnDescription: true });
+    return (picked || []).map(p => p.c);
+  }
+
+  async function reopenChats(chats) {
+    const keys = new Set(chats.map(openChats.keyOf));
+    // You may have opened some of them yourself by now. The same chat in two terminals would mix up its messages.
+    await running;
+    await refresh(false, true);
+    await noting;
+    if (!mine) return;
+    const failed = [];
+    let opened = 0;
+    const wanted = mine.closed().filter(x => keys.has(openChats.keyOf(x)));
+    const tabs = await emptyTabs(wanted);
+    for (const c of wanted) {
+      const { bin } = data.tools[c.tool] || {};
+      const problem = bin ? cantOpen(c)?.toLowerCase() : `${NAMES[c.tool] || c.tool} was not found on this computer`;
+      if (problem) { failed.push(problem); continue; }
+      try {
+        const line = resume({ tool: c.tool, bin, id: c.id });
+        const t = tabs.get(c) || terminal(hidden() ? NAMES[c.tool] : tabName(c), c.path, line, opened > 0);
+        if (tabs.has(c)) { restored.delete(t); if (!opened) t.show(); t.sendText(line); }
+        chatsOf.set(t, new Set([openChats.keyOf(c)]));
+        mine.opening(c);
+        opened++;
+      } catch (e) { failed.push(e.message); }
+    }
+    listClosed();
+    if (failed.length) vscode.window.showWarningMessage(`QuotaBoo: ${opened ? `reopened ${plural(opened, 'chat')}, but not ${failed.length} more` : `couldn't reopen ${plural(failed.length, 'chat')}`}: ${[...new Set(failed)].join(', ')}.`);
+    else if (opened && data.settings.reopen === 'always') vscode.window.showInformationMessage(`Reopened ${plural(opened, 'chat')}.`);
+  }
+
+  // From the Sessions tab. key: a chat, 'all' of this window, or another window's file.
+  function reopenClosed(key) {
+    if (!mine || typeof key !== 'string') return;
+    const window = closedChats?.windows.find(w => w.key === key);
+    if (window?.place) { vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(window.place), { forceNewWindow: true }); return; }
+    const wanted = window ? window.chats.map(openChats.keyOf) : null;
+    if (window) { mine.take([key]); mine.asked(); }
+    const chats = mine.closed().filter(c => (wanted ? wanted.includes(openChats.keyOf(c)) : key === 'all' ? !cantOpen(c) : openChats.keyOf(c) === key));
+    if (chats.length) reopenChats(chats);
+  }
+  async function pickClosed() {
+    if (isPrivate()) { vscode.window.showInformationMessage('Turn off Privacy to choose chats.'); return; }
+    await noting;
+    const windows = mine ? openChats.others() : [];
+    const all = mine ? [...mine.closed(), ...windows.flatMap(w => w.chats)].filter((c, i, list) => !cantOpen(c) && !data.sessions.some(s => openChats.keyOf(s) === openChats.keyOf(c)) && list.findIndex(x => openChats.keyOf(x) === openChats.keyOf(c)) === i) : [];
+    if (!all.length) { vscode.window.showInformationMessage(!data ? 'QuotaBoo is still reading your chats.' : data.settings.reopen === 'off' ? 'Reopening chats is off. Turn it on in Settings.' : 'No closed chats from the last 7 days.'); return; }
+    const chosen = await chooseChats(all);
+    if (!chosen.length || !mine) return;
+    mine.take(windows.filter(w => w.chats.some(c => chosen.includes(c))).map(w => w.file));
+    mine.asked();
+    reopenChats(chosen);
+  }
+  // VS Code's own question before it closes with programs in its terminals.
+  async function warnBeforeClose() {
+    try { await vscode.workspace.getConfiguration('terminal.integrated').update('confirmOnExit', 'hasChildProcesses', vscode.ConfigurationTarget.Global); }
+    catch (e) { vscode.window.showErrorMessage(`QuotaBoo: couldn't change this setting: ${e.message}`); }
+    publish({ saved: true });
   }
 
   // Chats found by the last search. Only these can be opened again from the page.
@@ -571,11 +747,12 @@ function activate(context) {
   }
 
   // Moves a chat to a new one: notes are made from its log, then the chosen tool opens in a terminal and reads them.
-  function terminal(name, cwd, line) {
+  function terminal(name, cwd, line, behind) {
     // Commands are written for PowerShell on Windows, so it is chosen here whatever the usual terminal is.
     const t = vscode.window.createTerminal({ name: name.slice(0, 60), cwd, ...(WIN ? { shellPath: 'powershell.exe' } : {}) });
-    t.show();
+    if (!behind) t.show();
     t.sendText(line);
+    return t;
   }
   function openChat({ to, bin, model, file, cwd, name, from }) {
     terminal(`${NAMES[to]}: ${name}`, cwd, chatCommand({ tool: to, bin, model, file, from }));
@@ -806,6 +983,8 @@ function activate(context) {
       if (m === 'export') exportCsv();
       if (typeof m?.search === 'string' && !isPrivate()) searchChats(webview, m.search); // plain messages are text, and any text has a function of that name
       if (m && m.reopen) reopen(m.reopen);
+      if (m?.reopenClosed && !isPrivate()) reopenClosed(m.reopenClosed);
+      if (m === 'warnBeforeClose' && !APP) warnBeforeClose();
       if (m === 'move' && data && data.move) moveChat(data.move);
       if (m && m.hideTip) hideTip(m.hideTip);
       if (m === 'showTips') saveConfig(c => { delete c.hiddenTips; });
@@ -906,6 +1085,9 @@ function activate(context) {
     { dispose: () => { clearInterval(timer); clearTimeout(waiting); } },
     vscode.window.tabGroups.onDidChangeTabs(reconnect),
     listen(),
+    ...(APP ? [] : [vscode.window.onDidCloseTerminal(t => { if (mine && t.exitStatus?.reason === vscode.TerminalExitReason.User) mine.ended(chatsOf.get(t) || new Set()); }),
+      { dispose: () => mine?.leave() },
+      vscode.commands.registerCommand('quotaboo.reopenChats', pickClosed)]),
     vscode.commands.registerCommand('quotaboo.desktop', desktop),
     vscode.commands.registerCommand('quotaboo.privacy', () => setOption('privacy', !isPrivate())),
     vscode.commands.registerCommand('quotaboo.refresh', () => refresh(true)),

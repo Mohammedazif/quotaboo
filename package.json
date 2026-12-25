@@ -52,6 +52,10 @@
         "title": "QuotaBoo: Continue a Chat in Another Tool or Model"
       },
       {
+        "command": "quotaboo.reopenChats",
+        "title": "QuotaBoo: Reopen Closed Chats"
+      },
+      {
         "command": "quotaboo.settings",
         "title": "QuotaBoo: Settings"
       },

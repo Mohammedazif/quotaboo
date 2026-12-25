@@ -59,22 +59,40 @@ function alive(pid, start) {
   if (process.platform !== 'linux') {
     try { return Number(pid) > 0 && process.kill(Number(pid), 0); } catch (e) { return e.code === 'EPERM'; }
   }
+  const now = startOf(pid);
+  return Boolean(now) && (!start || now === String(start));
+}
+// When a program began, in Linux's own count. Nothing for one that has ended, and on other systems.
+function startOf(pid) {
   try {
     const stat = fs.readFileSync(`/proc/${Number(pid)}/stat`, 'utf8');
-    return !start || stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] === String(start);
-  } catch { return false; }
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+  } catch { return undefined; }
+}
+
+// Every program and the one that started it, on systems without /proc.
+function parents() {
+  let text = '';
+  try {
+    text = WIN ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'], { encoding: 'utf8', windowsHide: true, timeout: 15e3 })
+      : execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8', timeout: 5e3 });
+  } catch { /* nothing is known */ }
+  return new Map(text.split('\n').map(l => l.trim().split(/\s+/).map(Number)));
+}
+
+// Those of these shells that run nothing. One that can't be looked at doesn't count as idle.
+function idle(pids) {
+  if (process.platform === 'linux') return pids.filter(p => { try { return !fs.readFileSync(`/proc/${p}/task/${p}/children`, 'utf8').trim(); } catch { return false; } });
+  const all = pids.length ? parents() : new Map();
+  const busy = new Set(all.values());
+  return pids.filter(p => all.has(p) && !busy.has(p));
 }
 
 // The programs this one was started from, closest first.
 function ancestors(from = process.ppid) {
   let parent = p => Number(/^PPid:\s*(\d+)/m.exec(fs.readFileSync(`/proc/${p}/status`, 'utf8'))[1]);
   if (process.platform !== 'linux') {
-    let text = '';
-    try {
-      text = WIN ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'], { encoding: 'utf8', windowsHide: true, timeout: 15e3 })
-        : execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8', timeout: 5e3 });
-    } catch { /* only the first is known */ }
-    const all = new Map(text.split('\n').map(l => l.trim().split(/\s+/).map(Number)));
+    const all = parents();
     parent = p => all.get(p) || 0;
   }
   const out = [];
@@ -109,4 +127,4 @@ function openTerminal(cwd, line, failed = () => {}) {
     .on('exit', code => { if (MAC && code) failed(new Error('macOS did not let QuotaBoo open Terminal. Allow it in System Settings > Privacy & Security > Automation.')); }).unref();
 }
 
-module.exports = { WIN, MAC, findBin, launch, notify, notifyCommand, alive, ancestors, socketOf, quote, callOf, openTerminal, execFile };
+module.exports = { WIN, MAC, findBin, launch, notify, notifyCommand, alive, startOf, idle, ancestors, socketOf, quote, callOf, openTerminal, execFile };

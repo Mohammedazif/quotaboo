@@ -95,7 +95,7 @@ function create(host) {
   return {
     env: { appName: 'QuotaBoo', clipboard: { writeText: async t => host.copy(t) } },
     Uri: { file, joinPath: (u, ...parts) => file(path.join(u.fsPath, ...parts)) },
-    StatusBarAlignment: { Left: 1, Right: 2 }, ViewColumn: { Active: -1, One: 1 }, ProgressLocation: { Notification: 15 }, QuickPickItemKind: { Separator: -1, Default: 0 },
+    StatusBarAlignment: { Left: 1, Right: 2 }, ViewColumn: { Active: -1, One: 1 }, ProgressLocation: { Notification: 15 }, QuickPickItemKind: { Separator: -1, Default: 0 }, TerminalExitReason: { User: 3 }, ConfigurationTarget: { Global: 1 },
     ThemeColor: class { constructor(id) { this.id = id; } }, ThemeIcon: class { constructor(id) { this.id = id; } },
     MarkdownString: class { constructor(value = '') { this.value = value; } appendMarkdown(t) { this.value += t; return this; } },
     TabInputWebview: class {},
@@ -108,7 +108,7 @@ function create(host) {
       async showOpenDialog(o = {}) { const r = await host.openFile({ ...files(o), properties: [o.canSelectFolders ? 'openDirectory' : 'openFile', 'createDirectory'] }); return r && r.length ? r.map(file) : undefined; },
       async showSaveDialog(o = {}) { const r = await host.saveFile(files(o)); return r ? file(r) : undefined; },
       async withProgress({ title }, work) { const done = host.progress(title); try { return await work({ report() {} }); } finally { done(); } },
-      createTerminal: terminal,
+      createTerminal: terminal, onDidCloseTerminal: () => gone,
       createStatusBarItem() { let text = ''; return { get text() { return text; }, set text(t) { text = t; host.status(plain(t)); }, show() {}, hide() {}, dispose() {} }; },
       registerWebviewPanelSerializer: () => gone, registerWebviewViewProvider: () => gone,
       async showTextDocument(d) { host.text(d.content === undefined ? { title: path.basename(d.fsPath), content: fs.readFileSync(d.fsPath, 'utf8') } : { title: 'Project notes', content: d.content }); },
@@ -116,6 +116,7 @@ function create(host) {
     workspace: {
       workspaceFolders: undefined, name: undefined, getWorkspaceFolder: () => undefined,
       openTextDocument: async d => ({ content: String(d.content) }),
+      getConfiguration: () => ({ get: () => undefined, async update() {} }), // the app has no settings of VS Code
       fs: { writeFile: async (u, bytes) => fs.promises.writeFile(u.fsPath, bytes) },
     },
     commands: {

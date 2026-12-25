@@ -147,6 +147,10 @@ function reading() {
   d.folderLimits = [{ path: d.folders[0].path, tool: 'claude', name: word, percent: 15, stop: true, used: 5 }];
   d.setup = { done: true, claude: true, codex: true, grok: true, antigravity: true };
   d.storage = { at: t0, tools: Object.fromEntries(ids.map(id => [id, { temp: 1e6, chats: 1e6, programs: 1e6, old: 0, other: 0, total: 3e6 }])), otherTemp: 0, disk: { free: 1e9, total: 1e11, low: true } };
+  const closed = (id, more) => ({ id: `${word}-${id}`, tool: 'claude', name: `${word} ${id}`, folder: `${word}App0`, at: t0 - HOUR, problem: null, ...more });
+  d.closed = { here: [closed('one'), closed('two', { tool: 'codex' }), closed('three', { problem: 'Folder not found' })],
+    windows: [{ key: '1-0000000a.json', at: t0 - DAY, name: `${word}Zoo`, place: `${home}/zoo`, chats: [closed('four'), closed('five')] }, { key: '1-0000000b.json', at: t0 - DAY, name: 'No project', place: null, chats: [closed('six')] }] };
+  d.warnsBeforeClose = false;
   d.newField = { [word]: word };
   return d;
 }
@@ -262,6 +266,36 @@ test('pages: Compact is there for the chats that can take it, so not for Codex',
     for (const b of page.find('Compact')) b.onclick();
     assert.deepStrictEqual(page.sent(), reading().sessions.filter(s => s.tool !== 'codex').map(s => ({ compact: s.id })), view);
   }
+});
+
+test('pages: chats that closed with VS Code can be opened again, here or in their own project', () => {
+  const page = pages();
+  const text = page.show(reading(), 'sessions');
+  assert.match(text, /Closed with VS Code[\s\S]*Folder not found[\s\S]*2 chats PlantedZoo[\s\S]*1 chat No project/);
+  page.sent();
+  for (const name of ['Reopen all', 'Open project', 'Reopen here']) page.click(name);
+  for (const b of page.find('Reopen')) b.onclick();
+  assert.deepStrictEqual(page.sent(), ['all', '1-0000000a.json', '1-0000000b.json', `claude:${word}-one`, `codex:${word}-two`].map(reopenClosed => ({ reopenClosed })));
+  page.click('Codex'); // only this AI
+  assert.match(page.app.text, /Closed with VS Code/);
+  assert.deepStrictEqual([page.find('Reopen').length, page.find('Reopen all').length, page.find('Open project').length], [1, 0, 0]);
+  const none = reading();
+  none.closed = null;
+  for (const d of [none, inPrivate(reading())]) assert.doesNotMatch(pages().show(d, 'sessions'), /Closed with VS Code/);
+});
+
+test('settings: reopening chats, and closing with a question, which only VS Code has', () => {
+  const page = pages();
+  const d = reading();
+  assert.match(page.show(d, 'settings'), /When VS Code closes/);
+  page.click('Ask before closing');
+  assert.deepStrictEqual(page.sent().at(-1), 'warnBeforeClose');
+  d.warnsBeforeClose = true;
+  page.show(d, 'settings');
+  assert.strictEqual(page.find('Ask before closing').length, 0);
+  delete d.warnsBeforeClose; // the desktop app
+  assert.doesNotMatch(page.show(d, 'settings'), /When VS Code closes/);
+  assert.deepStrictEqual(['ask', 'always', 'off', 'never', null].map(v => Boolean(problem({}, 'reopen', v))), [false, false, false, true, true]);
 });
 
 test('pages: Setup says that a program was found, without its path in Privacy mode', () => {

@@ -22,6 +22,7 @@ const SETTINGS = {
   done: on, doneMinutes: number(1, 0, 240), ask: on,
   status: on, unused: on, unusedLeft: number(30, 1, 99), resetReminders: on, weekly: on, party: on,
   switch: on, coach: on, planCheck: on, keepNotes: { value: false },
+  reopen: { value: 'ask', options: ['ask', 'always', 'off'] }, // the chats that were open when a VS Code window closed
   // What the dashboard, the VS Code status bar and its popup show. The widget and panel icon have their own choices.
   showClaude: on, showCodex: on, showGrok: on, showAntigravity: on, barLimits: { value: 'both', options: ['both', '5h', 'wk'] },
   popup: { value: 'normal', options: ['normal', 'compact'] },

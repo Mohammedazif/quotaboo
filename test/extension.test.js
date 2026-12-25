@@ -70,7 +70,8 @@ afterEach(() => stop && stop());
 
 // Starts the extension and keeps everything it asks of VS Code.
 // choose: your answer to a message, a list or a question. terminals: the ones that are open, by the program they run.
-function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], name } = {}) {
+// folders: the ones that are open in the window. confirm: VS Code's own setting for closing with programs in terminals.
+function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], name, folders, confirm = 'never' } = {}) {
   process.env.PATH = PATH;
   Object.assign(process.env, envOf(dir));
   for (const f of Object.keys(require.cache)) if ([SOURCE, code].includes(path.dirname(f))) delete require.cache[f]; // they remember their folders
@@ -82,19 +83,20 @@ function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], n
   };
   standIns = {
     vscode: some({
-      StatusBarAlignment: {}, ViewColumn: {}, ProgressLocation: {}, TabInputWebview: class {},
+      StatusBarAlignment: {}, ViewColumn: {}, ProgressLocation: {}, TabInputWebview: class {}, TerminalExitReason: { Shutdown: 1, User: 3 },
       MarkdownString: class { constructor(v = '') { this.value = v; } appendMarkdown(v) { this.value += v; } },
-      Uri: { joinPath: (u, ...a) => ({ fsPath: path.join(u.fsPath, ...a) }), file: f => ({ fsPath: f }) },
+      Uri: { joinPath: (u, ...a) => ({ fsPath: path.join(u.fsPath, ...a) }), file: f => ({ fsPath: f }) }, env: some({ appName: 'Visual Studio Code' }),
       window: some({
         terminals: w.terminals, state: { focused: true }, activeTextEditor: undefined, tabGroups: { all: [], close() {}, onDidChangeTabs: nothing },
-        createStatusBarItem: () => w.bar,
+        createStatusBarItem: () => w.bar, onDidCloseTerminal: f => { w.closeTerminal = (t, reason) => { w.terminals.splice(w.terminals.indexOf(t), 1); f(Object.assign(t, { exitStatus: { reason } })); }; return { dispose() {} }; },
         createTerminal: o => { const t = newTerminal({ ...o, processId: Promise.resolve(undefined) }); w.terminals.push(t); return t; },
         createWebviewPanel: type => { const p = newPanel(type); w.panels.push(p); return p; },
         showInformationMessage: ask('info'), showWarningMessage: ask('warning'), showErrorMessage: ask('error'),
         showQuickPick: ask('pick'), showInputBox: ask('input'), showSaveDialog: ask('save'), showOpenDialog: ask('open'),
         showTextDocument: async d => { w.docs.push(d); }, withProgress: (o, f) => f(),
       }),
-      workspace: some({ name, workspaceFolders: undefined, openTextDocument: async o => o }),
+      workspace: some({ name, workspaceFolders: folders?.map(f => ({ uri: { fsPath: f } })), openTextDocument: async o => o,
+        getConfiguration: () => ({ get: () => confirm, async update(k, v) { confirm = v; w.ran.push(['setting', k, v]); } }) }),
       commands: { registerCommand: (k, f) => { w.commands[k] = f; return { dispose() {} }; }, executeCommand: async (k, ...a) => (w.commands[k] ? w.commands[k](...a) : void w.ran.push([k, ...a])) },
     }),
     './desktop.js': { launch(folder) { const m = { folder, open: true, dispose() { m.open = false; } }; w.monitors.push(m); return m; } },
@@ -725,4 +727,193 @@ test('messages from the page: unknown ids and values do nothing', async () => {
   page.send({ projectNotes: project });
   await until(() => w.docs.length, 'the project notes');
   assert.match(w.docs[0].content, /^# zebra-shop\n[\s\S]*- Zebra shop/);
+});
+
+// ---- Reopening chats after VS Code closed
+
+const listsIn = dir => names(`${dir}/data/open-chats`).map(n => readJson(`${dir}/data/open-chats/${n}`, null)).filter(Boolean);
+const listed = dir => listsIn(dir).flatMap(r => r.chats.map(c => c.id));
+const closesWith = dir => fs.rmSync(`${dir}/claude/sessions/1.json`, { force: true }); // its program ends too
+// A home whose window was closed with a chat in one of its terminals.
+async function closedWindow(name, more) {
+  const h = home(name, more);
+  start(h.dir, { terminals: [process.ppid], folders: [h.project] });
+  await until(() => listed(h.dir).length, 'the list');
+  await stop();
+  closesWith(h.dir);
+  return h;
+}
+const questions = w => w.asked.filter(a => /open when this window closed/.test(a.text));
+
+test('reopen: the next window offers the chat, and opens it in full in its own folder', async () => {
+  const { dir, project } = await closedWindow('reopen');
+  const w = start(dir, { folders: [project], choose: (kind, text, items) => items.find(i => i === 'Reopen') });
+  await until(() => w.terminals.length, 'the terminal');
+  const [t] = w.terminals;
+  assert.deepStrictEqual(questions(w).map(a => [a.text, a.items]), [['1 chat was open when this window closed.', ['Reopen', 'Not now']]]);
+  assert.deepStrictEqual([t.name, t.cwd, t.shown, t.sent.length], ['Claude: Zebra checkout', project, 1, 1]);
+  assert.match(t.sent[0], new RegExp(`claude(\\.cmd)?' --resume '${ID}'$`, 'i')); // nothing is said in the chat
+  await until(() => listed(dir)[0] === ID, 'the list'); // so it isn't lost if this window crashes too
+  await stop();
+  // The window closed before the chat was seen: it is offered again.
+  const again = start(dir, { folders: [project] });
+  await until(() => questions(again).length, 'the question');
+});
+
+test('reopen: nothing is offered in another project, when the chat still runs, or after "Not now"', async () => {
+  const { dir, project } = home('reopen-not');
+  start(dir, { terminals: [process.ppid], folders: [project] });
+  await until(() => listed(dir).length, 'the list');
+  await stop();
+  // Reload Window: the terminal and the chat in it go on.
+  const reloaded = start(dir, { terminals: [process.ppid], folders: [project] });
+  await reloaded.open();
+  await until(() => listsIn(dir).length === 1 && listed(dir).length, 'the list');
+  await moment();
+  assert.deepStrictEqual([questions(reloaded), reloaded.panels.at(-1).data().closed], [[], null]);
+  await stop();
+  closesWith(dir);
+
+  const other = path.join(dir, 'farm');
+  fs.mkdirSync(other);
+  const elsewhere = start(dir, { folders: [other] });
+  const page = await elsewhere.open();
+  const shown = (await until(() => page.data()?.closed, 'the closed chats')).windows;
+  assert.deepStrictEqual([questions(elsewhere), shown.map(x => [x.name, x.place, x.chats.map(c => c.name)])], [[], [['zebra-shop', project, ['Zebra checkout']]]]);
+  page.send({ reopenClosed: shown[0].key });
+  assert.deepStrictEqual(elsewhere.ran.at(-1).slice(0, 2), ['vscode.openFolder', { fsPath: project }]); // where it is offered
+  await stop();
+
+  const later = start(dir, { folders: [project], choose: (kind, text, items) => items.find(i => i === 'Not now') });
+  await until(() => questions(later).length, 'the question');
+  await until(() => listsIn(dir).some(r => r.closed[0]?.asked), 'the answer to be kept');
+  await stop();
+  const last = start(dir, { folders: [project] });
+  const lastPage = await last.open();
+  await until(() => lastPage.data()?.closed?.here.length === 1, 'the closed chat');
+  await moment();
+  assert.deepStrictEqual(questions(last), []);
+  lastPage.send({ reopenClosed: `claude:${ID}` });
+  await until(() => last.terminals.length === 1, 'the terminal');
+});
+
+test('reopen: a chat you closed yourself is not offered, and a window that shuts down closes none', async () => {
+  const { dir, project } = home('reopen-self');
+  const w = start(dir, { terminals: [process.ppid, 1], folders: [project] });
+  await until(() => listed(dir).length, 'the list');
+  const [t] = w.terminals;
+  w.closeTerminal(w.terminals[1], 3); // another one
+  w.closeTerminal(t, 1);
+  assert.deepStrictEqual(listed(dir), [ID]);
+  w.closeTerminal(t, 3);
+  assert.deepStrictEqual(listed(dir), []);
+});
+
+test('reopen: a side panel and a chat without messages are left out', async () => {
+  const { dir, project } = home('reopen-empty');
+  const w = start(dir, { terminals: [1], folders: [project] });
+  await w.open();
+  await moment();
+  assert.deepStrictEqual(listsIn(dir), []);
+  await stop();
+  fs.rmSync(`${dir}/claude/projects`, { recursive: true });
+  const empty = start(dir, { terminals: [process.ppid], folders: [project] });
+  await empty.open();
+  await moment();
+  assert.deepStrictEqual(listsIn(dir), []);
+});
+
+test('reopen: several chats, some of which can not be opened', async () => {
+  const { dir, project } = await closedWindow('reopen-many');
+  const [file] = names(`${dir}/data/open-chats`);
+  const list = readJson(`${dir}/data/open-chats/${file}`);
+  const log = fs.readFileSync(`${dir}/claude/projects/p/${ID}.jsonl`);
+  const more = ['1', '2', '3'].map(n => ({ ...list.chats[0], id: ID.replace(/^0/, n), name: `Zebra ${n}` }));
+  more[2].path = path.join(dir, 'unplugged');
+  for (const c of more.slice(0, 2)) put(`${dir}/claude/projects/p/${c.id}.jsonl`, log);
+  const gone = { ...list.chats[0], id: ID.replace(/^0/, '4'), name: 'Deleted' };
+  put(`${dir}/data/open-chats/${file}`, JSON.stringify({ ...list, chats: [...list.chats, ...more, gone] }));
+
+  const w = start(dir, { folders: [project], choose: (kind, text, items) => (kind === 'pick' ? items.filter(i => i.label !== 'Zebra 1') : items.find(i => i === 'Choose…')) });
+  const page = await w.open();
+  await until(() => w.terminals.length === 2, 'two terminals');
+  assert.deepStrictEqual(questions(w).map(a => [a.text, a.items]), [["3 chats were open when this window closed. 2 more can't be found.", ['Reopen all', 'Choose…', 'Not now']]]);
+  assert.deepStrictEqual(w.terminals.map(t => [t.name, t.shown]).sort(), [['Claude: Zebra 2', 0], ['Claude: Zebra checkout', 1]].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map((x, i, all) => [x[0], w.terminals.find(t => t.name === x[0]).shown]));
+  assert.strictEqual(w.terminals.reduce((n, t) => n + t.shown, 0), 1); // only the first comes to the front
+  const rest = await until(() => { const c = page.data()?.closed?.here; return c?.length === 3 && c; }, 'the rest');
+  assert.deepStrictEqual(rest.map(c => [c.name, c.problem]).sort(), [['Deleted', 'Chat not found'], ['Zebra 1', null], ['Zebra 3', 'Folder not found']]);
+  page.send({ reopenClosed: 'claude:nothing-like-it' });
+  page.send({ reopenClosed: { toString: 'all' } });
+  page.send({ reopenClosed: 'all' }); // all that can be
+  await until(() => w.terminals.length === 3, 'the last one');
+  assert.strictEqual(w.terminals[2].name, 'Claude: Zebra 1');
+});
+
+test('reopen: always, off, and without names in Privacy mode', async () => {
+  const always = await closedWindow('reopen-always', { config: { reopen: 'always' } });
+  let w = start(always.dir, { folders: [always.project] });
+  await until(() => w.terminals.length === 1 && w.said('Reopened 1 chat.'), 'the terminal');
+  assert.deepStrictEqual(questions(w), []);
+  await stop();
+
+  const secret = await closedWindow('reopen-private', { config: { privacy: true } });
+  w = start(secret.dir, { folders: [secret.project], choose: (kind, text, items) => items.find(i => i === 'Reopen') });
+  const page = await w.open();
+  await until(() => w.terminals.length, 'the terminal');
+  assert.strictEqual(w.terminals[0].name, 'Claude');
+  assert.doesNotMatch(JSON.stringify([w.asked, page.posted]), /zebra/i);
+  await stop();
+
+  const off = await closedWindow('reopen-off');
+  put(`${off.dir}/data/config.json`, JSON.stringify({ setupDone: true, reopen: 'off' }));
+  w = start(off.dir, { terminals: [process.ppid], folders: [off.project] });
+  await w.open();
+  await until(() => !names(`${off.dir}/data/open-chats`).length, 'the list to go');
+  await w.commands['quotaboo.reopenChats']();
+  assert.ok(w.said('Reopening chats is off. Turn it on in Settings.') && !questions(w).length);
+});
+
+test('reopen: the command offers every closed chat, and VS Code asks before closing only after a click', async () => {
+  const { dir } = await closedWindow('reopen-command');
+  const w = start(dir, { folders: [root], choose: (kind, text, items) => (kind === 'pick' ? items : undefined) });
+  const page = await w.open();
+  await until(() => page.data()?.closed, 'the closed chats');
+  assert.strictEqual(page.data().warnsBeforeClose, false);
+  await w.commands['quotaboo.reopenChats']();
+  await until(() => w.terminals.length === 1, 'the terminal');
+  await until(() => page.data()?.closed === null, 'the list to be empty');
+  assert.deepStrictEqual(w.ran, []);
+  page.send('warnBeforeClose');
+  await until(() => page.data().warnsBeforeClose, 'the setting');
+  assert.deepStrictEqual(w.ran, [['setting', 'confirmOnExit', 'hasChildProcesses']]);
+});
+
+test('reopen: a chat goes back into its restored tab, but never into one that is in use', { skip: !linux && 'needs /proc' }, async () => {
+  const { dir, project } = await closedWindow('reopen-tabs');
+  const programs = [];
+  // A restored tab: a program that runs nothing, in a folder. busy: it has started another one.
+  const tab = async (cwd, more, busy) => {
+    const p = spawn(process.execPath, ['-e', `${busy ? "require('child_process').spawn('sleep', ['60']);" : ''}console.log(1);process.stdin.resume()`], { cwd, stdio: ['pipe', 'pipe', 'ignore'] });
+    programs.push(p);
+    await new Promise(ok => p.stdout.once('data', ok));
+    return newTerminal({ processId: Promise.resolve(p.pid), state: { isInteractedWith: false }, ...more });
+  };
+  try {
+    const name = 'Claude: Zebra checkout';
+    const wrong = [await tab(project, { name }, true), await tab(dir, { name }), await tab(project, { name, state: { isInteractedWith: true } })];
+    const plain = await tab(project, { name: 'bash' });
+    const own = await tab(project, { name });
+    let answer;
+    const w = start(dir, { folders: [project], choose: () => new Promise(ok => { answer = ok; }) });
+    w.terminals.push(...wrong, plain, own);
+    await until(() => answer, 'the question');
+    const late = await tab(project, { name }); // opened since, so it isn't a restored one
+    w.terminals.unshift(late);
+    answer('Reopen');
+    await until(() => w.terminals.some(t => t.sent.length), 'the chat');
+    await moment();
+    assert.deepStrictEqual(w.terminals.filter(t => t.sent.length), [own]);
+    assert.deepStrictEqual([own.shown, own.sent.length, w.terminals.length], [1, 1, 6]);
+    assert.match(own.sent[0], /--resume/);
+  } finally { for (const p of programs) { try { for (const c of fs.readFileSync(`/proc/${p.pid}/task/${p.pid}/children`, 'utf8').trim().split(' ').filter(Boolean)) process.kill(Number(c)); } catch { /* ended */ } p.kill(); } }
 });

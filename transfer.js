@@ -275,7 +275,7 @@ function room(dir, bytes) {
 
 const fileName = (name, or) => String(name || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/^\.+|[. ]+$/g, '').slice(0, 80) || or;
 
-// ids: the chosen chats, or 'all'. full: their whole logs too, not only notes. files: 'none', 'clean' or 'exact'.
+// ids: the chosen chats, each by its id or as account:id, or 'all'. full: their whole logs too, not only notes. files: 'none', 'clean' or 'exact'.
 // locked: from newLock(), to protect the file with a password. check: read it back before it gets its name. still: whether to go on.
 async function exportTo(wanted) {
   const temp = path.join(os.tmpdir(), `quotaboo-${crypto.randomUUID()}`); // for copies of databases, which may be in use
@@ -296,7 +296,7 @@ async function write({ target, folders: chosen, ids = [], full = false, files = 
   }
   const { chats } = about;
   const parts = []; // [name, { text } or { from }, size, mode]
-  const list = chatsIn(folders).filter(x => ids === 'all' || ids.includes(x.id));
+  const list = chatsIn(folders).filter(x => ids === 'all' || ids.includes(x.id) || ids.includes(`${x.tool}:${x.id}`));
   for (const c of list) {
     let chat;
     try { chat = readChat(c.tool, c.file); } catch { continue; }

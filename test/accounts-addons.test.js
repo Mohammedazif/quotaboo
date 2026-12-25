@@ -168,3 +168,19 @@ test('Buddy: another account of the same AI is never the way around a limit', ()
   assert.strictEqual(mood([own, work]).text, 'Claude · Own is used up');
   assert.strictEqual(mood([own, work, codex]).text, 'Claude · Own is used up. Codex has 60% left');
 });
+
+test('setup: an account that is removed leaves files alone that another one uses too', { skip: process.platform === 'win32' }, () => {
+  const dir = `${root}/setup-shared`;
+  const work = `${dir}/work`;
+  put(`${dir}/data/config.json`, JSON.stringify({ accounts: [{ key: 'claude-2', name: 'Work', home: work }] }));
+  put(`${dir}/claude/settings.json`, JSON.stringify({ model: 'opus' }));
+  fs.mkdirSync(work, { recursive: true });
+  fs.symlinkSync(`${dir}/claude/settings.json`, `${work}/settings.json`);
+  setup(dir);
+  const now = () => [Object.keys(readJson(`${dir}/claude/settings.json`)).sort(), fs.existsSync(`${dir}/claude/commands/continue-in.md`), fs.existsSync(`${work}/commands/continue-in.md`)];
+  assert.deepStrictEqual(now(), [['hooks', 'model', 'statusLine'], true, true]);
+  setup(dir, '--only=claude-2', '--remove', '--keep-shared');
+  assert.deepStrictEqual(now(), [['hooks', 'model', 'statusLine'], true, false]);
+  setup(dir, '--remove');
+  assert.deepStrictEqual(now(), [['model'], false, false]);
+});

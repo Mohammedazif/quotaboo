@@ -845,7 +845,7 @@ test('reopen: a chat in Claude\'s side panel comes back there, unless Claude did
   await stop();
   // Reload Window: Claude's own program goes on, or starts again before the question.
   const reloaded = start(dir, { folders: [project], installed: EXTENSIONS, can: OPENS });
-  await until(() => listed(dir).length === 1 && listsIn(dir).length === 1, 'the list');
+  await until(() => listed(dir).length === 1 && listsIn(dir).length === 1 && !listsIn(dir)[0].left, 'the list');
   await moment();
   assert.deepStrictEqual(questions(reloaded), []);
   await stop();
@@ -1111,4 +1111,59 @@ test('accounts: a chat is continued in the account that was chosen', { skip: WIN
   assert.match(handoffs()[0], /^claude-/);
   const pick = w.asked.find(a => /^Continue "/.test(a.text)).items;
   assert.deepStrictEqual(pick.filter(i => i.tool).map(i => i.label).slice(0, 2), ['Claude', 'Claude · Work']);
+});
+
+test('accounts: Privacy hides their names at once, before the next reading', async () => {
+  const { dir } = home('accounts-privacy');
+  put(`${dir}/data/config.json`, JSON.stringify({ setupDone: true, accounts: [{ key: 'claude', name: 'Acme Corp' }, { key: 'claude-2', name: 'Acme Zoo', home: `${dir}/work` }] }));
+  put(`${dir}/data/claude-limits.json`, JSON.stringify({ tried: Date.now(), at: new Date().toISOString(), plan: 'pro', limits: [{ label: 'session', percent: 20, resetText: '11pm' }] }));
+  fs.mkdirSync(`${dir}/work`);
+  const w = start(dir);
+  const page = await w.open();
+  assert.match(w.bar.text + w.bar.tooltip.value, /Acme Corp.*Acme Corp/s);
+  page.posted.length = 0;
+  page.send({ set: 'privacy', value: true });
+  const first = await until(() => page.posted.find(m => m.data?.settings.privacy), 'the page without names');
+  assert.doesNotMatch(JSON.stringify(first), /Acme/);
+  assert.deepStrictEqual([first.data.tools.claude.name, first.data.tools['claude-2'].name], ['Claude', 'Claude 2']);
+  assert.doesNotMatch(w.bar.text + w.bar.tooltip.value, /Acme/);
+  assert.match(w.bar.text, /Claude 5h 20%/);
+});
+
+test('accounts: of a chat that two accounts have, the chosen one is opened, continued and exported', { skip: WIN }, async () => {
+  const { dir, project } = home('accounts-copy', { pid: 2 ** 22 + 5 });
+  const work = `${dir}/work`;
+  fs.cpSync(`${dir}/claude`, work, { recursive: true });
+  put(`${dir}/data/config.json`, JSON.stringify({ setupDone: true, accounts: [{ key: 'claude-2', name: 'Work', home: work }] }));
+  put(`${dir}/data/claude-2-limits.json`, JSON.stringify({ tried: Date.now() }));
+  let ticked = null;
+  const w = start(dir, { choose: (kind, title, items) => { if (title === 'Export: select chats') ticked = items.filter(i => i.picked).map(i => i.c.tool); } });
+  const page = await w.open();
+  page.send({ search: 'zebra' });
+  const items = await until(() => { const r = page.posted.map(m => m.search).filter(r => r && !r.searching).pop(); return r?.items; }, 'the search');
+  assert.deepStrictEqual(items.map(i => [i.id, i.tool]).sort(), [[ID, 'claude'], [ID, 'claude-2']]);
+  for (const [n, tool] of ['claude-2', 'claude'].entries()) {
+    page.send({ reopen: ID, tool });
+    const t = await until(() => w.terminals[n], 'the terminal');
+    assert.ok(t.sent[0].startsWith(`env CLAUDE_CONFIG_DIR=${quoted(tool === 'claude' ? `${dir}/claude` : work)} `), t.sent[0]);
+  }
+  page.send({ exportChat: ID, tool: 'claude-2' });
+  await until(() => ticked, 'the list of chats');
+  assert.deepStrictEqual(ticked, ['claude-2']);
+  const { exportTo } = require('../transfer.js');
+  assert.strictEqual((await exportTo({ target: `${dir}/one.tar.gz`, folders: [project], ids: [`claude-2:${ID}`] })).chats, 1);
+  assert.strictEqual((await exportTo({ target: `${dir}/two.tar.gz`, folders: [project], ids: [ID] })).chats, 2);
+});
+
+test('reopen: a window that closes during its first reading leaves the list for the next one', async () => {
+  const { dir, project } = await closedWindow('reopen-early');
+  const [file] = names(`${dir}/data/open-chats`);
+  const before = fs.readFileSync(`${dir}/data/open-chats/${file}`, 'utf8');
+  start(dir, { folders: [project] });
+  await new Promise(ok => { setImmediate(ok); });
+  await stop();
+  await moment();
+  assert.deepStrictEqual(names(`${dir}/data/open-chats`).map(n => fs.readFileSync(`${dir}/data/open-chats/${n}`, 'utf8')), [before]);
+  const w = start(dir, { folders: [project] });
+  await until(() => questions(w).length, 'the question');
 });

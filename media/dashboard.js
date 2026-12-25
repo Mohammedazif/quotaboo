@@ -213,9 +213,9 @@ function searchSection(data) {
       const open = data.sessions.some(s => s.id === c.id);
       return el('li', {}, el('div', { className: 'row' }, el('b', {}, key(c.tool), c.name), el('span', { className: 'muted small' }, [c.folder, c.label].filter(Boolean).join(' · '))),
         el('p', { className: 'muted small' }, c.text),
-        el('span', { className: 'links' }, open ? el('span', { className: 'muted' }, 'Open now') : el('button', { className: 'link', onclick: () => vscode.postMessage({ reopen: c.id }) }, c.notes ? 'Show notes' : 'Open again'),
-          el('button', { className: 'link', onclick: () => vscode.postMessage({ continueChat: c.id }) }, 'Continue in…'),
-          c.notes ? null : el('button', { className: 'link', onclick: () => vscode.postMessage({ exportChat: c.id }) }, 'Export…')));
+        el('span', { className: 'links' }, open ? el('span', { className: 'muted' }, 'Open now') : el('button', { className: 'link', onclick: () => vscode.postMessage({ reopen: c.id, tool: c.tool }) }, c.notes ? 'Show notes' : 'Open again'),
+          el('button', { className: 'link', onclick: () => vscode.postMessage({ continueChat: c.id, tool: c.tool }) }, 'Continue in…'),
+          c.notes ? null : el('button', { className: 'link', onclick: () => vscode.postMessage({ exportChat: c.id, tool: c.tool }) }, 'Export…')));
     })) : null);
 }
 
@@ -244,8 +244,8 @@ function sessionSection(sessions) {
       s.share === undefined ? '–' : s.share ? `${s.share}%` : '0%',
       s.waiting ? el('b', {}, '⚠ Needs your input') : s.busy ? el('b', {}, '● Working') : s.lastLabel,
       el('span', { className: 'links' },
-        canCompact(s) && el('button', { className: 'link', title: 'Shorten this chat with a summary', onclick: () => vscode.postMessage({ compact: s.id }) }, 'Compact'),
-        el('button', { className: 'link', title: 'Start a new chat with notes from this one', onclick: () => vscode.postMessage({ continueChat: s.id }) }, 'Continue in…'))];
+        canCompact(s) && el('button', { className: 'link', title: 'Shorten this chat with a summary', onclick: () => vscode.postMessage({ compact: s.id, tool: s.tool }) }, 'Compact'),
+        el('button', { className: 'link', title: 'Start a new chat with notes from this one', onclick: () => vscode.postMessage({ continueChat: s.id, tool: s.tool }) }, 'Continue in…'))];
   });
   return section(`Open chats (${sessions.length})`, showAll(sessions.length, allSessions, () => { allSessions = !allSessions; }, 'sessions'),
     table(['Chat', 'AI', 'Folder', 'Size', Object.values(last.data.tools).some(t => t.period === 'month') ? 'Of your limit' : 'Of your week', 'Last active', ''], rows, 3),

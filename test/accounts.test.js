@@ -201,3 +201,78 @@ test('accounts: a program noted for one account says nothing about the other', {
   for (const [n, tool] of [[1, 'codex-2'], [2, 'codex-2']]) put(`${dir}/data/programs/${ID(n)}.json`, JSON.stringify({ id: ID(n), tool, pid: process.pid, server: true, at: Date.now() - n }));
   assert.deepStrictEqual(collectIn(dir, { now, env: { NODE_OPTIONS: `--require ${dir}/system.js` } }).sessions.map(s => [s.tool, s.host]).sort(), [['codex', undefined], ['codex-2', process.pid]]);
 });
+
+test('accounts: removing one in a window that runs in it leaves the first account alone', () => {
+  const { dir, work } = two('removed-inside');
+  put(`${dir}/claude/projects/p/${ID(1)}.jsonl`, lines([reply('a', 2, 10)]));
+  put(`${work('claude')}/projects/p/${ID(2)}.jsonl`, lines([reply('b', 1, 1000)]));
+  tried(dir, { 'claude-2': limits(70, 'y') });
+  const run = env => collectIn(dir, { now, limits: { claude: limits(20, 'x') }, env }).tools;
+  const totals = tools => [total(tools.claude), tools['claude-2'] && total(tools['claude-2'])];
+  assert.deepStrictEqual(totals(run()), [110, 1100]);
+  const config = readJson(`${dir}/data/config.json`);
+  const without = { accounts: config.accounts.map(a => ({ ...a, removed: a.key === 'claude-2' })) };
+  put(`${dir}/data/config.json`, JSON.stringify(without));
+  // The usual folder is empty here, which only shows that the removed one isn't read in its place.
+  assert.deepStrictEqual(totals(run({ CLAUDE_CONFIG_DIR: work('claude'), HOME: `${dir}/nobody`, USERPROFILE: `${dir}/nobody` })), [110, undefined]);
+  assert.deepStrictEqual(totals(run()), [110, undefined]);
+  put(`${dir}/data/config.json`, JSON.stringify(config));
+  assert.deepStrictEqual(totals(run()), [110, 1100]);
+});
+
+test('accounts: a folder that counted as the first account\'s takes its chats along when it is added', () => {
+  const { dir, work } = two('found');
+  const config = readJson(`${dir}/data/config.json`);
+  put(`${dir}/data/config.json`, '{}');
+  put(`${dir}/claude/projects/p/${ID(1)}.jsonl`, lines([reply('a', 2, 10)]));
+  put(`${work('claude')}/projects/p/${ID(2)}.jsonl`, lines([reply('b', 1, 1000)]));
+  put(`${work('grok')}/sessions/f/${ID(6)}/summary.json`, JSON.stringify({ info: { cwd: '/srv/boat' } }));
+  put(`${work('grok')}/sessions/f/${ID(6)}/usage.json`, JSON.stringify({ turns: [turn(1, 5000)] }));
+  const run = env => { const { tools } = collectIn(dir, { now, env }); return ['claude', 'claude-2', 'grok', 'grok-2'].map(k => tools[k] && total(tools[k])); };
+  assert.deepStrictEqual(run(), [110, undefined, 0, undefined]);
+  assert.deepStrictEqual(run({ CLAUDE_CONFIG_DIR: work('claude'), GROK_HOME: work('grok') }), [1210, undefined, 5010, undefined]);
+  put(`${dir}/data/config.json`, JSON.stringify(config));
+  assert.deepStrictEqual([run(), run()], [[110, 1100, 0, 5010], [110, 1100, 0, 5010]]);
+});
+
+test('accounts: past weeks stay when a window was started with another folder, and go with another sign-in', () => {
+  const { dir, work } = two('weeks');
+  put(`${dir}/data/config.json`, '{}');
+  const run = (who, env) => { collectIn(dir, { now, limits: { claude: limits(20, who) }, env }); return readJson(`${dir}/data/limit-history.json`).peaks || {}; };
+  run('x');
+  const history = readJson(`${dir}/data/limit-history.json`);
+  put(`${dir}/data/limit-history.json`, JSON.stringify({ ...history, peaks: { claude: { 1765000000000: 42 } } }));
+  const kept = peaks => Boolean(peaks.claude && Object.values(peaks.claude).includes(42));
+  assert.deepStrictEqual([kept(run('y', { CLAUDE_CONFIG_DIR: work('claude') })), kept(run('x')), kept(run('z'))], [true, true, false]);
+});
+
+test('accounts: Grok turns that were copied to the first account still count once', () => {
+  const { dir, work } = two('grok-back');
+  const chat = (home, id) => { put(`${home}/sessions/f/${ID(id)}/summary.json`, JSON.stringify({ info: { cwd: '/srv/boat' } })); put(`${home}/sessions/f/${ID(id)}/usage.json`, JSON.stringify({ turns: [turn(1, 1000)] })); };
+  const run = () => { const { tools } = collectIn(dir, { now }); return [total(tools.grok), total(tools['grok-2'])]; };
+  chat(work('grok'), 6);
+  assert.deepStrictEqual(run(), [0, 1010]);
+  chat(`${dir}/grok`, 7);
+  assert.deepStrictEqual([run(), run()], [[0, 1010], [0, 1010]]);
+});
+
+test('accounts: the folder of this window can be added, and the usual one never', () => {
+  const dir = `${root}/add-here`;
+  const [here, usual] = [path.join(dir, 'x'), path.join(dir, '.claude')];
+  for (const d of [here, usual]) put(`${d}/settings.json`, '{}');
+  const code = `const a=require('./accounts.js');const c={};const say=f=>{try{return f()}catch(e){return e.message}};
+    const found=a.unlisted(c),before=say(()=>a.add(c,'claude','Old',${JSON.stringify(usual)})),key=say(()=>a.add(c,'claude','Here',found[0].home));
+    process.stdout.write(JSON.stringify([found.length,before,key,a.homeOf('claude',c),a.unlisted(c).length,say(()=>a.add(c,'claude','Again',found[0].home))]));`;
+  const out = JSON.parse(execFileSync(process.execPath, ['-e', code], { cwd: SOURCE, encoding: 'utf8', env: { ...envOf(dir), HOME: dir, USERPROFILE: dir, CLAUDE_CONFIG_DIR: here } }));
+  const taken = 'This folder already belongs to an account';
+  assert.deepStrictEqual(out, [1, taken, 'claude-2', usual, 0, taken]);
+});
+
+test('accounts: a folder that you set yourself stays set, also when it is the usual one', () => {
+  const dir = `${root}/explicit`;
+  const usual = path.join(dir, '.claude');
+  const change = (config, given) => { put(`${dir}/data/config.json`, JSON.stringify(config)); return JSON.parse(execFileSync(process.execPath, ['-e', "process.stdout.write(JSON.stringify(require('./accounts.js').change('claude')))"], { cwd: SOURCE, encoding: 'utf8', env: { ...envOf(dir), HOME: dir, USERPROFILE: dir, CLAUDE_CONFIG_DIR: given } })); };
+  const second = more => ({ accounts: [{ key: 'claude-2', name: 'Work', home: path.join(dir, 'work'), ...more }] });
+  assert.deepStrictEqual([change({}, usual), change(second(), usual), change(second(), path.join(dir, 'work')), change(second({ removed: true }), path.join(dir, 'work'))],
+    [{}, { CLAUDE_CONFIG_DIR: usual }, { CLAUDE_CONFIG_DIR: null }, { CLAUDE_CONFIG_DIR: null }]);
+});

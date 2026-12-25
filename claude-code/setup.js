@@ -4,6 +4,7 @@
 // Each account has a folder of its own, and gets them there.
 // --remove takes them out again. --only=claude, codex, grok or antigravity leaves the others alone, and so does --only=claude-2 for
 // one more account, see accounts.js. --update changes only the accounts that already have them.
+// --keep-shared leaves files alone that another account uses too, for when an account is removed from QuotaBoo.
 // Everything else in those files is kept, and a copy is saved before any change.
 const fs = require('fs');
 const os = require('os');
@@ -45,8 +46,11 @@ function write(file, before, after) {
   fs.writeFileSync(file, after);
 }
 
+const keep = file => process.argv.includes('--keep-shared') && accounts.isShared(account.key, file);
+
 // Changes our own entries in a JSON file that holds hooks, and nothing else.
 function setHooks(file, argument, events, more = () => {}) {
+  if (keep(file)) return false;
   const before = read(file);
   const settings = JSON.parse(before || '{}'); // a broken file stops here, untouched
   const hooks = settings.hooks || {};
@@ -96,7 +100,7 @@ QuotaBoo normally handles this command before it reaches you, but its hook did n
 `;
 const existing = fs.existsSync(COMMAND) ? fs.readFileSync(COMMAND, 'utf8') : null;
 if (existing !== null && !existing.includes('QuotaBoo')) console.log('You already have a /continue-in command, so it was left as it is.');
-else if (remove) fs.rmSync(COMMAND, { force: true });
+else if (remove) { if (!keep(COMMAND)) fs.rmSync(COMMAND, { force: true }); }
 else if (existing !== TEXT) { fs.mkdirSync(path.dirname(COMMAND), { recursive: true }); fs.writeFileSync(COMMAND, TEXT); console.log(`Added the /continue-in command: ${COMMAND}`); }
 
 }
@@ -114,7 +118,7 @@ function codex(home, name) {
   const lines = (before || '').split('\n');
   const mine = lines.findIndex(l => l.includes(MARK) && /^\s*status_line/.test(l));
   const theirs = lines.some((l, n) => n !== mine && /^\s*(tui\s*[.=]|status_line\s*=)/.test(l));
-  if (remove) { if (mine >= 0) write(file, before, lines.filter((l, n) => n !== mine).join('\n')); }
+  if (remove) { if (mine >= 0 && !keep(file)) write(file, before, lines.filter((l, n) => n !== mine).join('\n')); }
   else if (mine < 0 && !theirs) {
     const table = lines.findIndex(l => /^\s*\[tui\]\s*(#.*)?$/.test(l));
     if (table >= 0) lines.splice(table + 1, 0, LINE);
@@ -135,7 +139,7 @@ function grok(home, name) {
   const end = at < 0 ? -1 : length ? at + length : lines.length;
   const mine = at >= 0 && lines.slice(at, end).some(l => /^\s*command\s*=/.test(l) && ours(l.replace(/\\"/g, '"')));
   if (remove) {
-    if (!mine) return;
+    if (!mine || keep(file)) return;
     lines.splice(at, end - at);
     write(file, before, `${lines.join('\n').replace(/\n+$/, '')}\n`);
   } else if (at < 0 && !lines.some(l => /^\s*(ui\s*=|(ui\s*\.\s*)?status_line\s*[.=])/.test(l))) {

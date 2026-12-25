@@ -388,7 +388,6 @@ function follow(st, file, onLine) {
 // owner: which chat has each turn, over all accounts. A turn counts in one chat only: the first that had it.
 function scanGrok(state, { key: account, home }, owner) {
   const own = grokFiles.of(home);
-  for (const [k, st] of Object.entries(state.files)) if (k.startsWith(`${account}:`)) for (const id of st.turns || []) owner.set(id, k);
   const once = (key, turns, raw) => {
     const all = raw.map(grokFiles.turnKey);
     const ends = new Map(raw.map((t, i) => [t.endedAt, all[i]]));
@@ -1332,11 +1331,14 @@ function finish(tools, state, elsewhere) {
     if (same && same !== t) t.sameAs = same.name;
   }
   const who = history.who = history.who || {};
+  const homes = history.homes = history.homes || {};
   for (const [id, t] of Object.entries(tools)) {
-    // Someone else signed in: what is known about the limits so far is of another account.
-    if (t.who && who[id] && who[id] !== t.who) delete (history.peaks || {})[id];
+    // Someone else signed in: what is known about the limits so far is of another account. The past weeks only go when it is
+    // the same folder, because a window that was started with another one takes that for the first account's.
+    const home = accounts.homeOf(id, config);
+    if (t.who && who[id] && who[id] !== t.who && (homes[id] || home) === home) delete (history.peaks || {})[id];
     if (t.who && who[id] && who[id] !== t.who) for (const o of [history, worth]) for (const k of Object.keys(o)) if (k.startsWith(`${id}:`) || k.startsWith(`${id}|`)) delete o[k];
-    if (t.who) who[id] = t.who;
+    if (t.who) [who[id], homes[id]] = [t.who, home];
     t.extras = t.extras.filter(x => !x.key || !isDismissed(x.key));
     for (const x of t.extras) if (x.key && !t.sameAs) remind(t.name, x);
     const at = Date.parse(t.limitsAt);
@@ -1407,6 +1409,17 @@ function finish(tools, state, elsewhere) {
   return { limitWeeks: limitWeeks(tools, state.peaks || {}, history.peaks || {}), party: history.party && Date.now() - history.party.at < 864e5 ? history.party : null };
 }
 
+// A folder can have counted as the first account's before you added it, in a window that was started in it. Its chats then
+// move along with it, so they don't count twice. has: account -> the chats that it has now.
+function moveAlong(state, has) {
+  for (const [key, chats] of has) for (const chat of key === aiOf(key) ? [] : chats) {
+    const [from, to] = [`${aiOf(key)}:${chat}`, `${key}:${chat}`];
+    if (!state.files[from] || state.files[to] || has.get(aiOf(key)).has(chat)) continue;
+    state.files[to] = state.files[from];
+    delete state.files[from];
+  }
+}
+
 async function collect({ force = false, showProgress = false } = {}) {
   config = readJson(CONFIG, {});
   settings = readSettings(config);
@@ -1440,6 +1453,11 @@ async function collect({ force = false, showProgress = false } = {}) {
     const root = path.join(home, 'projects');
     return [key, own(root), f => path.relative(root, f).split(path.sep).join('/'), claudeLine];
   }), ...those('codex').map(({ key, home }) => [key, ['sessions', 'archived_sessions'].flatMap(d => own(path.join(home, d))), f => path.basename(f), codexLine])];
+  const has = new Map(kept.map(([key, files, keyOf]) => [key, new Set(files.map(keyOf))]));
+  if (those('grok').length > 1) for (const { key, home } of those('grok')) {
+    has.set(key, new Set([...walk(path.join(home, 'sessions'), n => n === 'usage.json' || n === 'events.jsonl').map(f => path.basename(path.dirname(f))), ...grokFiles.of(home).hostChats().map(c => `agent-host/${c.id}`)]));
+  }
+  moveAlong(state, has);
   const copies = new Map(); // a chat's key without the account -> that chat in each account
   for (const [tool, files, keyOf] of kept) if (those(aiOf(tool)).length > 1) for (const file of files) {
     const id = `${aiOf(tool)}:${keyOf(file)}`;
@@ -1451,11 +1469,15 @@ async function collect({ force = false, showProgress = false } = {}) {
   }
   for (const [tool, files, keyOf, onLine] of kept) await scanLogs(state, tool, files, keyOf, onLine, f => (copies.get(`${aiOf(tool)}:${keyOf(f)}`) || []).filter(o => o.file !== f));
   const owner = new Map();
+  for (const { key } of those('grok')) for (const [k, st] of Object.entries(state.files)) if (k.startsWith(`${key}:`)) for (const id of st.turns || []) if (!owner.has(id)) owner.set(id, k);
   for (const a of those('grok')) scanGrok(state, a, owner);
   const gemini = scanAntigravity(state);
   if (showProgress) process.stderr.write('progress 100\n');
   if (old && old.files) {
-    for (const [k, st] of Object.entries(old.files)) if (!state.files[k]) state.files[k] = st;
+    for (const [k, st] of Object.entries(old.files)) {
+      const at = k.indexOf(':');
+      if (!those(k.slice(0, at)).some(a => state.files[a.key + k.slice(at)])) state.files[k] = st;
+    }
     for (const k of ['codexLimits', 'grokLimits']) if (!state[k] && old[k]) state[k] = old[k];
     for (const [tool, weeks] of Object.entries(old.peaks || {})) for (const [end, percent] of Object.entries(weeks)) addPeak(state, tool, Number(end), percent);
   }

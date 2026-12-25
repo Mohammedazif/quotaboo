@@ -49,8 +49,9 @@ function sources(by) {
 }
 
 // The names you gave to accounts are in many texts, such as tips. Each becomes "Claude 2".
-function withoutAccountNames(shown, accounts) {
-  const names = [...accounts].map(([key, name]) => [name, plainName(key)]).filter(([name, plain]) => name !== plain).sort(([a], [b]) => b.length - a.length);
+// used: [key, name] of each. When Privacy was only just turned on, the reading still has names that the list no longer has.
+function withoutAccountNames(shown, used) {
+  const names = used.map(([key, name]) => [name, plainName(key)]).filter(([name, plain]) => name !== plain).sort(([a], [b]) => b.length - a.length);
   if (!names.length) return shown;
   const inside = s => JSON.stringify(s).slice(1, -1);
   return JSON.parse(names.reduce((text, [name, plain]) => text.split(inside(name)).join(inside(plain)), JSON.stringify(shown)));
@@ -79,6 +80,6 @@ function display(data, roots) {
   const focus = data.folders.map(f => f.path).filter(p => open.has(p));
   const windows = data.sessions.filter(s => open.has(s.at) || roots.some(root => s.path && inside(root, s.path))).map(s => s.id);
   if (!data.settings.privacy) return { ...data, focus, windows };
-  return withoutAccountNames(hideNames(data, focus, windows), new Map([...Object.entries(data.tools).map(([k, t]) => [k, t.name]), ...(data.accounts || []).map(a => [a.key, a.name])]));
+  return withoutAccountNames(hideNames(data, focus, windows), [...Object.entries(data.tools).map(([k, t]) => [k, t.name]), ...(data.accounts || []).map(a => [a.key, a.name])]);
 }
 module.exports = { display };

@@ -34,15 +34,16 @@ function entries(config) {
   const seen = new Set();
   return (Array.isArray(config.accounts) ? config.accounts : []).filter(a => a && typeof a.key === 'string' && !seen.has(a.key) && seen.add(a.key));
 }
-const extrasOf = config => entries(config).filter(a => EXTRA.test(a.key) && !a.removed && typeof a.home === 'string' && path.isAbsolute(a.home));
+const everAdded = config => entries(config).filter(a => EXTRA.test(a.key) && typeof a.home === 'string' && path.isAbsolute(a.home));
+const extrasOf = config => everAdded(config).filter(a => !a.removed);
 
 // The folder of an AI's first account: the usual one, or where you moved it to. A window that was started inside another
-// account has that one's folder in its environment, which says nothing about the first.
+// account has that one's folder in its environment, which says nothing about the first, also after it was removed.
 function firstHome(ai, config, env = process.env) {
   if (ai === 'antigravity') return path.resolve(env.QUOTABOO_GEMINI_DIR || path.join(os.homedir(), '.gemini'));
   const { variable, folder } = AIS[ai];
   const given = env[variable];
-  return given && !extrasOf(config).some(a => aiOf(a.key) === ai && sameFolder(a.home, given)) ? given : path.join(os.homedir(), folder);
+  return given && !everAdded(config).some(a => aiOf(a.key) === ai && sameFolder(a.home, given)) ? given : path.join(os.homedir(), folder);
 }
 
 // Every account, those of one AI together. name: what is shown, like "Claude · Work".
@@ -61,15 +62,18 @@ const accountsOf = (ai, config) => list(config).filter(a => a.ai === ai);
 const foldersOf = (ai, config = savedConfig()) => [...new Set([...accountsOf(ai, config).map(a => a.home), ...entries(config).filter(a => aiOf(a.key) === ai && typeof a.home === 'string' && path.isAbsolute(a.home)).map(a => a.home)])];
 
 // What a program needs in its environment to use an account: { variable: folder }, or null for one that must not be there.
-// Never the usual folder by name: Claude Code then looks for its settings and sign-in in another place than without it.
+// The usual folder is only named where you do that yourself: Claude Code then looks for its settings and sign-in in another
+// place than without it.
 // Nothing at all with one account, so a terminal then uses whatever it always used.
 function change(key, config = savedConfig()) {
   const a = find(key, config);
-  const { variable, folder } = AIS[aiOf(key)] || {};
+  const { variable } = AIS[aiOf(key)] || {};
   if (!a || !variable) return {};
   if (!a.first) return { [variable]: a.home };
-  if (a.home !== path.join(os.homedir(), folder)) return accountsOf(a.ai, config).length > 1 ? { [variable]: a.home } : {};
-  return process.env[variable] || accountsOf(a.ai, config).length > 1 ? { [variable]: null } : {};
+  const given = process.env[variable];
+  const several = accountsOf(a.ai, config).length > 1;
+  if (a.home === given) return several ? { [variable]: given } : {};
+  return given || several ? { [variable]: null } : {};
 }
 function envOf(key, env = process.env, config) {
   const out = { ...env };
@@ -95,8 +99,11 @@ function current(ai, config = savedConfig(), env = process.env) {
 const wrongName = (config, ai, name, key) => (!cleanName(name) ? 'Enter a name' : accountsOf(ai, config).some(a => a.key !== key && a.label.toLowerCase() === cleanName(name).toLowerCase()) ? 'This name is already used' : null);
 function wrongFolder(config, ai, home) {
   if (typeof home !== 'string' || !path.isAbsolute(home)) return 'Choose a folder';
-  if (accountsOf(ai, config).some(a => sameFolder(a.home, home))) return 'This folder already belongs to an account';
-  if (list(config).some(a => sameFolder(a.home, home)) || [os.homedir(), path.parse(home).root].some(d => sameFolder(d, home))) return 'Choose another folder';
+  // A window that was started in this folder takes it for the first account's, until it is added.
+  const mine = unlisted(config).some(u => u.ai === ai && sameFolder(u.home, home));
+  const others = list(config).filter(a => !(mine && a.key === ai));
+  if (others.some(a => a.ai === ai && sameFolder(a.home, home)) || sameFolder(path.join(os.homedir(), AIS[ai].folder), home)) return 'This folder already belongs to an account';
+  if (others.some(a => sameFolder(a.home, home)) || [os.homedir(), path.parse(home).root].some(d => sameFolder(d, home))) return 'Choose another folder';
   let names = [];
   try { names = fs.readdirSync(home); } catch (e) { if (e.code !== 'ENOENT') return 'This folder can\'t be used'; }
   return names.length && !names.some(n => AIS[ai].files.includes(n)) ? `This folder has other files in it, not ${AIS[ai].name}'s` : null;
@@ -139,4 +146,10 @@ const unlisted = (config = savedConfig(), env = process.env) => Object.entries(A
   return variable && env[variable] && firstHome(ai, config, env) === env[variable] && !sameFolder(env[variable], usual) && files.some(f => fs.existsSync(path.join(usual, f)));
 }).map(([ai, { variable }]) => ({ ai, home: env[variable] }));
 
-module.exports = { AIS, EXTRA, aiOf, ownOf, plainName, list, find, homeOf, nameOf, accountsOf, foldersOf, change, envOf, inAccount, current, wrongName, wrongFolder, suggestHome, add, rename, remove, unlisted };
+// Whether another account of the same AI uses this very file too, through a link. A change to it is then a change for both.
+const isShared = (key, file, config = savedConfig()) => {
+  const a = find(key, config);
+  return Boolean(a) && accountsOf(a.ai, config).some(o => o.key !== key && sameFolder(path.join(o.home, path.relative(a.home, file)), file));
+};
+
+module.exports = { AIS, EXTRA, aiOf, ownOf, plainName, list, find, homeOf, nameOf, accountsOf, foldersOf, change, envOf, inAccount, current, wrongName, wrongFolder, suggestHome, add, rename, remove, unlisted, isShared };

@@ -16,7 +16,7 @@ const { command: chatCommand, codexTerminals, openInWindow, writeDraft, resume, 
 const { WIN, findBin, socketOf, callOf, idle } = require('./platform.js');
 const { KEPT } = require('./search.js');
 const net = require('net');
-const { setCompact, variable, VARIABLE } = require('./compact.js');
+const { setCompact, fileOf: compactFile, variable, VARIABLE } = require('./compact.js');
 const { buddySvg } = require('./insights.js');
 const backup = require('./backup.js');
 const sync = require('./sync.js');
@@ -362,6 +362,7 @@ function activate(context) {
       return;
     }
     const { here, open } = await lookAtChats();
+    if (closing) return; // the list then stays as it was, for the next window
     if (first) { mine = openChats.keep(windowNow); mine.takeOver(); restored = new Set(vscode.window.terminals); }
     for (const c of mine.closed()) if (hasTab(c)) open.add(openChats.keyOf(c));
     for (const c of mine.chats()) if (c.panel && !open.has(openChats.keyOf(c)) && hasTab(c)) here.push(c);
@@ -511,8 +512,10 @@ function activate(context) {
     child.on('close', () => { send(done || { error: problem.trim().split('\n')[0] || 'Search stopped' }); if (searcher === child) searcher = null; });
     found = [];
   }
-  function reopen(id, copy) {
-    const c = found.find(x => x.id === id);
+  // Two accounts can have a chat with the same id, when one was made as a copy of the other.
+  const isChat = (id, tool) => x => x.id === id && (!tool || x.tool === tool);
+  function reopen(id, tool, copy) {
+    const c = found.find(isChat(id, tool));
     if (!c) return;
     if (c.notes) { vscode.window.showTextDocument(vscode.Uri.file(c.file)); return; }
     const { bin } = data.tools[c.tool];
@@ -670,7 +673,7 @@ function activate(context) {
       const many = p.folders.length > 1;
       let chats = [];
       if (p.chats.length) {
-        const row = c => ({ label: c.name || 'Unnamed chat', description: `${nameOf(c.tool)}, ${c.label}, ${sized(c.bytes)}`, picked: !only || c.id === only, c });
+        const row = c => ({ label: c.name || 'Unnamed chat', description: `${nameOf(c.tool)}, ${c.label}, ${sized(c.bytes)}`, picked: !only || isChat(only.id, only.tool)(c), c });
         const items = many ? p.folders.flatMap((f, i) => {
           const own = p.chats.filter(c => c.project === i);
           return own.length ? [{ label: path.basename(f), kind: vscode.QuickPickItemKind.Separator }, ...own.map(row)] : [];
@@ -695,7 +698,7 @@ function activate(context) {
       if (password === undefined) return;
       const target = await vscode.window.showSaveDialog({ title: 'Export', defaultUri: vscode.Uri.file(path.join(os.homedir(), `${name}-${new Date().toISOString().slice(0, 10)}.${password ? 'quotaboo' : 'tar.gz'}`)), filters: { 'QuotaBoo export': [password ? 'quotaboo' : 'gz'] } });
       if (!target) return;
-      const r = await transfer('Exporting…', { export: { target: target.fsPath, folders: p.folders, ids: chats.map(c => c.id), full: Boolean(how.full), files: what.files, size: data.settings.notesSize } }, password);
+      const r = await transfer('Exporting…', { export: { target: target.fsPath, folders: p.folders, ids: chats.map(c => `${c.tool}:${c.id}`), full: Boolean(how.full), files: what.files, size: data.settings.notesSize } }, password);
       if (await vscode.window.showInformationMessage(`Exported ${many ? `${r.projects} projects: ` : ''}${both(r)} (${sized(r.bytes)}).${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}${password ? ' Protected with your password.' : what.files === 'exact' ? ' It may contain passwords.' : ''}${p.chats.length ? '' : ' No chats found.'}`, 'Show file') === 'Show file') vscode.commands.executeCommand('revealFileInOS', target);
     } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: export failed: ${e.message}`); }
   }
@@ -747,7 +750,7 @@ function activate(context) {
         { label: 'Same account', detail: 'Continues the full chat.' },
         ...(pick.c.tool === 'antigravity' ? [] : [{ label: 'Different account', detail: 'Continues in a copy. Some team accounts may block this.', copy: true }]),
         { label: 'New chat from notes', detail: 'Starts fresh in any account and any AI.', notes: true }], { title: `Open "${pick.c.name}"` });
-      if (as) { if (as.notes) continueChat({ ...pick.c, notes: true, file: pick.c.notesFile }); else reopen(pick.c.id, as.copy); }
+      if (as) { if (as.notes) continueChat({ ...pick.c, notes: true, file: pick.c.notesFile }); else reopen(pick.c.id, pick.c.tool, as.copy); }
     } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: import failed: ${e.message}`); }
   }
 
@@ -783,7 +786,7 @@ function activate(context) {
     let dates = {};
     try { dates = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
     const value = await vscode.window.showInputBox({
-      title: `${data.tools[id].name} plan end date`, prompt: 'YYYY-MM-DD. Leave empty to remove.', placeHolder: '2027-01-28', value: dates[id] || '',
+      title: `${nameOf(id)} plan end date`, prompt: 'YYYY-MM-DD. Leave empty to remove.', placeHolder: '2027-01-28', value: dates[id] || '',
       validateInput: v => !v || (/^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v))) ? null : 'Use YYYY-MM-DD, e.g. 2027-01-28',
     });
     if (value === undefined) return;
@@ -856,21 +859,21 @@ function activate(context) {
     if (!a || a.first || isPrivate()) return;
     if (await vscode.window.showWarningMessage(`Remove ${a.name} from QuotaBoo?`, { modal: true, detail: `Its sign-in, settings and chats stay in ${tidy(a.home)}. Add that folder again to get its totals back.` }, 'Remove') !== 'Remove') return;
     // The add-on in it would go on as if it were the first account's.
-    if (data && data.setup[key]) try { await run('claude-code/setup.js', [`--only=${key}`, '--remove']); } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: the add-on is still in ${a.name}: ${e.message}`); return; }
-    if (data?.autoCompact[key] && data.autoCompact[key].at !== null) try { setCompact(key, null); } catch { /* it only changes when the AI shortens chats */ }
+    if (data && data.setup[key]) try { await run('claude-code/setup.js', [`--only=${key}`, '--remove', '--keep-shared']); } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: the add-on is still in ${a.name}: ${e.message}`); return; }
+    if (data?.autoCompact[key] && data.autoCompact[key].at !== null && !accounts.isShared(key, compactFile(key))) try { setCompact(key, null); } catch { /* it only changes when the AI shortens chats */ }
     changeConfig(c => accounts.remove(c, key));
     saveConfig(() => {});
   }
   async function openNew(key) {
     if (!data) return;
     const able = Object.entries(data.tools).filter(([, t]) => t.bin);
-    if (!key) key = (await vscode.window.showQuickPick(able.map(([id, t]) => ({ label: t.name, description: t.signedOut ? 'Signed out' : t.room, id })), { title: 'Start a new chat in' }) || {}).id;
+    if (!key) key = (await vscode.window.showQuickPick(able.map(([id, t]) => ({ label: nameOf(id), description: t.signedOut ? 'Signed out' : t.room, id })), { title: 'Start a new chat in' }) || {}).id;
     const t = key && data.tools[key];
     if (!t || !t.bin) return;
     if (t.signedOut) { signIn(key); return; }
     const editor = vscode.window.activeTextEditor?.document?.uri;
     const folder = ((editor && vscode.workspace.getWorkspaceFolder(editor)) || (vscode.workspace.workspaceFolders || [])[0])?.uri?.fsPath || await pickFolder('Start here');
-    if (folder) terminal(t.name, folder, newChat(key, t.bin));
+    if (folder) terminal(nameOf(key), folder, newChat(key, t.bin));
   }
 
   function hideTip(id) {
@@ -988,13 +991,13 @@ function activate(context) {
     return { dispose: () => { server.close(); if (WIN) fs.rmSync(sock, { force: true }); } };
   }
 
-  // With `into`, the tool is already chosen and its usual model is used. `from` narrows the list of chats.
+  // With `into`, the tool is already chosen and its usual model is used. `from` is the account of the chat, or narrows the list when there is no id.
   async function continueChat(id, into, from) {
     if (!data) return;
     if (isPrivate()) { vscode.window.showInformationMessage('Turn off Privacy to review chat notes.'); return; }
-    let s = typeof id === 'object' && id ? id : data.sessions.find(x => x.id === id) || found.find(x => x.id === id);
+    let s = typeof id === 'object' && id ? id : data.sessions.find(isChat(id, from)) || found.find(isChat(id, from));
     if (!s) {
-      const pick = await vscode.window.showQuickPick(data.sessions.filter(x => !from || x.tool === from).map(x => ({ label: x.name, description: `${nameOf(x.tool)}, ${x.folder}`, detail: `${x.long ? '$(warning) Long chat, ' : ''}${x.busy ? 'working now' : `last active ${x.lastLabel}`}`, s: x })), { title: 'Select a chat to continue', matchOnDescription: true });
+      const pick = await vscode.window.showQuickPick(data.sessions.filter(x => !from || id || x.tool === from).map(x => ({ label: x.name, description: `${nameOf(x.tool)}, ${x.folder}`, detail: `${x.long ? '$(warning) Long chat, ' : ''}${x.busy ? 'working now' : `last active ${x.lastLabel}`}`, s: x })), { title: 'Select a chat to continue', matchOnDescription: true });
       if (!pick) return;
       s = pick.s;
     }
@@ -1004,7 +1007,7 @@ function activate(context) {
     let other = null; // another folder to carry on in
     let to;
     do {
-      to = chosen ? { label: chosen[1].name, tool: into, bin: chosen[1].bin } : await vscode.window.showQuickPick([...(s.pid && aiOf(s.tool) !== 'codex' && !other ? [{ label: '$(fold) Compact this chat', detail: 'Shorten it with a summary', compact: true }] : []), ...tools.map(([tool, t]) => ({ label: t.name, description: t.room, detail: tool === s.tool ? 'New chat, same tool' : t.signedOut ? 'Signed out' : `Notes are sent to ${data.company[tool]}`, tool, bin: t.bin })),
+      to = chosen ? { label: nameOf(into), tool: into, bin: chosen[1].bin } : await vscode.window.showQuickPick([...(s.pid && aiOf(s.tool) !== 'codex' && !other ? [{ label: '$(fold) Compact this chat', detail: 'Shorten it with a summary', compact: true }] : []), ...tools.map(([tool, t]) => ({ label: t.name, description: t.room, detail: tool === s.tool ? 'New chat, same tool' : t.signedOut ? 'Signed out' : `Notes are sent to ${data.company[tool]}`, tool, bin: t.bin })),
         { label: '$(folder) Change folder…', detail: `Folder: ${other || s.path || 'same as before'}`, change: true }],
       { title: `Continue "${s.name}" in`, placeHolder: s.busy ? 'This chat is still running. Let it finish first.' : 'The current chat is kept' });
       if (to && to.change) other = await pickFolder('Continue here', other || s.path) || other;
@@ -1086,7 +1089,8 @@ function activate(context) {
   function updateStatus() {
     if (!data) { status.text = '$(warning) QuotaBoo'; status.tooltip = shownError(); return; }
     const chosen = data.settings.barLimits;
-    const tools = Object.entries(data.tools).filter(([, t]) => t.installed && !t.dormant && data.settings[`show${t.own}`] !== false && !t.sameAs);
+    const shown = pageData(); // without names in Privacy mode
+    const tools = Object.entries(shown.tools).filter(([, t]) => t.installed && !t.dormant && data.settings[`show${t.own}`] !== false && !t.sameAs);
     const parts = tools.map(([, t]) => {
       const all = !chosen || chosen === 'both' || !t.limits.some(l => l.short === chosen); // Grok has no 5-hour limit
       const main = t.limits.filter(l => l.short && !l.expired && (all || chosen === l.short));
@@ -1094,7 +1098,7 @@ function activate(context) {
     }).filter(Boolean);
     const high = tools.some(([, t]) => t.limits.some(l => l.level));
     status.text = `$(graph) ${parts.join('   ') || 'QuotaBoo'}`;
-    status.tooltip = hoverCard(tools, pageData(), shownError());
+    status.tooltip = hoverCard(tools, shown, shownError());
     status.backgroundColor = high ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
   }
 
@@ -1113,7 +1117,7 @@ function activate(context) {
       if (m === 'clearNotifications') clearAlerts();
       if (m === 'desktop') desktop();
       if (m?.jump) {
-        const s = data?.sessions.find(x => x.id === m.jump);
+        const s = data?.sessions.find(isChat(m.jump, m.tool));
         if (s && !isPrivate()) jump(s);
       }
       if (m?.projectNotes) generateNotes(m.projectNotes);
@@ -1130,7 +1134,7 @@ function activate(context) {
       if (m === 'reloadWindow') vscode.commands.executeCommand('workbench.action.reloadWindow');
       if (m === 'export') exportCsv();
       if (typeof m?.search === 'string' && !isPrivate()) searchChats(webview, m.search); // plain messages are text, and any text has a function of that name
-      if (m && m.reopen) reopen(m.reopen);
+      if (m && m.reopen) reopen(m.reopen, m.tool);
       if (m?.reopenClosed && !isPrivate()) reopenClosed(m.reopenClosed);
       if (m === 'warnBeforeClose' && !APP) warnBeforeClose();
       if (m === 'move' && data && data.move) moveChat(data.move);
@@ -1157,11 +1161,11 @@ function activate(context) {
       if (m === 'backupNow' && !backingUp) backUpNow();
       if (m === 'backupShow' && !isPrivate() && backup.info()) vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(backup.info().folder));
       if (m && m.exportFolder && data && data.folders.some(f => f.path === m.exportFolder)) exportChats(m.exportFolder);
-      const old = m && m.exportChat && found.find(c => c.id === m.exportChat && !c.notes);
-      if (old) exportChats(old.path, old.id);
+      const old = m && m.exportChat && found.find(c => isChat(m.exportChat, m.tool)(c) && !c.notes);
+      if (old) exportChats(old.path, old);
       if (m && m.folderLimit) folderLimit(m.folderLimit, m.tool);
-      if (m && typeof m.continueChat === 'string') continueChat(m.continueChat); // only a name for it, never a file to read
-      const long = m && m.compact && data && data.sessions.find(s => s.id === m.compact && s.pid);
+      if (m && typeof m.continueChat === 'string') continueChat(m.continueChat, undefined, m.tool); // only a name for it, never a file to read
+      const long = m && m.compact && data && data.sessions.find(s => isChat(m.compact, m.tool)(s) && s.pid);
       if (long && aiOf(long.tool) !== 'codex') compactChat(long);
       if (m && m.set) setOption(m.set, m.value);
       if (m && m.autoCompact) {

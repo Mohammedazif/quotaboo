@@ -157,4 +157,4 @@ function setCompact(tool, value) {
   if (value === null) changeConfig(CONFIG, c => { delete c.compactBefore[tool]; if (!Object.keys(c.compactBefore).length) delete c.compactBefore; if (c.compactSince) delete c.compactSince[tool]; if (c.compactSince && !Object.keys(c.compactSince).length) delete c.compactSince; });
 }
 
-module.exports = { status, setCompact, variable, VARIABLE };
+module.exports = { status, setCompact, fileOf, variable, VARIABLE };

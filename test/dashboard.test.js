@@ -280,7 +280,7 @@ test('pages: Compact is there for the chats that can take it, so not for Codex',
     page.show(reading(), view);
     page.sent();
     for (const b of page.find('Compact')) b.onclick();
-    assert.deepStrictEqual(page.sent(), reading().sessions.filter(s => s.tool !== 'codex').map(s => ({ compact: s.id })), view);
+    assert.deepStrictEqual(page.sent(), reading().sessions.filter(s => s.tool !== 'codex').map(s => ({ compact: s.id, tool: s.tool })), view);
   }
 });
 

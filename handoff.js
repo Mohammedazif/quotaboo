@@ -106,8 +106,8 @@ function readCodex(file, r) {
   });
 }
 
-function readGrok(file, r) {
-  r.chat.cwd = grokFiles.about(grokFiles.idOf(file)).cwd;
+function readGrok(file, r, tool) {
+  r.chat.cwd = grokFiles.of(accounts.homeOf(tool) || DIRS.grok).about(grokFiles.idOf(file)).cwd;
   readLines(file, r.offset, line => {
     const d = parse(line);
     if (!d) return;
@@ -202,7 +202,7 @@ function notes({ tool, name, log, chat, size, busy }) {
 function readChat(tool, log, offset = 0) {
   const r = reader();
   r.offset = offset;
-  ({ claude: readClaude, codex: readCodex, grok: readGrok, antigravity: readAntigravity })[aiOf(tool)](log, r);
+  ({ claude: readClaude, codex: readCodex, grok: readGrok, antigravity: readAntigravity })[aiOf(tool)](log, r, tool);
   return r.chat;
 }
 function writeNotes(file, { tool, name, log, chat, size, busy }) {

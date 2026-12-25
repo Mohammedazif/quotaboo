@@ -57,6 +57,8 @@ const find = (key, config) => list(config).find(a => a.key === key) || null;
 const homeOf = (key, config) => (find(key, config) || {}).home;
 const nameOf = (key, config) => (find(key, config) || AIS[aiOf(key)] || { name: key }).name;
 const accountsOf = (ai, config) => list(config).filter(a => a.ai === ai);
+// Every folder that an AI has or had here, also those of accounts that were removed: each can hold a sign-in and open chats.
+const foldersOf = (ai, config = savedConfig()) => [...new Set([...accountsOf(ai, config).map(a => a.home), ...entries(config).filter(a => aiOf(a.key) === ai && typeof a.home === 'string' && path.isAbsolute(a.home)).map(a => a.home)])];
 
 // What a program needs in its environment to use an account: { variable: folder }, or null for one that must not be there.
 // Never the usual folder by name: Claude Code then looks for its settings and sign-in in another place than without it.
@@ -137,4 +139,4 @@ const unlisted = (config = savedConfig(), env = process.env) => Object.entries(A
   return variable && env[variable] && firstHome(ai, config, env) === env[variable] && !sameFolder(env[variable], usual) && files.some(f => fs.existsSync(path.join(usual, f)));
 }).map(([ai, { variable }]) => ({ ai, home: env[variable] }));
 
-module.exports = { AIS, EXTRA, aiOf, ownOf, plainName, list, find, homeOf, nameOf, accountsOf, change, envOf, inAccount, current, wrongName, wrongFolder, suggestHome, add, rename, remove, unlisted };
+module.exports = { AIS, EXTRA, aiOf, ownOf, plainName, list, find, homeOf, nameOf, accountsOf, foldersOf, change, envOf, inAccount, current, wrongName, wrongFolder, suggestHome, add, rename, remove, unlisted };

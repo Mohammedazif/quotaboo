@@ -4,6 +4,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const accounts = require('./accounts.js');
 
 const HOME = os.homedir();
 const DATA = process.env.QUOTABOO_DATA_DIR || path.join(HOME, '.local', 'share', 'quotaboo');
@@ -14,43 +15,42 @@ const EXTENSIONS = ['.vscode', '.cursor'].map(d => path.join(HOME, d, 'extension
 
 const TOOLS = {
   claude: {
-    home: process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude'),
     temp: ['cache', 'shell-snapshots', 'session-env', 'debug', 'paste-cache'],
     chats: ['projects', 'file-history', 'history.jsonl', 'sessions', 'todos', 'plans'],
     programs: [],
     caches: ['claude', 'claude-cli-nodejs'],
-    versions: [path.join(HOME, '.local', 'share', 'claude', 'versions')],
+    versions: () => [path.join(HOME, '.local', 'share', 'claude', 'versions')],
     extension: /^anthropic\./i,
   },
   codex: {
-    home: process.env.CODEX_HOME || path.join(HOME, '.codex'),
     temp: ['.tmp', 'tmp', 'cache'],
     chats: ['sessions', 'archived_sessions', 'generated_images', 'history.jsonl', 'session_index.jsonl', /^thread_history/],
     programs: ['packages'],
     caches: ['codex'],
-    versions: [path.join(process.env.CODEX_HOME || path.join(HOME, '.codex'), 'packages', 'standalone', 'releases')],
+    versions: homes => homes.map(h => path.join(h, 'packages', 'standalone', 'releases')),
     extension: /^openai\./i,
   },
   grok: {
-    home: process.env.GROK_HOME || path.join(HOME, '.grok'),
     temp: ['marketplace-cache'],
     chats: ['sessions', 'agent-host'],
     programs: ['downloads', 'bundled', 'vendor'],
     caches: ['grok'],
-    versions: [path.join(process.env.GROK_HOME || path.join(HOME, '.grok'), 'downloads')],
+    versions: homes => homes.map(h => path.join(h, 'downloads')),
     extension: /^xai\./i,
   },
   antigravity: {
-    home: process.env.QUOTABOO_GEMINI_DIR || path.join(HOME, '.gemini'),
     inner: /^antigravity(-|$)/, // folders with a mix of kinds in them
     temp: ['logs', 'log', 'cache', 'crashes', 'cli.log'],
     chats: ['conversations', 'brain', 'media_cas', 'presence', 'annotations', /^conversation_summaries/],
     programs: ['bin', 'builtin', 'updater'],
     caches: ['antigravity'],
-    versions: [],
+    versions: () => [],
     extension: /^google\.google-antigravity-/i,
   },
 };
+
+// Every account has a folder of its own. versionsOf: where the versions of an AI's command-line program are.
+const versionsOf = ai => TOOLS[ai].versions(accounts.accountsOf(ai).map(a => a.home));
 
 const list = dir => { try { return fs.readdirSync(dir); } catch { return []; } };
 const real = file => { try { return fs.realpathSync(file); } catch { return null; } };
@@ -87,20 +87,28 @@ function measure(bins = {}) {
     for (const name of list(tmp)) if (new RegExp(`^${id}(-|$)`).test(name)) { const n = size(path.join(tmp, name)); sum.temp += n; named += n; }
     for (const name of t.caches) sum.temp += size(path.join(HOME, '.cache', name));
     const current = bins[id] && real(bins[id]);
-    for (const dir of t.versions) {
+    // Of two folders that are the same, or one inside the other, only the outer one is added up.
+    const all = accounts.accountsOf(id).map(a => ({ ...a, at: real(a.home) || a.home }));
+    const homes = all.filter((a, i) => !all.some((o, j) => (o.at === a.at ? j < i : a.at.startsWith(o.at + path.sep))));
+    const by = {};
+    for (const dir of t.versions(homes.map(a => a.home))) {
       const names = list(dir);
       const inUse = name => { const p = real(path.join(dir, name)); return p && current && (current === p || current.startsWith(p + path.sep)); };
       const known = names.some(inUse); // without a known current version, nothing is called old
       for (const name of names) sum[known && !inUse(name) ? 'old' : 'programs'] += size(path.join(dir, name));
     }
     for (const dir of EXTENSIONS) for (const name of list(dir)) if (t.extension.test(name)) sum[removed[dir][name] ? 'old' : 'programs'] += size(path.join(dir, name));
-    for (const file of list(t.home).flatMap(n => (t.inner && t.inner.test(n) ? list(path.join(t.home, n)).map(x => path.join(n, x)) : [n]))) {
-      const name = path.basename(file);
-      const kind = ['temp', 'chats', 'programs'].find(k => t[k].some(x => (x instanceof RegExp ? x.test(name) : x === name))) || 'other';
-      sum[kind] += size(path.join(t.home, file));
+    for (const { key, home } of homes) {
+      for (const file of list(home).flatMap(n => (t.inner && t.inner.test(n) ? list(path.join(home, n)).map(x => path.join(n, x)) : [n]))) {
+        const name = path.basename(file);
+        const kind = ['temp', 'chats', 'programs'].find(k => t[k].some(x => (x instanceof RegExp ? x.test(name) : x === name))) || 'other';
+        const n = size(path.join(home, file));
+        sum[kind] += n;
+        by[key] = (by[key] || 0) + n;
+      }
     }
     const total = Object.values(sum).reduce((a, b) => a + b, 0);
-    if (total) tools[id] = { ...sum, total };
+    if (total) tools[id] = { ...sum, total, ...(all.length > 1 ? { accounts: by } : {}) }; // accounts: what is in each one's own folder
   }
   let disk = null;
   try {
@@ -126,4 +134,4 @@ function storage(bins, force) {
   return now;
 }
 
-module.exports = { TOOLS, FILE, measure, storage };
+module.exports = { TOOLS, versionsOf, FILE, measure, storage };

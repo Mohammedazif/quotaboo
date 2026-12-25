@@ -4,6 +4,7 @@
 // folder or project names, and no messages. Files of the others are only read, and nothing in them is trusted.
 const fs = require('fs');
 const path = require('path');
+const { aiOf } = require('./accounts.js');
 
 const FILE = /^quotaboo-usage-([0-9a-f]{16})\.json$/;
 const AIS = ['claude', 'codex', 'grok', 'antigravity'];
@@ -22,15 +23,28 @@ const add = (o, [input, cached, output]) => { o.input += input; o.cached += cach
 const fileOf = s => path.join(s.folder, `quotaboo-usage-${s.id}.json`);
 const valid = s => Boolean(s) && typeof s.folder === 'string' && path.isAbsolute(s.folder) && /^[0-9a-f]{16}$/.test(s.id);
 
+// The accounts of one AI, the first one first.
+const accountsIn = (tools, ai) => Object.entries(tools).filter(([key]) => aiOf(key) === ai).sort(([a], [b]) => (a < b ? -1 : 1)).map(([, t]) => t);
+const limitsOf = t => ({ limitsAt: t.limitsAt || null, limits: t.limits.filter(l => l.main && l.resetsAt && !l.expired).map(l => ({ label: l.label, percent: l.percent, minutes: l.minutes, resetsAt: l.resetsAt })) });
+// The same day or model of several accounts, added up.
+function together(rows) {
+  const out = new Map();
+  for (const [k, n] of rows) out.set(k, out.has(k) ? out.get(k).map((x, i) => x + n[i]) : n);
+  return Object.fromEntries(out);
+}
+
 // What this computer shares. Made before readings of the others are taken over, so nothing goes around in circles.
+// An AI's accounts are one total, because another computer can have others. `more` has the limits of all but the first.
 function record(s, tools, now = Date.now()) {
   const out = {};
   for (const id of AIS) {
-    const t = tools[id];
-    if (!t || !used(t.all)) continue;
+    const all = accountsIn(tools, id);
+    const [t, ...rest] = all;
+    if (!t || !all.some(x => used(x.all))) continue;
+    const more = rest.map(x => ({ plan: x.plan || '', ...limitsOf(x) })).filter(x => x.limits.length);
     out[id] = {
-      plan: t.plan || '', all: used(t.all), days: Object.fromEntries(t.daily.filter(used).map(d => [d.date, listOf(d)])), models: Object.fromEntries(Object.entries(t.models).map(([m, u]) => [m, listOf(u)])),
-      limitsAt: t.limitsAt || null, limits: t.limits.filter(l => l.main && l.resetsAt && !l.expired).map(l => ({ label: l.label, percent: l.percent, minutes: l.minutes, resetsAt: l.resetsAt })),
+      plan: t.plan || '', all: all.reduce((n, x) => n + used(x.all), 0), days: together(all.flatMap(x => x.daily.filter(used).map(d => [d.date, listOf(d)]))), models: together(all.flatMap(x => Object.entries(x.models).map(([m, u]) => [m, listOf(u)]))),
+      ...limitsOf(t), ...(more.length ? { more } : {}),
     };
   }
   return { quotaboo: 'usage', version: 1, name: s.name, at: now, tools: out };
@@ -45,12 +59,18 @@ function parse(text, now) {
     const t = Object.hasOwn(r.tools, id) && r.tools[id];
     if (!t || typeof t !== 'object') continue;
     const rows = (o, key, most) => Object.entries(o && typeof o === 'object' ? o : {}).filter(([k]) => key.test(k)).slice(0, most).map(([k, v]) => [k, three(v)]);
-    const at = Date.parse(t.limitsAt);
+    const reading = x => {
+      const at = Date.parse(x.limitsAt);
+      return {
+        limitsAt: at <= now + 60e3 ? at : 0, // a clock that runs ahead would win every time
+        limits: (Array.isArray(x.limits) ? x.limits.slice(0, 10) : []).filter(l => l && typeof l.label === 'string' && Number.isFinite(l.percent) && l.percent >= 0 && l.percent <= 100 && Number.isFinite(l.resetsAt) && Number.isFinite(l.minutes))
+          .map(({ label, percent, minutes, resetsAt }) => ({ label, percent, minutes, resetsAt })),
+      };
+    };
+    const more = (Array.isArray(t.more) ? t.more.slice(0, 8) : []).filter(x => x && typeof x === 'object').map(x => ({ plan: plainText(x.plan, 40), ...reading(x) }));
     tools[id] = {
       plan: plainText(t.plan, 40), all: count(t.all), days: rows(t.days, /^\d{4}-\d\d-\d\d$/, 40), models: rows(t.models, /^[\w .:/()@+-]{1,80}$/, 60),
-      limitsAt: at <= now + 60e3 ? at : 0, // a clock that runs ahead would win every time
-      limits: (Array.isArray(t.limits) ? t.limits.slice(0, 10) : []).filter(l => l && typeof l.label === 'string' && Number.isFinite(l.percent) && l.percent >= 0 && l.percent <= 100 && Number.isFinite(l.resetsAt) && Number.isFinite(l.minutes))
-        .map(({ label, percent, minutes, resetsAt }) => ({ label, percent, minutes, resetsAt })),
+      ...reading(t), ...(more.length ? { more } : {}),
     };
   }
   return { name: plainText(r.name, 40) || 'Computer', at: Math.min(r.at, now), tools };
@@ -87,15 +107,14 @@ function write(s, mine, now = Date.now()) {
 }
 
 // A limit belongs to an account. A newer reading from another computer counts only when it is clearly the same one: the
-// same plan, and every main limit there with the same reset time.
+// same plan, and every main limit there with the same reset time. The accounts can be in another order there.
 function newerLimits(tools, others) {
   for (const [id, t] of Object.entries(tools)) {
     const main = t.limits.filter(l => l.main && !l.expired);
     if (!main.length || !t.plan || main.some(l => !l.resetsAt)) continue;
     let at = Date.parse(t.limitsAt);
-    for (const o of others) {
-      const r = o.tools[id];
-      if (!r || !(r.limitsAt > at) || r.plan.toLowerCase() !== t.plan.toLowerCase()) continue;
+    for (const [o, r] of others.flatMap(x => { const there = x.tools[aiOf(id)]; return there ? [there, ...(there.more || [])].map(y => [x, y]) : []; })) {
+      if (!(r.limitsAt > at) || r.plan.toLowerCase() !== t.plan.toLowerCase()) continue;
       const pairs = main.map(l => [l, r.limits.find(x => x.label === l.label && x.minutes === l.minutes && Math.abs(x.resetsAt - l.resetsAt) <= 120e3)]);
       if (!pairs.every(([l, x]) => x && x.percent >= l.percent)) continue;
       for (const [l, x] of pairs) if (x.percent !== l.percent) { l.percent = x.percent; delete l.exact; }
@@ -105,9 +124,11 @@ function newerLimits(tools, others) {
   }
 }
 
-// What the dashboard shows of the others: their days in the same order as this computer's.
+// What the dashboard shows of the others: their days in the same order as this computer's. By AI, so it goes with the first
+// account in use here and counts once.
 function shown(others, tools, label) {
-  return others.map(o => ({ name: o.name, at: o.at, label: label(o.at), tools: Object.fromEntries(Object.entries(o.tools).filter(([id]) => tools[id]).map(([id, r]) => {
+  return others.map(o => ({ name: o.name, at: o.at, label: label(o.at), tools: Object.fromEntries(Object.entries(o.tools).filter(([ai]) => tools[ai]).map(([ai, r]) => {
+    const id = Object.keys(tools).find(k => aiOf(k) === ai && !tools[k].dormant) || ai;
     const daily = tools[id].daily.map(() => zero());
     const place = new Map(tools[id].daily.map((d, i) => [d.date, i]));
     for (const [date, n] of r.days) if (place.has(date)) add(daily[place.get(date)], n);
@@ -122,6 +143,7 @@ function exchange(s, tools, now = Date.now()) {
   let others = [], error = null;
   try { others = read(s, now); write(s, mine, now); } catch (e) { error = e.code === 'ENOENT' ? `The folder ${s.folder} is missing.` : e.message; }
   newerLimits(tools, others);
+  // all: how much one AI was used there, in any account.
   return { others, error, all: id => others.reduce((n, o) => n + (o.tools[id]?.all || 0), 0) };
 }
 

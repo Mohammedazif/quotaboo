@@ -1496,11 +1496,11 @@ async function collect({ force = false, showProgress = false } = {}) {
   }
   const autoCompact = compacting.status();
   for (const [id, a] of Object.entries(autoCompact)) a.savings = insights.savings(state.files, id, a.at === null ? null : a.since);
-  if (autoCompact.grok) {
+  for (const [id, a] of Object.entries(autoCompact).filter(([k]) => aiOf(k) === 'grok')) {
     // Grok takes a percentage of what its model can hold, so 200K tokens depends on the model used last.
-    const newest = Object.entries(state.files).filter(([k, st]) => k.startsWith('grok:') && st.ctxMax && st.last).sort(([, a], [, b]) => Math.max(...Object.values(b.last)) - Math.max(...Object.values(a.last)))[0];
-    autoCompact.grok.max = newest ? newest[1].ctxMax : 500e3;
-    autoCompact.grok.suggest = Math.max(20, Math.min(95, Math.round(200e3 / autoCompact.grok.max * 100)));
+    const newest = Object.entries(state.files).filter(([k, st]) => k.startsWith(`${id}:`) && st.ctxMax && st.last).sort(([, x], [, y]) => Math.max(...Object.values(y.last)) - Math.max(...Object.values(x.last)))[0];
+    a.max = newest ? newest[1].ctxMax : 500e3;
+    a.suggest = Math.max(20, Math.min(95, Math.round(200e3 / a.max * 100)));
   }
   const sessions = openSessions(state, gemini);
   markWorking(folders, sessions);
@@ -1541,7 +1541,7 @@ async function collect({ force = false, showProgress = false } = {}) {
   return result;
 }
 
-module.exports = { slim, STATE, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv, claudeWindow, limitName, markWorking, aged, scanLogs };
+module.exports = { slim, STATE, markOf, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv, claudeWindow, limitName, markWorking, aged, scanLogs };
 if (require.main === module) {
   const has = f => process.argv.includes(f);
   const kept = readJson(LATEST, null);

@@ -661,7 +661,8 @@ function activate(context) {
       const into = chosen.map(p => ({ project: p.project, folder: p.home ? os.homedir() : direct ? picked : where.files && p.files ? free(p.name) : path.join(picked, p.name) }));
       const r = await transfer('Importing…', { import: { file: file[0].fsPath, into, files: Boolean(where.files) } }, password);
       found = [...r.chats, ...found];
-      const next = await vscode.window.showInformationMessage(`Imported ${one ? '' : `${chosen.length} projects: `}${both({ chats: r.chats.length, files: r.files })}.${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}`, ...(r.chats.length ? ['Open a chat'] : []), 'Open folder');
+      const moved = r.chats.filter(c => c.away).length;
+      const next = await vscode.window.showInformationMessage(`Imported ${one ? '' : `${chosen.length} projects: `}${both({ chats: r.chats.length, files: r.files })}.${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}${moved ? ` ${plural(moved, 'chat')} came from another account and ${moved === 1 ? 'is' : 'are'} now in your first one.` : ''}`, ...(r.chats.length ? ['Open a chat'] : []), 'Open folder');
       if (next === 'Open folder') {
         const dir = r.folders.length === 1 ? { path: r.folders[0] } : await vscode.window.showQuickPick(r.folders.map(f => ({ label: path.basename(f), description: f, path: f })), { title: 'Select a folder to open' });
         if (dir) vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(dir.path), { forceNewWindow: true });
@@ -697,7 +698,7 @@ function activate(context) {
 
   // Hides a free reset and stops its reminders.
   async function resetUsed(key) {
-    if (!/^[a-z]+-reset-\d+$/.test(key)) return;
+    if (!/^[a-z]+(-[2-9])?-reset-\d+$/.test(key)) return;
     fs.mkdirSync(path.join(DATA_DIR, 'reminders'), { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(DATA_DIR, 'reminders', `${key}-used`), '');
     await running;
@@ -785,6 +786,7 @@ function activate(context) {
     if (await vscode.window.showWarningMessage(`Remove ${a.name} from QuotaBoo?`, { modal: true, detail: `Its sign-in, settings and chats stay in ${tidy(a.home)}. Add that folder again to get its totals back.` }, 'Remove') !== 'Remove') return;
     // The add-on in it would go on as if it were the first account's.
     if (data && data.setup[key]) try { await run('claude-code/setup.js', [`--only=${key}`, '--remove']); } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: the add-on is still in ${a.name}: ${e.message}`); return; }
+    if (data?.autoCompact[key] && data.autoCompact[key].at !== null) try { setCompact(key, null); } catch { /* it only changes when the AI shortens chats */ }
     changeConfig(c => accounts.remove(c, key));
     saveConfig(() => {});
   }

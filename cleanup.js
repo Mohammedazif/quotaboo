@@ -7,8 +7,9 @@ const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { DIRS, alive, dayTime, findBin, readJson } = require('./collector.js');
-const { TOOLS, FILE: SIZES } = require('./storage.js');
+const { alive, dayTime, findBin, readJson } = require('./collector.js');
+const { TOOLS, versionsOf, FILE: SIZES } = require('./storage.js');
+const accounts = require('./accounts.js');
 
 const HOME = os.homedir();
 const SMALL = 1024 ** 2; // smaller things aren't worth a line
@@ -89,10 +90,10 @@ function windows(programs) {
 function oldVersions(items, programs, hosts) {
   const commands = ['.local/bin', '.grok/bin', '.codex/bin', 'bin'].map(d => path.join(HOME, d)).concat('/usr/local/bin')
     .flatMap(d => list(d).map(n => real(path.join(d, n)))).filter(Boolean);
-  for (const [tool, t] of Object.entries(TOOLS)) {
+  for (const tool of Object.keys(TOOLS)) {
     const bin = findBin(tool);
     const current = bin && real(bin);
-    for (const dir of t.versions) {
+    for (const dir of versionsOf(tool)) {
       const names = list(dir).filter(n => { try { return !fs.lstatSync(path.join(dir, n)).isSymbolicLink(); } catch { return false; } });
       const mine = n => { const p = real(path.join(dir, n)); return p && current && inside(current, p); };
       if (!names.some(mine)) continue; // the version in use isn't known, so nothing can be called old
@@ -134,21 +135,24 @@ function chatTitle(file) {
 }
 
 function claudeTemp(items) {
-  const projects = path.join(DIRS.claude, 'projects');
+  // Of every account, also a removed one: its chats can still be open.
+  const homes = accounts.foldersOf('claude');
+  const projects = homes.map(h => path.join(h, 'projects'));
   const logs = new Map();
-  for (const p of list(projects)) for (const f of list(path.join(projects, p))) if (f.endsWith('.jsonl')) logs.set(f.slice(0, -6), path.join(projects, p, f));
+  for (const dir of projects) for (const p of list(dir)) for (const f of list(path.join(dir, p))) if (f.endsWith('.jsonl') && !logs.has(f.slice(0, -6))) logs.set(f.slice(0, -6), path.join(dir, p, f));
   const open = new Map();
-  for (const f of list(path.join(DIRS.claude, 'sessions'))) {
-    const s = /^\d+\.json$/.test(f) && readJson(path.join(DIRS.claude, 'sessions', f), null);
+  for (const h of homes) for (const f of list(path.join(h, 'sessions'))) {
+    const s = /^\d+\.json$/.test(f) && readJson(path.join(h, 'sessions', f), null);
     if (s && alive(s.pid, s.procStart)) open.set(s.sessionId, s);
   }
   // Claude doesn't record whose scratch folder is whose. The chat that mentions a folder most is its owner.
   const mentions = new Map();
   let found = '';
-  try { found = execFileSync('grep', ['-raoE', '--include=*.jsonl', 'claude-[0-9]+/s/[0-9]{6,}', projects], { encoding: 'latin1', maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { found = String(e.stdout || ''); }
+  try { found = execFileSync('grep', ['-raoE', '--include=*.jsonl', 'claude-[0-9]+/s/[0-9]{6,}', ...projects], { encoding: 'latin1', maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { found = String(e.stdout || ''); }
   for (const l of found.split('\n')) {
     const i = l.lastIndexOf(':');
-    const chat = UUID.exec(l.slice(projects.length, i));
+    const dir = projects.find(d => l.startsWith(d + path.sep));
+    const chat = dir && UUID.exec(l.slice(dir.length, i));
     if (!chat) continue;
     const key = l.slice(i + 1);
     if (!mentions.has(key)) mentions.set(key, new Map());
@@ -208,7 +212,9 @@ function allowed(file) {
   const parent = path.dirname(file);
   const name = path.basename(file);
   if (path.resolve(file) !== file || real(parent) !== real(path.resolve(parent)) || fs.lstatSync(file).isSymbolicLink()) return false;
-  if (Object.values(TOOLS).some(t => t.versions.includes(parent))) return /\d|^grok-/.test(name);
+  // Never an account's folder, or one with an account in it.
+  if (Object.keys(TOOLS).some(ai => accounts.foldersOf(ai).some(d => inside(d, file) || inside(real(d) || d, file)))) return false;
+  if (Object.keys(TOOLS).some(ai => versionsOf(ai).includes(parent))) return /\d|^grok-/.test(name);
   if (parent === path.join(HOME, '.vscode', 'extensions')) return Object.values(TOOLS).some(t => t.extension.test(name));
   if (parent === os.tmpdir()) return /^codex-clipboard-.*\.\w+$/.test(name);
   const inTemp = path.relative(os.tmpdir(), file).split(path.sep);

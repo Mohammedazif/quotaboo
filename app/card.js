@@ -24,7 +24,7 @@ function html(origin, { popup } = {}) {
   const space = SPACE[kind];
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src ${origin}"><title>QuotaBoo</title>
 <style>html,body{height:100%}body.${kind}{display:flex;flex-direction:column;margin:0;padding:${EDGE - 1}px;box-sizing:border-box;overflow:hidden;user-select:none;border:1px solid var(--vscode-widget-border);font-size:13px;line-height:${LINE}px;font-variant-numeric:tabular-nums}
-main{flex:1;min-height:0;overflow:auto;padding-top:${space.top}px}section+section{margin-top:${space.card}px}h2{display:flex;align-items:center;gap:8px;margin:0;font-size:13px;line-height:${LINE}px;font-weight:600}.mark{width:10px;height:10px;border-radius:3px}
+main{flex:1;min-height:0;overflow:auto;padding-top:${space.top}px}section+section{margin-top:${space.card}px}h2{display:flex;align-items:center;gap:8px;margin:0;font-size:13px;line-height:${LINE}px;font-weight:600}h2 span:last-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.mark{width:10px;height:10px;border-radius:3px}
 .limit{margin-top:${space.limit}px}.row{display:flex;align-items:baseline;gap:8px;height:${LINE}px;white-space:nowrap}.row>:first-child{flex:1}.row>*{line-height:${LINE}px;overflow:hidden;text-overflow:ellipsis}.row b{flex:none}
 .bar{height:${BAR[kind]}px;margin-top:4px;border-radius:4px;overflow:hidden;background:rgba(128,128,128,.3);forced-color-adjust:none}.bar div{height:100%;border-radius:4px}
 .quiet,#updated{color:var(--vscode-descriptionForeground);font-size:12px}.reset{height:${RESET}px;margin-top:2px;line-height:${RESET}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -61,7 +61,7 @@ function page() {
     document.querySelector('main').replaceChildren(...data.cards.map(c => {
       const mark = el('span', { className: 'mark' });
       mark.style.background = c.color;
-      return el('section', {}, el('h2', {}, mark, el('span', { textContent: c.name })), ...(c.limits.length ? c.limits.map(l => limit(c.name, l)) : [el('div', { className: 'limit quiet', textContent: 'No reading' })]));
+      return el('section', {}, el('h2', {}, mark, el('span', { textContent: c.name })), ...(c.limits.length ? c.limits.map(l => limit(c.name, l)) : [el('div', { className: 'limit quiet', textContent: c.out ? 'Signed out' : 'No reading' })]));
     }));
     const updated = document.querySelector('#updated');
     updated.textContent = data.updated;

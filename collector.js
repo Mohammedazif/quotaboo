@@ -1014,13 +1014,17 @@ function alertWaiting(sessions) {
 }
 
 // Buddy for every choice of AIs, like "claude+grok", because each display shows its own. The widget and panel load him from a file.
+// One for everything, one for each account, and one for every choice of AIs, each with all its accounts. A choice of accounts would
+// make far too many, so those only come without the added accounts that are switched off in the settings.
 function drawBuddy(tools, sessions = [], party = null) {
   const live = Object.keys(tools).filter(id => tools[id].installed && !tools[id].dormant);
+  const aiFor = id => tools[id].ai || id;
+  const ais = [...new Set(live.map(aiFor))];
   const dir = path.join(DIRS.data, 'buddy');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const used = new Set();
   const make = ids => {
-    const m = insights.mood(ids.map(id => tools[id]), settings.warnAt);
+    const m = insights.mood(ids.filter(id => ids.length === 1 || !tools[id].sameAs).map(id => tools[id]), settings.warnAt);
     const active = sessions.filter(s => ids.includes(s.tool));
     if (party && ids.some(id => tools[id].name === party.name) && Date.now() - party.at < 600000) m.mood = 'celebrating';
     else if (active.some(s => s.waiting)) m.mood = 'waiting';
@@ -1033,7 +1037,13 @@ function drawBuddy(tools, sessions = [], party = null) {
     return { ...m, svg, file };
   };
   const out = { all: make(live) };
-  for (let n = 1; n < 2 ** live.length; n++) { const ids = live.filter((_, i) => n & 2 ** i); out[ids.join('+')] = make(ids); }
+  for (const id of live) out[id] = make([id]);
+  for (let n = 1; n < 2 ** ais.length; n++) {
+    const ids = live.filter(id => n & 2 ** ais.indexOf(aiFor(id)));
+    for (const some of [ids, ids.filter(id => aiFor(id) === id || settings['show' + tools[id].own] !== false)]) if (some.length) out[some.join('+')] ||= make(some);
+  }
+  const on = live.filter(id => settings['show' + tools[id].own] !== false); // what the dashboard shows
+  if (on.length) out[on.join('+')] ||= make(on);
   const old = fs.readdirSync(dir).map(n => path.join(dir, n)).filter(f => { try { return !used.has(f) && Date.now() - fs.statSync(f).mtimeMs > 864e5; } catch { return false; } });
   for (const f of old) fs.rmSync(f, { force: true });
   return out;

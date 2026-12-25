@@ -1,39 +1,41 @@
 #!/usr/bin/env node
 'use strict';
 // Adds QuotaBoo's hooks and status line to Claude Code, Codex, Grok and Antigravity, and the /continue-in command to Claude Code.
-// --remove takes them out again. --only=claude, codex, grok or antigravity leaves the others alone. --update changes only the tools
-// that already have them.
+// Each account has a folder of its own, and gets them there.
+// --remove takes them out again. --only=claude, codex, grok or antigravity leaves the others alone, and so does --only=claude-2 for
+// one more account, see accounts.js. --update changes only the accounts that already have them.
 // Everything else in those files is kept, and a copy is saved before any change.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
 const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
-const FILE = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json');
+const shared = f => require(fs.existsSync(path.join(__dirname, f)) ? `./${f}` : `../${f}`);
+const accounts = shared('accounts.js');
 const BIN = path.join(DATA, 'claude-code');
 // Forward slashes work in every shell that Claude Code and Codex use on Windows.
 const slashes = s => s.split(path.sep).join('/');
 const command = f => `node "${slashes(path.join(BIN, f))}"`;
 const ours = c => typeof c === 'string' && slashes(c).includes(slashes(BIN));
 
-const CODEX = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-const GROK = process.env.GROK_HOME || path.join(os.homedir(), '.grok');
-const GROK_HOOKS = path.join(GROK, 'hooks', 'quotaboo.json');
 const GEMINI = process.env.QUOTABOO_GEMINI_DIR || path.join(os.homedir(), '.gemini');
 const GEMINI_HOOKS = path.join(GEMINI, 'config', 'hooks.json');
 const remove = process.argv.includes('--remove');
 const only = (process.argv.find(a => a.startsWith('--only=')) || '').slice(7);
 const has = file => { try { return slashes(fs.readFileSync(file, 'utf8').replace(/\\\\/g, '\\')).includes(slashes(BIN)); } catch { return false; } };
-const wanted = (tool, file) => (!only || only === tool) && (!process.argv.includes('--update') || has(file));
+const read = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
 if (remove && !only) {
-  const { setCompact } = require(fs.existsSync(path.join(__dirname, 'compact.js')) ? './compact.js' : '../compact.js');
-  for (const tool of ['claude', 'codex', 'grok', 'antigravity']) setCompact(tool, null);
+  const { setCompact } = shared('compact.js');
+  let changed = {}; // the sizes from before QuotaBoo changed them
+  try { changed = JSON.parse(read(path.join(DATA, 'config.json'))).compactBefore || {}; } catch { /* nothing was changed */ }
+  for (const { key, first } of accounts.list()) if (first || changed[key]) setCompact(key, null);
 }
 
 // Saves a copy before the first change to a file that isn't ours.
+let account = null; // whose files are changed right now
 function write(file, before, after) {
   if (before !== null) {
-    const copy = path.join(DATA, `${path.basename(path.dirname(file)).replace('.', '')}-${path.basename(file).replace(/(\.\w+)$/, `-${new Date().toISOString().replace(/[:.]/g, '-')}$1`)}`);
+    const copy = path.join(DATA, `${account.first ? '' : `${account.key}-`}${path.basename(path.dirname(file)).replace('.', '')}-${path.basename(file).replace(/(\.\w+)$/, `-${new Date().toISOString().replace(/[:.]/g, '-')}$1`)}`);
     fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
     fs.copyFileSync(file, copy);
     console.log(`${file} updated. The previous version is in ${copy}`);
@@ -41,7 +43,6 @@ function write(file, before, after) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, after);
 }
-const read = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
 
 // Changes our own entries in a JSON file that holds hooks, and nothing else.
 function setHooks(file, argument, events, more = () => {}) {
@@ -65,20 +66,26 @@ function setHooks(file, argument, events, more = () => {}) {
   return true;
 }
 
-if (wanted('claude', FILE)) claude();
-if (fs.existsSync(CODEX) && wanted('codex', path.join(CODEX, 'hooks.json'))) codex();
-if (fs.existsSync(GROK) && wanted('grok', GROK_HOOKS)) grok();
-if (['antigravity', 'antigravity-cli', 'antigravity-ide'].some(d => fs.existsSync(path.join(GEMINI, d))) && wanted('antigravity', GEMINI_HOOKS)) antigravity();
+for (account of accounts.list()) {
+  const { key, ai, home, first } = account;
+  if (only && only !== key) continue;
+  // An account that was only just added has no folder yet.
+  if (!(ai === 'antigravity' ? ['antigravity', 'antigravity-cli', 'antigravity-ide'].some(d => fs.existsSync(path.join(home, d))) : fs.existsSync(home) || (first ? ai === 'claude' : only))) continue;
+  if (process.argv.includes('--update') && !has(path.join(home, { claude: 'settings.json', codex: 'hooks.json', grok: 'hooks/quotaboo.json', antigravity: 'config/hooks.json' }[ai]))) continue;
+  // Its name in the messages, where only one of several can be meant.
+  const name = accounts.accountsOf(ai).length > 1 ? account.name : { claude: 'Claude Code', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' }[ai];
+  ({ claude, codex, grok, antigravity })[ai](home, name);
+}
 
-function claude() {
-if (!setHooks(FILE, '', [['UserPromptSubmit'], ['Stop'], ['PreToolUse', 'AskUserQuestion'], ['Notification', 'permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input']], settings => {
+function claude(home, name) {
+if (!setHooks(path.join(home, 'settings.json'), '', [['UserPromptSubmit'], ['Stop'], ['PreToolUse', 'AskUserQuestion'], ['Notification', 'permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input']], settings => {
   if (remove) { if (settings.statusLine && ours(settings.statusLine.command)) delete settings.statusLine; }
-  else if (settings.statusLine && !ours(settings.statusLine.command)) console.log('You already have a Claude Code status line, so it was left as it is.');
+  else if (settings.statusLine && !ours(settings.statusLine.command)) console.log(`You already have a ${name} status line, so it was left as it is.`);
   else settings.statusLine = { type: 'command', command: command('statusline.js') };
-})) console.log('Claude Code settings are already up to date.');
+})) console.log(`${name} settings are already up to date.`);
 
 // The hook answers this command itself. The text below only reaches Claude if the hook isn't running.
-const COMMAND = path.join(path.dirname(FILE), 'commands', 'continue-in.md');
+const COMMAND = path.join(home, 'commands', 'continue-in.md');
 const TEXT = `---
 description: "Continue this chat in a new one, in Claude, Codex, Grok or Antigravity (QuotaBoo)"
 argument-hint: "[claude|codex|grok|antigravity] [model]"
@@ -94,12 +101,12 @@ else if (existing !== TEXT) { fs.mkdirSync(path.dirname(COMMAND), { recursive: t
 }
 
 // Codex runs new hooks only after you approve them there.
-function codex() {
-  const changed = setHooks(path.join(CODEX, 'hooks.json'), ' codex', [['UserPromptSubmit'], ['Stop'], ['PermissionRequest']]);
-  if (changed && !remove) console.log('Codex shows "Hooks need review" the next time it starts. Approve the three QuotaBoo hooks there, or later with /hooks.');
+function codex(home, name) {
+  const changed = setHooks(path.join(home, 'hooks.json'), ' codex', [['UserPromptSubmit'], ['Stop'], ['PermissionRequest']]);
+  if (changed && !remove) console.log(`${name} shows "Hooks need review" the next time it starts. Approve the three QuotaBoo hooks there, or later with /hooks.`);
 
   // Its status line has a fixed set of items, so this only picks some. One you chose yourself is kept.
-  const file = path.join(CODEX, 'config.toml');
+  const file = path.join(home, 'config.toml');
   const before = read(file);
   const MARK = '# added by QuotaBoo';
   const LINE = `status_line = ["model-with-reasoning", "current-dir", "context-used", "five-hour-limit", "weekly-limit"] ${MARK}`;
@@ -112,14 +119,14 @@ function codex() {
     if (table >= 0) lines.splice(table + 1, 0, LINE);
     else lines.push(...(lines[lines.length - 1] === '' ? [] : ['']), '[tui]', LINE, '');
     write(file, before, lines.join('\n'));
-  } else if (theirs) console.log('Codex: you already have a status line or an unusual [tui] setting, so it was left as it is.');
+  } else if (theirs) console.log(`${name}: you already have a status line or an unusual [tui] setting, so it was left as it is.`);
 }
 
-function grok() {
-  setHooks(GROK_HOOKS, ' grok', [['UserPromptSubmit'], ['Stop'], ['StopCancelled'], ['StopFailure'], ['PreToolUse', 'AskUserQuestion'], ['Notification', 'permission_prompt']]);
+function grok(home, name) {
+  setHooks(path.join(home, 'hooks', 'quotaboo.json'), ' grok', [['UserPromptSubmit'], ['Stop'], ['StopCancelled'], ['StopFailure'], ['PreToolUse', 'AskUserQuestion'], ['Notification', 'permission_prompt']]);
 
   // A status line you chose yourself is kept.
-  const file = path.join(GROK, 'config.toml');
+  const file = path.join(home, 'config.toml');
   const before = read(file);
   const lines = (before || '').split('\n');
   const at = lines.findIndex(l => /^\s*\[\s*ui\s*\.\s*status_line\s*\]/.test(l));
@@ -133,7 +140,7 @@ function grok() {
   } else if (at < 0 && !lines.some(l => /^\s*(ui\s*=|(ui\s*\.\s*)?status_line\s*[.=])/.test(l))) {
     const text = (before || '').replace(/\n*$/, '');
     write(file, before, `${text}${text ? '\n\n' : ''}[ui.status_line]\ntype = "command"\ncommand = ${JSON.stringify(`${command('statusline.js')} grok`)}\nrefresh_interval = 60\n`);
-  } else if (!mine) console.log('Grok: you already have a status line, so it was left as it is.');
+  } else if (!mine) console.log(`${name}: you already have a status line, so it was left as it is.`);
 }
 
 // Antigravity keeps hooks by name, for its app, extension and command line together. The status line is only for the last.

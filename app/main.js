@@ -187,13 +187,15 @@ const ask = (q, check = () => null) => new Promise(done => {
 // ---- The small monitor: what is left, always on top. It shows names of AIs, percentages and times only.
 
 const isPrivate = () => (readJson(path.join(DATA_DIR, 'config.json')) || {}).privacy === true;
-const left = () => ({ ...reading(readJson(path.join(DATA_DIR, 'latest-3.json'))), privacy: isPrivate() });
+const left = () => ({ ...reading(readJson(path.join(DATA_DIR, 'latest-3.json')), Date.now(), isPrivate()), privacy: isPrivate() });
 const zoom = () => (mainPage ? mainPage.win.webContents.getZoomFactor() : 1); // all pages of the app share it
 
 // A small window without a frame that shows card.js and keeps it up to date.
 function cardWindow(options, popup, on) {
   let now = left();
-  const size = () => ({ width: Math.round((popup ? 320 : 250) * zoom()), height: Math.round(card.height(now, { popup }) * zoom()) });
+  // With many accounts it would be higher than the screen. Then it is as high as fits, and scrolls.
+  const room = () => Math.min(...screen.getAllDisplays().map(d => d.workArea.height)) - 16;
+  const size = () => ({ width: Math.round((popup ? 320 : 250) * zoom()), height: Math.min(room(), Math.round(card.height(now, { popup }) * zoom())) });
   const win = newWindow({ ...options, ...size(), frame: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
     ...(WIN || MAC ? {} : { type: 'toolbar' }) }); // Cinnamon lists a normal window, whatever skipTaskbar says
   const { id } = win.webContents;
@@ -259,7 +261,7 @@ function status() {
   tray.setToolTip(gauge.tooltip(now.cards, now.cards.length ? now.updated : '', { markup: /X-Cinnamon/i.test(process.env.XDG_CURRENT_DESKTOP || '') })); // what is left, like the menu
   const picture = l => { const all = nativeImage.createEmpty(); for (const scaleFactor of [1, 2]) { const n = 16 * scaleFactor; all.addRepresentation({ scaleFactor, width: n, height: n, buffer: gauge.pixels(l, n) }); } return all; };
   tray.setContextMenu(Menu.buildFromTemplate([
-    ...now.cards.flatMap(c => (c.limits.length ? c.limits.map(l => ({ label: `${c.name} ${l.short}: ${l.level ? '⚠ ' : ''}${l.left}% left`, icon: picture(l), click: open })) : [{ label: `${c.name}: no reading`, enabled: false }])),
+    ...now.cards.flatMap(c => (c.limits.length ? c.limits.map(l => ({ label: `${c.name} ${l.short}: ${l.level ? '⚠ ' : ''}${l.left}% left`, icon: picture(l), click: open })) : [{ label: `${c.name}: ${c.out ? 'signed out' : 'no reading'}`, enabled: false }])),
     { label: now.updated, enabled: false },
     { type: 'separator' },
     { label: 'Open QuotaBoo', click: open },

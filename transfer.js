@@ -13,6 +13,7 @@ const { pipeline, Readable } = require('stream');
 const { DIRS, STATE, projectOf, readJson, readLines, chatNames, dayTime } = require('./collector.js');
 const { chatOf } = require('./insights.js');
 const antigravity = require('./antigravity.js');
+const grokFiles = require('./grok.js');
 const { allChats, IMPORTED } = require('./search.js');
 const { readChat, notes, hide, findLog, TOOLS } = require('./handoff.js');
 const { newLock, lock, lockOf, unlock } = require('./lock.js');
@@ -37,7 +38,7 @@ const inside = (dir, f) => { const [d, x] = [plain(dir), plain(f)]; return x ===
 
 // The folder a chat began in, from the first part of its log. '' for chats another chat started.
 function folderOf(c) {
-  if (c.tool === 'grok') { const { info } = readJson(path.join(path.dirname(c.file), 'summary.json'), {}); return (info && info.cwd) || ''; }
+  if (c.tool === 'grok') return grokFiles.about(c.id).cwd;
   if (c.tool === 'antigravity') { const a = antigravity.about()[c.id]; return a && !a.sub ? a.cwd : ''; }
   const fd = fs.openSync(c.file, 'r');
   try {
@@ -406,6 +407,10 @@ function restore({ tool, id, log, db, folder, map, name, at, model }) {
     if (dir.length > 200) return null; // Claude Code shortens these in its own way
     target = path.join(DIRS.claude, 'projects', dir, `${to}.jsonl`);
   } else if (tool === 'grok') {
+    // A chat of 2.x is in a database that only Grok can write, so its notes have to do.
+    let first = null;
+    try { readLines(log, 0, l => { first = JSON.parse(l.toString('utf8')); throw new Error('first line only'); }); } catch { /* read */ }
+    if (!first || first.role) return null;
     const dir = encodeURIComponent(real).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
     if (dir.length > 200) return null; // Grok names long folders in its own way
     target = path.join(DIRS.grok, 'sessions', dir, to, 'chat_history.jsonl');

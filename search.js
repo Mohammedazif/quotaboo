@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { DIRS, walk, readJson, dayTime, chatNames } = require('./collector.js');
 const antigravity = require('./antigravity.js');
+const grokFiles = require('./grok.js');
 const { readChat, writeNotes, hide } = require('./handoff.js');
 
 const KEPT = path.join(DIRS.data, 'kept');
@@ -20,7 +21,7 @@ function allChats() {
   return [
     ...from('claude', walk(path.join(DIRS.claude, 'projects'), n => n.endsWith('.jsonl')).filter(f => !f.split(path.sep).includes('subagents')), f => path.basename(f, '.jsonl')),
     ...from('codex', ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), n => n.endsWith('.jsonl'))), f => path.basename(f, '.jsonl').slice(-36)),
-    ...from('grok', walk(path.join(DIRS.grok, 'sessions'), n => n === 'chat_history.jsonl'), f => path.basename(path.dirname(f))),
+    ...from('grok', [...grokFiles.logs().values()], grokFiles.idOf),
     ...from('antigravity', antigravity.transcripts().map(c => c.file), antigravity.idOf),
   ].sort((a, b) => b.at - a.at);
 }

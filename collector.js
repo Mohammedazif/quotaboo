@@ -18,6 +18,7 @@ const { storage } = require('./storage.js');
 const antigravity = require('./antigravity.js');
 const { findBin, launch, notify, alive } = require('./platform.js');
 const sync = require('./sync.js');
+const grokFiles = require('./grok.js');
 
 const HOME = os.homedir();
 const DIRS = {
@@ -29,7 +30,7 @@ const DIRS = {
 };
 const APP = '0.1.0'; // keep in step with package.json
 // Tells apart copies of the same version, so one never shows results that another one worded or counted differently.
-const BUILD = require('crypto').createHash('sha256').update(['collector', 'insights', 'compact', 'storage', 'antigravity', 'activity', 'settings', 'journal', 'notifications'].map(f => fs.readFileSync(path.join(__dirname, `${f}.js`), 'utf8')).join('')).digest('hex').slice(0, 12);
+const BUILD = require('crypto').createHash('sha256').update(['collector', 'insights', 'compact', 'storage', 'antigravity', 'activity', 'settings', 'journal', 'notifications', 'grok'].map(f => fs.readFileSync(path.join(__dirname, `${f}.js`), 'utf8')).join('')).digest('hex').slice(0, 12);
 const VERSION = 7;
 // How far each log was read. An older version, still running in a window that wasn't reloaded, has a file of its own: it
 // would move this one on without counting what the chats did.
@@ -290,9 +291,8 @@ function scanAntigravity(state) {
 }
 
 // Grok writes one line of totals per turn, which can hold many replies.
-function grokChat(d, dir, mtime) {
+function grokChat(d, dir, mtime, about = readJson(path.join(dir, 'summary.json'), {})) {
   const st = { mtime, rows: {}, detail: true };
-  const about = readJson(path.join(dir, 'summary.json'), {});
   const { cwd } = about.info || {};
   if (cwd) st.cwd = cwd;
   if (about.session_kind === 'subagent') st.sub = true;
@@ -375,7 +375,16 @@ function scanGrok(state) {
     follow(st, path.join(dir, 'events.jsonl'), l => { if (!l.includes('"phase_changed"')) activity.event(st, 'grok', parse(l)); });
     follow(st, path.join(dir, 'chat_history.jsonl'), l => activity.history(st, parse(slim(l))));
   }
-  // Grok writes its plan limit to its own log whenever it checks it.
+  // 2.x has a folder of its own. A chat in both gets an entry for each, because its turns are in two lists.
+  for (const { id, dir } of grokFiles.hostChats()) {
+    let mtime = 0;
+    try { mtime = fs.statSync(path.join(dir, 'usage.json')).mtimeMs; } catch { continue; } // nothing was used yet
+    const key = `grok:agent-host/${id}`;
+    if (state.files[key] && state.files[key].mtime === mtime) continue;
+    const d = readJson(path.join(dir, 'usage.json'), null);
+    if (d) state.files[key] = grokChat({ ...d, turns: grokFiles.turnsOf(d, id) }, dir, mtime, { info: { cwd: grokFiles.about(id).cwd } });
+  }
+  // Grok 1.x writes its plan limit to its own log whenever it checks it.
   const log = path.join(DIRS.grok, 'logs', 'unified.jsonl');
   try {
     const size = fs.statSync(log).size;
@@ -460,6 +469,18 @@ function checkCodex() {
     send({ id: 0, method: 'initialize', params: { clientInfo: { name: 'quotaboo', version: APP } } });
     send({ method: 'initialized' });
     send({ id: 1, method: 'account/rateLimits/read' });
+  });
+}
+
+// Grok's own usage command, which 2.x has. It makes no model call, so it uses no tokens.
+function checkGrok() {
+  const bin = findBin('grok');
+  if (!bin) return Promise.reject(new Error('grok command not found'));
+  return new Promise((resolve, reject) => {
+    const child = execFile(...launch(bin, ['usage', '--json'], { cwd: DIRS.data, env: { ...process.env, QUOTABOO_CHECK: '1', GROK_DISABLE_AUTOUPDATER: '1' }, timeout: 45e3, maxBuffer: 1 << 20 }), (err, stdout) => {
+      try { resolve(grokFiles.parseUsage(stdout)); } catch (e) { reject(e); }
+    });
+    child.stdin.end();
   });
 }
 
@@ -1020,6 +1041,7 @@ function chatNames(state = readJson(path.join(DIRS.data, STATE), { files: {} }))
   for (const [k, st] of Object.entries(state.files)) if (st.name) names[insights.chatOf(k)] = st.name;
   for (const f of walk(path.join(DIRS.claude, 'sessions'), n => /^\d+\.json$/.test(n))) { const s = readJson(f, {}); if (s.name) names[s.sessionId] = s.name; }
   for (const f of walk(path.join(DIRS.grok, 'sessions'), n => n === 'summary.json')) { const d = readJson(f, {}); const s = d.generated_title || d.session_summary; if (s) names[path.basename(path.dirname(f))] = String(s).slice(0, 120); }
+  for (const { id, dir } of grokFiles.hostChats()) { const { name } = grokFiles.metaOf(dir); if (name) names[id] = name.slice(0, 120); }
   return names;
 }
 
@@ -1129,6 +1151,7 @@ function openSessions(state, gemini = {}) {
     }
   }
 
+  const listed = new Set();
   const grok = readJson(path.join(DIRS.grok, 'active_sessions.json'), []);
   for (const s of Array.isArray(grok) ? grok : []) {
     if (!alive(s.pid, s.pid_start)) continue;
@@ -1141,8 +1164,23 @@ function openSessions(state, gemini = {}) {
     const running = st && st.activity ? Boolean(st.activity.start) : Boolean(seen) && seen.type !== 'turn_ended';
     const asks = running && seen && (seen.type === 'permission_requested' || (seen.type === 'tool_started' && /^ask_?user/i.test(seen.tool_name)));
     const step = seen ? Date.parse(seen.ts) : 0;
-    push(s.session_id, 'grok', about.generated_title || about.session_summary, s.cwd, { running, step, waiting: asks && step }, latest(st) || Date.parse(s.opened_at),
+    listed.add(s.session_id);
+    push(s.session_id, 'grok', about.generated_title || about.session_summary || grokFiles.about(s.session_id).name, s.cwd, { running, step, waiting: asks && step }, latest(st) || Date.parse(s.opened_at),
       { ctx: size.contextTokensUsed, ctxMax: size.contextWindowTokens, last: st && st.last }, s.pid);
+  }
+
+  // 2.x doesn't say which chats are open, so those used in the last half hour count. A turn is noted when it has ended, so
+  // messages that are newer than the last one belong to a reply that is still being written.
+  const messages = grokFiles.isNew() ? grokFiles.logs() : new Map();
+  for (const { id, dir } of grokFiles.hostChats()) {
+    if (listed.has(id)) continue;
+    const st = state.files[`grok:agent-host/${id}`];
+    const { name, cwd } = grokFiles.about(id);
+    let step = 0;
+    try { step = fs.statSync(messages.get(id)).mtimeMs; } catch { /* no messages kept */ }
+    if (Date.now() - Math.max(latest(st), step) > 30 * 60e3) continue;
+    const seen = step ? lastEvent(messages.get(id)) : null;
+    push(id, 'grok', name, cwd || (st && st.cwd), { running: step > latest(st) + 10e3 && !(seen && seen.type === 'turn_ended'), step }, Math.max(latest(st), step), st);
   }
 
   // Antigravity opens its latest chats again by itself, so one that hasn't been used for a day is left out.
@@ -1273,6 +1311,8 @@ async function collect({ force = false, showProgress = false } = {}) {
 
   const geminiPending = antigravity.installed() ? cachedCheck('antigravity', force, checkAntigravity) : null;
 
+  const grokPending = grokFiles.isNew() ? cachedCheck('grok', force, checkGrok) : null;
+
   const isJsonl = n => n.endsWith('.jsonl');
   const claudeRoot = path.join(DIRS.claude, 'projects');
   const kept = [['claude', walk(claudeRoot, isJsonl), f => path.relative(claudeRoot, f).split(path.sep).join('/'), claudeLine],
@@ -1310,8 +1350,11 @@ async function collect({ force = false, showProgress = false } = {}) {
     if (c.windows) Object.assign(tools.codex, { plan: c.plan, limitsAt: c.at, limits: c.windows.map(w => codexWindow(w, c.at)) });
     Object.assign(tools.codex, { limitsError: live.error, extras: codexExtras(live), planEnds: codexPlanEnd() });
   }
-  if (state.grokLimits) {
-    const g = state.grokLimits;
+  // The newest reading counts: from the log of 1.x, or the answer of 2.x.
+  const grokLive = grokPending && await grokPending;
+  if (grokLive) tools.grok.limitsError = grokLive.error;
+  if (state.grokLimits || (grokLive && grokLive.end)) {
+    const g = grokLive && grokLive.end && !(state.grokLimits && Date.parse(state.grokLimits.at) > Date.parse(grokLive.at)) ? grokLive : state.grokLimits;
     const resetsAt = Date.parse(g.end);
     Object.assign(tools.grok, { plan: g.plan, limitsAt: g.at, extras: typeof g.credits === 'number' ? [{ label: 'Credits', value: g.credits ? 'available, see /usage in Grok' : 'none', none: !g.credits }] : [], limits: [{ label: g.weekly ? 'Week' : 'Month', main: true, percent: g.percent, minutes: g.weekly ? 10080 : (g.start && Math.round((resetsAt - Date.parse(g.start)) / 60e3)) || MONTH, resetsAt, expired: resetsAt < now }] });
   }

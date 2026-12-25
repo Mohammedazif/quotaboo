@@ -10,7 +10,6 @@ const shared = f => require(fs.existsSync(path.join(__dirname, f)) ? `./${f}` : 
 const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const CODEX = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-const GROK = process.env.GROK_HOME || path.join(os.homedir(), '.grok');
 const TOOL = ['codex', 'grok', 'antigravity'].includes(process.argv[2]) ? process.argv[2] : 'claude';
 const NAME = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' }[TOOL];
 const TURNS = path.join(DATA, 'turns');
@@ -28,14 +27,7 @@ function sessionName(id) {
     try { for (const l of fs.readFileSync(path.join(CODEX, 'session_index.jsonl'), 'utf8').split('\n')) if (l.includes(id)) name = JSON.parse(l).thread_name || name; } catch { /* unnamed */ }
     return name;
   }
-  if (TOOL === 'grok') {
-    const chats = path.join(GROK, 'sessions');
-    for (const f of fs.existsSync(chats) ? fs.readdirSync(chats) : []) {
-      const s = readJson(path.join(chats, f, String(id), 'summary.json'), null);
-      if (s) return s.generated_title || s.session_summary || null;
-    }
-    return null;
-  }
+  if (TOOL === 'grok') return shared('grok.js').about(String(id)).name || null;
   const dir = path.join(CLAUDE, 'sessions');
   for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
     const s = readJson(path.join(dir, f), {});

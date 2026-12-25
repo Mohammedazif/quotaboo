@@ -22,7 +22,7 @@ const sync = require('./sync.js');
 const REFRESH_MS = 60e3;
 const DATA_DIR = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
 // What the add-ons need side by side: the scripts that the AIs start, and everything those load.
-const ADD_ON = ['activity.js', 'antigravity.js', 'collector.js', 'compact.js', 'handoff.js', 'insights.js', 'journal.js', 'notifications.js', 'platform.js', 'search.js', 'settings.js', 'storage.js', 'sync.js',
+const ADD_ON = ['activity.js', 'antigravity.js', 'collector.js', 'compact.js', 'grok.js', 'handoff.js', 'insights.js', 'journal.js', 'notifications.js', 'platform.js', 'search.js', 'settings.js', 'storage.js', 'sync.js',
   'media/logo.png', 'claude-code/hook.js', 'claude-code/setup.js', 'claude-code/statusline.js'];
 
 function activate(context) {

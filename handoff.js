@@ -10,6 +10,7 @@ const net = require('net');
 const { execFile } = require('child_process');
 const { readSettings } = require('./settings.js');
 const { DIRS, walk, readLines, readJson, dayTime } = require('./collector.js');
+const grokFiles = require('./grok.js');
 const antigravity = require('./antigravity.js');
 const { WIN, findBin, launch, ancestors, socketOf, quote, callOf, openTerminal } = require('./platform.js');
 const { variable, VARIABLE } = require('./compact.js');
@@ -102,12 +103,20 @@ function readCodex(file, r) {
 }
 
 function readGrok(file, r) {
-  const { info } = readJson(path.join(path.dirname(file), 'summary.json'), {});
-  r.chat.cwd = (info && info.cwd) || '';
+  r.chat.cwd = grokFiles.about(grokFiles.idOf(file)).cwd;
   readLines(file, r.offset, line => {
     const d = parse(line);
     if (!d) return;
-    if (d.type === 'user' && !d.synthetic_reason) {
+    // 2.x: { role, message }, with the calls among the texts.
+    const said = d.message && Array.isArray(d.message.content) && d.message.content;
+    if (said && d.role === 'user') {
+      const t = textOf(said);
+      const q = /<user_query>([\s\S]*?)<\/user_query>/.exec(t);
+      if (q || !/^\s*<\w+/.test(t)) r.ask(q ? q[1] : t);
+    } else if (said && d.role === 'assistant') {
+      r.say(textOf(said));
+      for (const c of said) if (c && c.type === 'tool_use' && /write|edit|replace|patch/i.test(c.name)) r.file(c.input && (c.input.path || c.input.file_path || c.input.target_file));
+    } else if (d.type === 'user' && !d.synthetic_reason) {
       const t = textOf(d.content);
       const q = /<user_query>([\s\S]*?)<\/user_query>/.exec(t);
       if (q || !/^\s*<\w+/.test(t)) r.ask(q ? q[1] : t);
@@ -143,7 +152,7 @@ function findLog(tool, id) {
   if (!/^[\w-]{8,}$/.test(id)) return null;
   if (tool === 'claude') return walk(path.join(DIRS.claude, 'projects'), n => n === `${id}.jsonl`)[0];
   if (tool === 'codex') return ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), n => n.endsWith(`${id}.jsonl`)))[0];
-  if (tool === 'grok') return walk(path.join(DIRS.grok, 'sessions'), n => n === 'chat_history.jsonl').find(f => path.basename(path.dirname(f)) === id);
+  if (tool === 'grok') return grokFiles.logs().get(id);
   if (tool === 'antigravity') return (antigravity.transcripts().find(c => c.id === id) || {}).file;
   return null;
 }

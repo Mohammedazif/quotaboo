@@ -1,0 +1,167 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const { SOURCE, root, linux, put, lines, readJson, envOf, sent, collectIn } = require('./helpers.js');
+const accounts = require('../accounts.js');
+
+const h = 3600e3;
+const now = Date.parse('2026-12-09T10:00:00Z');
+const ago = hours => new Date(now - hours * h).toISOString();
+const reply = (id, hours, output, more = {}) => ({ type: 'assistant', timestamp: ago(hours), cwd: '/srv/boat', message: { id, model: 'opus', usage: { input_tokens: 100, output_tokens: output } }, ...more });
+const codexLog = (name, hours, input, used) => lines([{ type: 'session_meta', payload: { cwd: '/srv/boat' } }, { type: 'turn_context', payload: { model: 'luna', cwd: '/srv/boat' } },
+  { timestamp: ago(hours), type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: 5 }, total_token_usage: { total_tokens: input + 5 } },
+    rate_limits: { limit_id: 'codex', plan_type: 'plus', primary: { used_percent: used, window_minutes: 10080, resets_at: (now + 48 * h) / 1000 } } } }]);
+const turn = (hours, input) => ({ endedAt: ago(hours), inputTokens: input, outputTokens: 10, modelCalls: 1, modelUsage: { 'grok-4': { inputTokens: input, outputTokens: 10, modelCalls: 1 } } });
+const ID = n => `${String(n).repeat(8)}-1111-4111-8111-111111111111`;
+const total = t => t.all.input + t.all.cached + t.all.output;
+
+// A home with a second account for three AIs.
+function two(name) {
+  const dir = `${root}/${name}`;
+  const work = ai => `${dir}/${ai}-work`;
+  put(`${dir}/data/config.json`, JSON.stringify({ accounts: [{ key: 'claude', name: 'Own' }, { key: 'claude-2', name: 'Work', home: work('claude') }, { key: 'codex-2', name: 'Work', home: work('codex') }, { key: 'grok-2', name: 'Work', home: work('grok') }] }));
+  for (const ai of ['claude', 'codex', 'grok']) for (const d of [`${dir}/${ai}`, work(ai)]) fs.mkdirSync(d, { recursive: true });
+  return { dir, work };
+}
+const limits = (percent, who) => ({ at: ago(0.01), plan: 'pro', who, limits: [{ label: 'session', percent, resetText: '11pm' }] });
+const tried = (dir, all) => { for (const [key, v] of Object.entries(all)) put(`${dir}/data/${key}-limits.json`, JSON.stringify({ tried: now, ...v })); };
+
+test('accounts: each has its own limits, tokens and name', () => {
+  const { dir, work } = two('own');
+  put(`${dir}/claude/projects/p/${ID(1)}.jsonl`, lines([reply('a', 2, 10)]));
+  put(`${work('claude')}/projects/p/${ID(2)}.jsonl`, lines([reply('b', 1, 1000)]));
+  put(`${dir}/codex/sessions/rollout-1-${ID(3)}.jsonl`, codexLog('x', 3, 200, 10));
+  put(`${work('codex')}/sessions/rollout-1-${ID(4)}.jsonl`, codexLog('y', 1, 3000, 60));
+  put(`${dir}/grok/sessions/f/${ID(5)}/summary.json`, JSON.stringify({ info: { cwd: '/srv/boat' } }));
+  put(`${dir}/grok/sessions/f/${ID(5)}/usage.json`, JSON.stringify({ turns: [turn(2, 40)] }));
+  put(`${work('grok')}/sessions/f/${ID(6)}/summary.json`, JSON.stringify({ info: { cwd: '/srv/boat' } }));
+  put(`${work('grok')}/sessions/f/${ID(6)}/usage.json`, JSON.stringify({ turns: [turn(1, 5000)] }));
+  tried(dir, { 'claude-2': limits(70), 'codex-2': {} });
+  const r = collectIn(dir, { now, limits: { claude: limits(20) } });
+  assert.deepStrictEqual(Object.entries(r.tools).map(([k, t]) => [k, t.name, t.ai, total(t)]), [['claude', 'Claude · Own', 'claude', 110], ['claude-2', 'Claude · Work', 'claude', 1100],
+    ['codex', 'Codex', 'codex', 205], ['codex-2', 'Codex · Work', 'codex', 3005], ['grok', 'Grok', 'grok', 50], ['grok-2', 'Grok · Work', 'grok', 5010], ['antigravity', 'Antigravity', 'antigravity', 0]]);
+  assert.deepStrictEqual(['claude', 'claude-2', 'codex', 'codex-2'].map(k => r.tools[k].limits[0].percent), [20, 70, 10, 60]);
+  assert.deepStrictEqual(Object.keys(r.folders[0].by).sort(), ['claude', 'claude-2', 'codex', 'codex-2', 'grok', 'grok-2']);
+});
+
+test('accounts: a chat that was copied to another account counts once, in both orders and after it grew', () => {
+  const { dir, work } = two('copied');
+  const file = home => `${home}/projects/p/${ID(1)}.jsonl`;
+  const start = [reply('a', 5, 10), reply('b', 4, 20)];
+  put(file(`${dir}/claude`), lines(start));
+  put(file(work('claude')), lines([...start, reply('c', 3, 1000)]));
+  const run = () => { const { tools } = collectIn(dir, { now }); return [total(tools.claude), total(tools['claude-2'])]; };
+  assert.deepStrictEqual(run(), [230, 1100]);
+  fs.appendFileSync(file(work('claude')), lines([reply('d', 2, 5000)]));
+  assert.deepStrictEqual(run(), [230, 6200]);
+  // Back to the first account, under a name that is new there.
+  put(`${work('claude')}/projects/p/${ID(2)}.jsonl`, lines([reply('e', 2, 7)]));
+  run();
+  put(`${dir}/claude/projects/p/${ID(2)}.jsonl`, lines([reply('e', 2, 7), reply('f', 1, 300)]));
+  assert.deepStrictEqual(run(), [630, 6307]);
+});
+
+test('accounts: chats in one folder that both use count for the first', { skip: process.platform === 'win32' }, () => {
+  const { dir, work } = two('linked');
+  put(`${dir}/claude/projects/p/${ID(1)}.jsonl`, lines([reply('a', 2, 10)]));
+  fs.symlinkSync(`${dir}/claude/projects`, `${work('claude')}/projects`);
+  const { tools } = collectIn(dir, { now });
+  assert.deepStrictEqual([total(tools.claude), total(tools['claude-2'])], [110, 0]);
+});
+
+test('accounts: alerts name the account, and one sign-in in two folders alerts once', { skip: !linux }, () => {
+  const { dir } = two('alerts');
+  const at = (a, b, sameWho) => { tried(dir, { 'claude-2': limits(b, sameWho ? 'x' : 'y') }); return collectIn(dir, { now, limits: { claude: limits(a, 'x') } }); };
+  const r = at(10, 97, false);
+  assert.deepStrictEqual(sent(dir).filter(l => /limit used/.test(l)).map(l => l.split(' used')[0]), ['Claude · Work: 97% of 5-hour limit']);
+  assert.strictEqual(r.move, null); // never "go on in your other account"
+  assert.ok(!sent(dir).some(l => /Claude · Own/.test(l)), sent(dir).join('\n'));
+  const twin = two('twin').dir;
+  tried(twin, { 'claude-2': limits(97, 'x') });
+  const t = collectIn(twin, { now, limits: { claude: limits(97, 'x') } });
+  assert.strictEqual(t.tools['claude-2'].sameAs, 'Claude · Own');
+  assert.deepStrictEqual(sent(twin).filter(l => /limit used/.test(l)).map(l => l.split(':')[0]), ['Claude · Own']);
+});
+
+test('accounts: someone else signing in starts the forecast again', () => {
+  const { dir } = two('switch');
+  const at = (time, percent, who) => { collectIn(dir, { now: time, limits: { claude: { ...limits(percent, who), at: new Date(time - 1e3).toISOString() } } }); return readJson(`${dir}/data/limit-history.json`); };
+  const key = Object.keys(at(now, 80, 'x')).find(k => k.startsWith('claude:'));
+  assert.strictEqual(at(now + 6e4, 81, 'x')[key].from, 0);
+  const after = at(now + 12e4, 5, 'y');
+  assert.deepStrictEqual([after[key].from, after[key].last, after.who.claude], [0, 5, 'y']);
+  assert.ok(!JSON.stringify(readJson(`${dir}/data/latest-3.json`)).includes('"who"')); // the mark stays out of what is shown
+});
+
+test('accounts: with one, nothing about accounts is shown', () => {
+  const dir = `${root}/single`;
+  put(`${dir}/claude/projects/p/${ID(1)}.jsonl`, lines([reply('a', 2, 10)]));
+  const r = collectIn(dir, { now });
+  assert.deepStrictEqual(Object.entries(r.tools).map(([k, t]) => [k, t.name]), [['claude', 'Claude'], ['codex', 'Codex'], ['grok', 'Grok'], ['antigravity', 'Antigravity']]);
+  assert.ok(!Object.keys(r.settings).some(k => /-\d$/.test(k)));
+});
+
+test('accounts: the totals of the version before are taken over', () => {
+  const dir = `${root}/before`;
+  put(`${dir}/data/state-8.json`, JSON.stringify({ version: 8, files: { [`claude:p/${ID(1)}.jsonl`]: { offset: 9, ids: [], rows: { '2026-12-08|cli|opus|/srv/boat': [7, 0, 1] } } }, peaks: { codex: { 1770000000000: 60 } } }));
+  const r = collectIn(dir, { now });
+  assert.strictEqual(total(r.tools.claude), 8);
+  const kept = readJson(`${dir}/data/state-9.json`);
+  assert.deepStrictEqual([kept.version, kept.peaks.codex[1770000000000]], [9, 60]);
+  assert.ok(fs.existsSync(`${dir}/data/state-8.json`)); // a window with the old version still uses it
+});
+
+test('accounts: adding, naming and removing', () => {
+  const dir = `${root}/list`;
+  fs.mkdirSync(`${dir}/other`, { recursive: true });
+  put(`${dir}/photos/one.jpg`, 'x');
+  const c = {};
+  const problem = f => { try { f(); return null; } catch (e) { return e.message; } };
+  assert.strictEqual(accounts.add(c, 'claude', '  Work \n', `${dir}/a`), 'claude-2');
+  assert.deepStrictEqual(accounts.accountsOf('claude', c).map(a => [a.key, a.name]), [['claude', 'Claude'], ['claude-2', 'Claude · Work']]);
+  assert.strictEqual(problem(() => accounts.add(c, 'claude', 'work', `${dir}/b`)), 'This name is already used');
+  assert.strictEqual(problem(() => accounts.add(c, 'claude', '', `${dir}/b`)), 'Enter a name');
+  assert.strictEqual(problem(() => accounts.add(c, 'claude', 'B', `${dir}/a/`)), 'This folder already belongs to an account');
+  assert.strictEqual(problem(() => accounts.add(c, 'claude', 'B', `${dir}/photos`)), 'This folder has other files in it, not Claude\'s');
+  assert.strictEqual(problem(() => accounts.add(c, 'claude', 'B', 'relative')), 'Choose a folder');
+  assert.strictEqual(problem(() => accounts.add(c, 'antigravity', 'B', `${dir}/b`)), 'This AI keeps one account');
+  assert.strictEqual(accounts.add(c, 'codex', 'Work', `${dir}/other`), 'codex-2'); // an empty folder is fine
+  assert.strictEqual(accounts.add(c, 'claude', 'B', `${dir}/b`), 'claude-3');
+  // A removed one keeps its key, and gets it back with its folder.
+  accounts.remove(c, 'claude-2');
+  assert.deepStrictEqual(accounts.accountsOf('claude', c).map(a => a.key), ['claude', 'claude-3']);
+  assert.strictEqual(accounts.add(c, 'claude', 'C', `${dir}/c`), 'claude-4');
+  assert.strictEqual(accounts.add(c, 'claude', 'Work', `${dir}/a`), 'claude-2');
+  accounts.rename(c, 'claude', 'Own');
+  accounts.rename(c, 'claude-2', 'Office');
+  assert.deepStrictEqual(accounts.accountsOf('claude', c).map(a => a.name), ['Claude · Own', 'Claude · Office', 'Claude · B', 'Claude · C']);
+  assert.strictEqual(problem(() => accounts.remove(c, 'claude')), 'The first account can\'t be removed');
+  // Damaged settings are left out.
+  assert.deepStrictEqual(accounts.list({ accounts: [null, 5, { key: 'claude-2' }, { key: 'claude-3', home: 'x' }, { key: '__proto__', home: '/a' }, { key: 'antigravity-2', home: '/a' }] }).map(a => a.key), ['claude', 'codex', 'grok', 'antigravity']);
+});
+
+test('accounts: commands run in the right folder', () => {
+  const dir = `${root}/env`;
+  const code = `const a=require('./accounts.js'),h=require('./handoff.js');process.stdout.write(JSON.stringify([a.list().map(x=>x.key+' '+x.home),a.change('claude'),a.change('claude-2'),a.change('codex'),h.resume({tool:'claude-2',bin:'claude',id:'${ID(1)}'}),h.resume({tool:'claude',bin:'claude',id:'${ID(1)}'}),h.resume({tool:'codex',bin:'codex',id:'${ID(1)}'}),h.login('claude-2','claude'),a.current('claude'),a.unlisted().map(u=>u.ai)]))`;
+  const run = (config, env) => { put(`${dir}/data/config.json`, JSON.stringify(config)); const e = envOf(dir); for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GROK_HOME']) delete e[k]; return JSON.parse(execFileSync(process.execPath, ['-e', code], { cwd: SOURCE, encoding: 'utf8', env: { ...e, ...env } })); };
+  const work = path.join(dir, 'my work');
+  const config = { accounts: [{ key: 'claude-2', name: 'Work', home: work }] };
+  const [list, first, second, codex, resume, resumeFirst, resumeCodex, login, current] = run(config);
+  assert.ok(list.includes(`claude ${path.join(dir, '.claude')}`) && list.includes(`claude-2 ${work}`));
+  assert.deepStrictEqual([first, second, codex, current], [{ CLAUDE_CONFIG_DIR: null }, { CLAUDE_CONFIG_DIR: work }, {}, 'claude']);
+  if (process.platform !== 'win32') {
+    assert.strictEqual(resume, `env CLAUDE_CONFIG_DIR='${work}' 'claude' --resume '${ID(1)}'`);
+    assert.strictEqual(resumeFirst, `env -u CLAUDE_CONFIG_DIR 'claude' --resume '${ID(1)}'`);
+    assert.strictEqual(resumeCodex, `'codex' resume '${ID(1)}'`); // one account: as it always was
+    assert.strictEqual(login, `env CLAUDE_CONFIG_DIR='${work}' 'claude' auth login`);
+  } else assert.match(resume, /^\$env:CLAUDE_CONFIG_DIR='.*my work'; /);
+  // A window that was started in the second account still knows which is the first.
+  const inside = run(config, { CLAUDE_CONFIG_DIR: work });
+  assert.deepStrictEqual([inside[0].find(l => l.startsWith('claude ')), inside[8], inside[9]], [`claude ${path.join(dir, '.claude')}`, 'claude-2', []]);
+  // One that isn't in the list is offered, when the usual folder is in use as well.
+  put(`${dir}/.codex/config.toml`, '');
+  assert.deepStrictEqual(run(config, { CODEX_HOME: `${dir}/c2` })[9], ['codex']);
+});

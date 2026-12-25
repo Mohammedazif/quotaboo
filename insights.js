@@ -2,6 +2,7 @@
 // Works out where usage went, what to spend today, and how Buddy feels about it.
 const pad = n => String(n).padStart(2, '0');
 const KEEP_MS = 35 * 864e5;
+const { aiOf } = require('./accounts.js');
 
 // Input-token equivalents, from the usual price ratios. The real limit formula isn't published,
 // so everything built on this is shown as an estimate.
@@ -99,7 +100,7 @@ function tips(files, tools, autoCompact, now = Date.now()) {
 }
 
 // The chat a log belongs to. Claude keeps the logs of subagents in a folder named after their chat.
-const chatOf = key => { const f = key.slice(key.indexOf(':') + 1).split('/'); return key.startsWith('claude:') ? (f[1] || f[0]).replace(/\.jsonl$/, '') : f[f.length - 1].replace(/\.jsonl$/, '').slice(-36); };
+const chatOf = key => { const f = key.slice(key.indexOf(':') + 1).split('/'); return /^claude(-\d)?:/.test(key) ? (f[1] || f[0]).replace(/\.jsonl$/, '') : f[f.length - 1].replace(/\.jsonl$/, '').slice(-36); };
 
 // Splits the used part of a weekly limit between chats, like folderShares does between projects.
 function chatShares(files, tool, from, percent) {
@@ -133,14 +134,15 @@ function planFit(weeks, name, free) {
   return { fit: 'good', text: `${name}: your plan fits. ${full ? `${count} reached 95%.` : `Peak was ${top}%.`}` };
 }
 
-// When a tool is nearly used up and another has room: where the work could go.
+// When a tool is nearly used up and another has room: where the work could go. Never to another account of the same AI,
+// because accounts are for keeping things apart, and the AIs don't allow using them to get around a limit.
 function switchTo(tools, id, urgentAt) {
   const live = t => t.limits.filter(l => l.short && !l.expired);
   const full = live(tools[id]).filter(l => l.percent >= urgentAt).sort((a, b) => b.resetsAt - a.resetsAt)[0];
   if (!full) return null;
   // The one that lasts longest. Where that isn't known yet, a paid plan counts as two hours and a free one as half an hour.
   const hours = t => (t.lasts ? t.lasts.hours : t.free ? 0.5 : 2);
-  const best = Object.entries(tools).filter(([k, t]) => k !== id && t.bin && live(t).length && !(t.service && t.service.down) && roomIn(t) >= 20 && roomIn(t) > (t.reserve || 0) && hours(t) >= 0.5)
+  const best = Object.entries(tools).filter(([k, t]) => aiOf(k) !== aiOf(id) && t.bin && live(t).length && !(t.service && t.service.down) && roomIn(t) >= 20 && roomIn(t) > (t.reserve || 0) && hours(t) >= 0.5)
     .sort(([, a], [, b]) => hours(b) - hours(a) || roomIn(b) - roomIn(a)).map(([k, t]) => ({ to: k, name: t.name, left: roomIn(t), lasts: t.lasts ? t.lasts.text : null }))[0];
   return best ? { from: id, limit: { '5h': '5h limit', wk: 'week', mo: 'month' }[full.short] || 'limit', percent: Math.round(full.percent), resetsAt: full.resetsAt, ...best } : null;
 }

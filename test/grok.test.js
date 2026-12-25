@@ -62,7 +62,7 @@ test('grok: what a subagent used counts once, in its own chat', () => {
   chat(ID(2), { session_kind: 'subagent' }, [turn(1, 20 * MIN, 400, 100, 4)]);
   put(`${dir}/grok/sessions/w/${ID(1)}/subagents/${ID(2)}/meta.json`, '{}');
   assert.deepStrictEqual(read(dir).tools.grok.all, { input: 50 + 700 + 70, cached: 300, output: 13 });
-  const files = readJson(`${dir}/data/state-8.json`).files;
+  const files = readJson(`${dir}/data/state-9.json`).files;
   const sum = id => Object.values(files[`grok:${id}`].rows).reduce((a, r) => a.map((n, i) => n + r[i]), [0, 0, 0]);
   assert.deepStrictEqual([sum(ID(1)), sum(ID(2)), files[`grok:${ID(2)}`].sub], [[50 + 400 + 70, 200, 9], [300, 100, 4], true]);
 });

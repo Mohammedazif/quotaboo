@@ -151,7 +151,7 @@ test('a monitor that lost its place closes, and leaves the new one alone', async
 test('the text and the lock are renewed while the monitor is open', t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const dir = folder(), shown = () => fs.readFileSync(`${dir}/monitor.txt`, 'utf8').split('\n')[2];
-  const write = percent => put(`${dir}/latest-2.json`, JSON.stringify(reading({ claude: ai('Claude', [limit('5h', percent)]) })));
+  const write = percent => put(`${dir}/latest-3.json`, JSON.stringify(reading({ claude: ai('Claude', [limit('5h', percent)]) })));
   write(40);
   const monitor = open(dir, assert.fail, standIn(STAYS)), old = new Date(Date.now() - 60e3);
   assert.strictEqual(shown(), 'Claude   5h 60%');
@@ -160,7 +160,7 @@ test('the text and the lock are renewed while the monitor is open', t => {
   t.mock.timers.tick(5000);
   assert.strictEqual(shown(), 'Claude   5h 30%');
   assert.ok(Date.now() - fs.statSync(`${dir}/monitor.pid`).mtimeMs < 30e3);
-  put(`${dir}/latest-2.json`, '{"tools'); // read in the middle of a change
+  put(`${dir}/latest-3.json`, '{"tools'); // read in the middle of a change
   t.mock.timers.tick(5000);
   assert.strictEqual(shown(), 'Claude   5h 30%');
   monitor.dispose();
@@ -221,7 +221,7 @@ async function answers(dir, said = []) {
 test('a real monitor opens, stays the only one, and closes in every way', { skip, timeout: 180e3 }, async t => {
   await display(t);
   const dir = folder(), said = [], warn = text => said.push(text);
-  put(`${dir}/latest-2.json`, JSON.stringify(reading({ claude: ai('Claude', [limit('5h', 48), limit('wk', 30)]) })));
+  put(`${dir}/latest-3.json`, JSON.stringify(reading({ claude: ai('Claude', [limit('5h', 48), limit('wk', 30)]) })));
   const open = async () => {
     const monitor = launch(dir, warn);
     t.after(() => monitor.dispose());
@@ -239,7 +239,7 @@ test('a real monitor opens, stays the only one, and closes in every way', { skip
   second.dispose();
   assert.ok(await until(() => !runs(second.pid)), 'still running after closing it');
   assert.deepStrictEqual(said, []);
-  assert.deepStrictEqual(fs.readdirSync(dir), ['latest-2.json']);
+  assert.deepStrictEqual(fs.readdirSync(dir), ['latest-3.json']);
 });
 
 test('a real monitor closes when the window that opened it crashes', { skip, timeout: 120e3 }, async t => {

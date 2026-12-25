@@ -202,7 +202,7 @@ test('an update from the last version keeps what its deleted logs said', () => {
   put(`${dir}/data/state-6.json`, before);
   const out = require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../collector.js')], { env: { ...process.env, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_DATA_DIR: `${dir}/data` } });
   assert.strictEqual(JSON.parse(out).tools.codex.all.input, 100);
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${dir}/data/state-8.json`, 'utf8')).peaks, { codex: { 1770000000000: 61 } });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${dir}/data/state-9.json`, 'utf8')).peaks, { codex: { 1770000000000: 61 } });
   assert.strictEqual(fs.readFileSync(`${dir}/data/state-6.json`, 'utf8'), before); // a window with the old version may still use it
 });
 
@@ -343,7 +343,7 @@ test('saved reading: shown at once, without what is no longer true', { skip: !li
   const first = run('--progress');
   assert.match(first.stderr, /^(progress \d+\n)*progress 100\n$/);
   assert.strictEqual(JSON.parse(first.stdout).buddy.all.text, 'Codex is running low: 10% left');
-  const file = `${dir}/data/latest-2.json`;
+  const file = `${dir}/data/latest-3.json`;
   const old = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepStrictEqual(old.folders[0].activeTools, ['codex']);
   const reset = l => ({ ...l, ...(l.short === '5h' ? { resetsAt: Date.now() - 60e3 } : {}) });
@@ -362,7 +362,7 @@ test('start-up: Buddy loads the first time, later the last reading shows at once
   const start = wait => new Promise((resolve, reject) => require('child_process').execFile(process.execPath, [path.join(__dirname, 'start-extension.js'), String(wait)], { env }, (err, out) => (err ? reject(err) : resolve(out.trim().split('\n')))));
   assert.deepStrictEqual(await start(0), ['Buddy is loading', 'progress false', 'progress true', 'new: 60% left, sizes false, bar $(graph) Codex wk 40%', 'new: 60% left, sizes true, bar $(graph) Codex wk 40%']);
   // Three hours later, with a limit check that has a different answer.
-  const file = `${dir}/data/latest-2.json`;
+  const file = `${dir}/data/latest-3.json`;
   const old = JSON.parse(fs.readFileSync(file, 'utf8'));
   fs.writeFileSync(file, JSON.stringify({ ...old, generatedAt: new Date(Date.now() - 3 * h).toISOString() }));
   put(`${dir}/data/codex-limits.json`, JSON.stringify({ tried: Date.now() + h, at: ts, plan: 'plus', windows: [{ ...windows[0], used_percent: 45 }] }));
@@ -446,7 +446,7 @@ test('service status: Grok and Antigravity from lists of open incidents', () => 
 test('unused week and new week: reminded once, celebrated for a day', { skip: !linux }, () => {
   const now = by - 300 * h;
   const dir = `${root}/u1`;
-  const at = (hours, used_percent, end) => { const s = runAt(now + hours * h, dir, { windows: [{ name: '', used_percent, window_minutes: 10080, resets_at: (now + end * h) / 1000 }] }); return [s.length, Boolean(JSON.parse(fs.readFileSync(`${dir}/data/latest-2.json`)).party)]; };
+  const at = (hours, used_percent, end) => { const s = runAt(now + hours * h, dir, { windows: [{ name: '', used_percent, window_minutes: 10080, resets_at: (now + end * h) / 1000 }] }); return [s.length, Boolean(JSON.parse(fs.readFileSync(`${dir}/data/latest-3.json`)).party)]; };
   assert.deepStrictEqual([at(0, 40, 30), at(7, 40, 30), at(8, 41, 30), at(31, 1, 198), at(60, 5, 198)], [[0, false], [1, false], [1, false], [1, true], [1, false]]);
 });
 
@@ -485,7 +485,7 @@ test('hook: tells you about long replies and questions, and can be switched off'
 test('hook: a folder limit warns or stops, for that folder only', { skip: !linux }, () => {
   const dir = `${root}/h2`;
   const set = stop => put(`${dir}/data/config.json`, JSON.stringify({ projects: { '/srv/one': { percent: 20, stop } } }));
-  const latest = age => put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: new Date(Date.now() - age).toISOString(), folders: [{ path: '/srv/one', name: 'one', by: { claude: { weekShare: 21 } } }] }));
+  const latest = age => put(`${dir}/data/latest-3.json`, JSON.stringify({ generatedAt: new Date(Date.now() - age).toISOString(), folders: [{ path: '/srv/one', name: 'one', by: { claude: { weekShare: 21 } } }] }));
   const run = cwd => { const o = claudeCode('hook.js', dir, { hook_event_name: 'UserPromptSubmit', session_id: 's', cwd }); return o ? Object.keys(JSON.parse(o)) : null; };
   latest(0); set(true);
   assert.deepStrictEqual([run('/srv/one/sub'), run('/srv/one-more')], [['decision', 'reason'], null]);
@@ -506,7 +506,7 @@ test('status line: live numbers first, saved ones otherwise, and never an error'
   const plain = s => s.replace(/\x1b\[[\d;]*m/g, '').trim();
   assert.strictEqual(plain(claudeCode('statusline.js', dir, {})), 'QuotaBoo');
   const later = Date.now() + h;
-  put(`${dir}/data/latest-2.json`, JSON.stringify({ tools: { claude: { limits: [{ short: '5h', percent: 10, resetsAt: later }, { short: 'wk', percent: 30, resetsAt: later, budget: { used: 3, budget: 12 } }] }, codex: { limits: [{ short: 'wk', percent: 50, resetsAt: later }] } } }));
+  put(`${dir}/data/latest-3.json`, JSON.stringify({ tools: { claude: { limits: [{ short: '5h', percent: 10, resetsAt: later }, { short: 'wk', percent: 30, resetsAt: later, budget: { used: 3, budget: 12 } }] }, codex: { limits: [{ short: 'wk', percent: 50, resetsAt: later }] } } }));
   assert.strictEqual(plain(claudeCode('statusline.js', dir, { rate_limits: { five_hour: { used_percentage: 48.4 } }, context_window: { current_usage: { input_tokens: 5, cache_read_input_tokens: 132995 } } })),
     'Claude 5h 48% · wk 30%  |  today 3/12%  |  chat 133K  |  Codex wk 50%');
 });
@@ -734,7 +734,7 @@ test('codex: continue-in without a slash, alerts, and its own folder limit', { s
     ...['Paint the boat', 'continue-in claude'].map(text => ({ timestamp: ts, type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text }] } } }))]));
   put(`${dir}/codex/session_index.jsonl`, lines([{ id, thread_name: 'Old name' }, { id, thread_name: 'Boat' }]));
   put(`${dir}/data/config.json`, JSON.stringify({ doneMinutes: 0, projects: { [dir]: { percent: 1, stop: true } } }));
-  put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: new Date().toISOString(), folders: [{ name: 'x1', path: dir, by: { claude: { weekShare: 50 }, codex: { weekShare: 7 } } }] }));
+  put(`${dir}/data/latest-3.json`, JSON.stringify({ generatedAt: new Date().toISOString(), folders: [{ name: 'x1', path: dir, by: { claude: { weekShare: 50 }, codex: { weekShare: 7 } } }] }));
   const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: dir, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, QUOTABOO_DATA_DIR: `${dir}/data` };
   const fire = (event, more) => new Promise(resolve => {
     const p = require('child_process').execFile(process.execPath, [path.resolve(__dirname, '../claude-code/hook.js'), 'codex'], { env }, (e, out) => resolve(out ? JSON.parse(out) : null));
@@ -1180,7 +1180,7 @@ test('export and import: chats and files arrive in a new folder, and nothing pri
   assert.ok(text.includes(`Zebra crossing in ${to}/a.txt`) && !text.includes('hunter22x') && !text.includes(dir));
   await assert.rejects(importFrom({ file: target, into: [{ project: 0, folder: to }], files: true }), /already exists/);
   // A chat that began elsewhere counts for every folder it worked in.
-  const state = `${root}/data/state-8.json`;
+  const state = `${root}/data/state-9.json`;
   const saved = fs.existsSync(state) ? fs.readFileSync(state) : null;
   put(state, JSON.stringify({ files: { 'claude:trip/ccccdddd-near.jsonl': { last: { [`${dir}/src`]: 1 } } } }));
   assert.deepStrictEqual(plan([dir]).chats.map(c => c.id).sort(), [id, 'ccccdddd-near']);
@@ -1302,7 +1302,7 @@ test('grok: its own hooks answer, and the Claude ones it also runs stay quiet', 
   const dir = `${root}/gk2`;
   const later = Date.now() + 36e5;
   const week = percent => [{ short: 'wk', percent, resetsAt: later }];
-  put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: ts, folders: [{ path: dir, name: 'gk2', by: { claude: { weekShare: 90 }, grok: { weekShare: 4 } } }], tools: { claude: { limits: week(30) }, codex: { dormant: true, limits: week(5) }, grok: { limits: [{ ...week(12)[0], budget: { used: 9, budget: 6, over: true } }] }, antigravity: { limits: week(1) } }, settings: { showAntigravity: false } }));
+  put(`${dir}/data/latest-3.json`, JSON.stringify({ generatedAt: ts, folders: [{ path: dir, name: 'gk2', by: { claude: { weekShare: 90 }, grok: { weekShare: 4 } } }], tools: { claude: { limits: week(30) }, codex: { dormant: true, limits: week(5) }, grok: { limits: [{ ...week(12)[0], budget: { used: 9, budget: 6, over: true } }] }, antigravity: { limits: week(1) } }, settings: { showAntigravity: false } }));
   put(`${dir}/data/config.json`, JSON.stringify({ projects: { [dir]: { percent: 10, stop: true } } }));
   const env = { ...process.env, GROK_HOME: `${dir}/grok`, QUOTABOO_DATA_DIR: `${dir}/data`, GROK_HOOK_EVENT: 'x' };
   const run = (f, args, input, e = env) => require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, `../claude-code/${f}`), ...args], { encoding: 'utf8', input: JSON.stringify(input), env: e });
@@ -1392,7 +1392,7 @@ test('grok: breakdown, daily budget, folder limit, savings and suggestion like t
   assert.ok(r.costs.grok[0].share > 39 && r.autoCompact.grok.savings.before.replies === 120);
   assert.deepStrictEqual([r.autoCompact.grok.max, r.autoCompact.grok.suggest], [256000, 78]);
   assert.deepStrictEqual(grok.extras, [{ label: 'Credits', value: 'none', none: true }]);
-  const st = JSON.parse(fs.readFileSync(`${dir}/data/state-8.json`, 'utf8')).files['grok:aaaaaaaa-1'];
+  const st = JSON.parse(fs.readFileSync(`${dir}/data/state-9.json`, 'utf8')).files['grok:aaaaaaaa-1'];
   assert.strictEqual(Object.values(st.coach).reduce((n, c) => n + c[3], 0), 215000); // 230K read again, and notes would have been 15K
 });
 
@@ -1460,7 +1460,7 @@ test('antigravity: its add-on is added, answers, and is taken out again', { skip
   const theirs = { lint: { Stop: [{ command: './lint.sh' }] } };
   put(`${g}/config/hooks.json`, JSON.stringify(theirs));
   fs.mkdirSync(`${g}/antigravity-cli`, { recursive: true });
-  put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: ts, folders: [], tools: {} }));
+  put(`${dir}/data/latest-3.json`, JSON.stringify({ generatedAt: ts, folders: [], tools: {} }));
   const env = { ...process.env, QUOTABOO_GEMINI_DIR: g, QUOTABOO_DATA_DIR: `${dir}/data` };
   const node = (f, args, input = '') => require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../claude-code', f), ...args], { encoding: 'utf8', env, input });
   node('setup.js', ['--only=antigravity']);
@@ -1484,7 +1484,7 @@ test('antigravity: its add-on is added, answers, and is taken out again', { skip
   assert.deepStrictEqual(say({ hookEventName: 'Stop', terminationReason: 'USER_CANCELED', fullyIdle: true }), {});
   assert.ok(!fs.existsSync(`${dir}/data/turns/c1c1c1c1-2`));
   // A folder limit stops the prompt, or only tells you.
-  put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: ts, folders: [{ path: dir, name: 'gem2', by: { antigravity: { weekShare: 30 } } }], tools: {} }));
+  put(`${dir}/data/latest-3.json`, JSON.stringify({ generatedAt: ts, folders: [{ path: dir, name: 'gem2', by: { antigravity: { weekShare: 30 } } }], tools: {} }));
   const limit = stop => { put(`${dir}/data/config.json`, JSON.stringify({ projects: { [dir]: { antigravity: { percent: 25, stop } } } })); return say({ hookEventName: 'PreInvocation', lastUserInput: 'paint it' }); };
   assert.deepStrictEqual([limit(true).terminationBehavior, limit(true).injectSteps[1].errorMessage.userMessage.slice(0, 63)], ['terminate', 'QuotaBoo: gem2 used 30% of your Antigravity weekly limit (folde']);
   const { injectSteps: [{ systemMessage: told }], ...rest } = limit(false);

@@ -2,12 +2,13 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const accounts = require('./accounts.js');
 // Every choice in the dashboard's settings, with its default and allowed values. Saved in config.json.
 const on = { value: true };
 const number = (value, min, max) => ({ value, min, max });
 const perDay = { ...number(null, 1, 100), optional: true }; // percent of the week, or null for automatic
 const SETTINGS = {
-  ...Object.fromEntries(['cardOrder', 'closedCards'].map(key => [key, { value: '', valid: v => typeof v === 'string' && v.length <= 140 && (!v || v.split(',').every(id => ['limits', 'attention', 'claude', 'codex', 'grok', 'antigravity', 'coach', 'working'].includes(id))) }])),
+  ...Object.fromEntries(['cardOrder', 'closedCards'].map(key => [key, { value: '', valid: v => typeof v === 'string' && v.length <= 400 && (!v || v.split(',').every(id => ['limits', 'attention', 'claude', 'codex', 'grok', 'antigravity', 'coach', 'working'].includes(accounts.aiOf(id)))) }])),
   privacy: { value: false }, recovery: { value: false }, unusual: { value: false }, sessionAlerts: on, stallMinutes: number(20, 2, 240),
   quiet: { value: false }, quietStart: number(22, 0, 23), quietEnd: number(8, 0, 23), snoozeUntil: number(0, 0, Number.MAX_SAFE_INTEGER),
   currency: { value: 'USD', valid: v => typeof v === 'string' && /^[A-Z]{3}$/.test(v), hint: 'Use a three-letter currency code, like USD' },
@@ -31,9 +32,17 @@ const SETTINGS = {
   backups: { value: 'off', options: ['off', 'daily', 'weekly'] }, backupsKeep: number(5, 1, 60), backupFiles: { value: 'none', options: ['none', 'clean', 'exact'] },
 };
 
+// An AI's other accounts have the same settings as its first, with their number: budgetClaude and budgetClaude-2.
+const PER_AI = ['reserve', 'block', 'price', 'renew', 'budget', 'show'];
+function settingOf(key) {
+  if (Object.hasOwn(SETTINGS, key)) return SETTINGS[key];
+  const first = typeof key === 'string' && /-[2-9]$/.test(key) && key.slice(0, -2);
+  return first && PER_AI.some(k => first.startsWith(k)) && Object.hasOwn(SETTINGS, first) ? SETTINGS[first] : null;
+}
+
 function valid(key, v) {
-  const s = SETTINGS[key];
-  if (!Object.hasOwn(SETTINGS, key)) return false;
+  const s = settingOf(key);
+  if (!s) return false;
   if (s.valid) return s.valid(v);
   if (s.options) return s.options.includes(v);
   if (typeof s.value === 'boolean') return typeof v === 'boolean';
@@ -42,7 +51,8 @@ function valid(key, v) {
 
 // The saved choices, with defaults for anything missing or unusable.
 function readSettings(config) {
-  const out = Object.fromEntries(Object.entries(SETTINGS).map(([k, s]) => [k, config && valid(k, config[k]) ? config[k] : s.value]));
+  const more = accounts.list(config || {}).filter(a => !a.first).flatMap(a => PER_AI.map(k => k + a.own));
+  const out = Object.fromEntries([...Object.keys(SETTINGS), ...more].map(k => [k, config && valid(k, config[k]) ? config[k] : settingOf(k).value]));
   if (out.urgentAt <= out.warnAt) out.urgentAt = Math.min(100, out.warnAt + 1);
   return out;
 }
@@ -52,8 +62,8 @@ const folderLimits = config => Object.fromEntries(Object.entries((config && conf
 
 // Why a new value can't be saved, or null when it can.
 function problem(config, key, v) {
-  const s = SETTINGS[key];
-  if (!Object.hasOwn(SETTINGS, key)) return 'Unknown setting';
+  const s = settingOf(key);
+  if (!s) return 'Unknown setting';
   if (!valid(key, v)) return s.hint || (s.min !== undefined ? `Enter ${s.min} to ${s.max}` : 'That choice is not available');
   const now = { ...readSettings(config), [key]: v };
   if ((key === 'warnAt' || key === 'urgentAt') && now.urgentAt <= now.warnAt) return 'The second alert must be higher than the first';

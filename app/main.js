@@ -187,7 +187,7 @@ const ask = (q, check = () => null) => new Promise(done => {
 // ---- The small monitor: what is left, always on top. It shows names of AIs, percentages and times only.
 
 const isPrivate = () => (readJson(path.join(DATA_DIR, 'config.json')) || {}).privacy === true;
-const left = () => ({ ...reading(readJson(path.join(DATA_DIR, 'latest-2.json'))), privacy: isPrivate() });
+const left = () => ({ ...reading(readJson(path.join(DATA_DIR, 'latest-3.json'))), privacy: isPrivate() });
 const zoom = () => (mainPage ? mainPage.win.webContents.getZoomFactor() : 1); // all pages of the app share it
 
 // A small window without a frame that shows card.js and keeps it up to date.

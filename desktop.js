@@ -87,7 +87,7 @@ function launch(dir, warn, start = program) {
       const now = new Date();
       fs.utimesSync(at('pid'), now, now);
       let data = null;
-      try { data = JSON.parse(fs.readFileSync(path.join(dir, 'latest-2.json'), 'utf8')); } catch { if (shown) return; }
+      try { data = JSON.parse(fs.readFileSync(path.join(dir, 'latest-3.json'), 'utf8')); } catch { if (shown) return; }
       const text = snapshot(data);
       if (text !== shown) { fs.writeFileSync(at('txt'), text, { mode: 0o600 }); shown = text; }
     } catch { /* try next time */ }

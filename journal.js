@@ -99,7 +99,7 @@ function checkpoints(sessions, enabled) {
   return list(recovery, 7, 50).map(({ text, file, ...r }) => r);
 }
 function recover(s) {
-  if (!/^[\w-]+$/.test(s.id) || !/^[a-z]+$/.test(s.tool)) throw new Error('Invalid checkpoint.');
+  if (!/^[\w-]+$/.test(s.id) || !/^[a-z]+(-[2-9])?$/.test(s.tool)) throw new Error('Invalid checkpoint.');
   try { return JSON.parse(fs.readFileSync(path.join(recovery, s.tool + '-' + s.id + '.json'), 'utf8')).text; }
   catch { throw new Error('This checkpoint was not found.'); }
 }

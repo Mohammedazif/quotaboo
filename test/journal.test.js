@@ -157,7 +157,7 @@ test('hook: new prompts stop at the reserve you set, for each AI in its own way'
   const ask = async (tool, limit = {}, config = {}, { age = MIN, more } = {}) => {
     const dir = `${root}/reserve${count++}`;
     choose(dir, { [`reserve${NAMES[tool]}`]: 10, [`block${NAMES[tool]}`]: true, ...config });
-    put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: ago(age), folders: [], tools: { [tool]: { limitsAt: ago(age), limits: [{ short: '5h', percent: 3, resetsAt: Date.now() + HOUR }, { short: 'wk', percent: 92, resetsAt: Date.now() + DAY, expired: false, ...limit }] } } }));
+    put(`${dir}/data/latest-3.json`, JSON.stringify({ generatedAt: ago(age), folders: [], tools: { [tool]: { limitsAt: ago(age), limits: [{ short: '5h', percent: 3, resetsAt: Date.now() + HOUR }, { short: 'wk', percent: 92, resetsAt: Date.now() + DAY, expired: false, ...limit }] } } }));
     const out = await hook(dir, tool, 'UserPromptSubmit', more);
     assert.strictEqual(started(dir), !out && !more?.rootConversationId, 'the timer starts only for a prompt of yours that goes through');
     return out;
@@ -196,7 +196,7 @@ test('hook: a missing or broken reading or settings file never holds up a prompt
   await Promise.all(cases('').map(async (_, i) => {
     const dir = `${root}/odd${i}`;
     const [reading, config] = cases(dir)[i];
-    if (reading !== undefined) put(`${dir}/data/latest-2.json`, reading);
+    if (reading !== undefined) put(`${dir}/data/latest-3.json`, reading);
     if (config !== undefined) put(`${dir}/data/config.json`, config);
     const about = `reading ${reading}, settings ${config}`;
     assert.strictEqual(await hook(dir, 'claude', 'UserPromptSubmit'), null, about);
@@ -211,7 +211,7 @@ test('hook: a missing or broken reading or settings file never holds up a prompt
 test('hook: a folder limit names the folder, but not in Privacy mode, and a warning still starts the timer', async () => {
   const dir = `${root}/folder`;
   const folder = path.join(dir, 'acme');
-  put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: ago(0), tools: { claude: { period: 'month' } }, folders: [{ path: folder, name: 'acme', by: { claude: { weekShare: 21.4 } } }] }));
+  put(`${dir}/data/latest-3.json`, JSON.stringify({ generatedAt: ago(0), tools: { claude: { period: 'month' } }, folders: [{ path: folder, name: 'acme', by: { claude: { weekShare: 21.4 } } }] }));
   const ask = async (stop, privacy) => {
     fs.rmSync(`${dir}/data/turns`, { recursive: true, force: true });
     choose(dir, { privacy, projects: { [folder]: { claude: { percent: 20, stop } } } });
@@ -268,7 +268,7 @@ test('add-ons: the copies in the data folder have all they need', async () => {
   for (const f of [...shared, ...scripts]) put(path.join(folder, path.basename(f)), text(f));
   await run(['-e', shared.map(f => `require(${JSON.stringify(path.join(folder, f))})`).join(';')], envOf(dir));
   choose(dir, { doneMinutes: 0, reserveGrok: 10, blockGrok: true });
-  put(`${dir}/data/latest-2.json`, JSON.stringify({ generatedAt: ago(0), folders: [], tools: { grok: { limitsAt: ago(0), limits: [{ short: 'wk', percent: 95, resetsAt: Date.now() + DAY }] } } }));
+  put(`${dir}/data/latest-3.json`, JSON.stringify({ generatedAt: ago(0), folders: [], tools: { grok: { limitsAt: ago(0), limits: [{ short: 'wk', percent: 95, resetsAt: Date.now() + DAY }] } } }));
   for (const tool of Object.keys(NAMES)) {
     const out = await hook(dir, tool, 'UserPromptSubmit', {}, { folder });
     assert.deepStrictEqual([Boolean(out), started(dir)], tool === 'grok' ? [true, false] : [false, true], tool);
@@ -435,7 +435,7 @@ test('checkpoints: 50 chats for 7 days, and only a real one can be opened', () =
 test('settings: every new choice takes good values, and says what is wrong with others', () => {
   const [{ readSettings, problem }] = load(`${root}/s1`, 'settings.js');
   const yesNo = { good: [true, false], bad: [1, 'yes', null], says: 'That choice is not available' };
-  const cards = { good: ['', 'claude', 'working,limits,attention,claude,codex,grok,antigravity,coach'], bad: ['chats', 'claude,', 'claude, codex', 5, null, Array(20).fill('attention').join()], says: 'That choice is not available' };
+  const cards = { good: ['', 'claude', 'working,limits,attention,claude,codex,grok,antigravity,coach'], bad: ['chats', 'claude,', 'claude, codex', 5, null, Array(50).fill('attention').join()], says: 'That choice is not available' };
   const whole = (min, max) => ({ good: [min, min + 1, max], bad: [min - 1, max + 1, min + 0.5, String(min), null, NaN], says: `Enter ${min} to ${max}` });
   const each = Object.values(NAMES);
   const rules = {

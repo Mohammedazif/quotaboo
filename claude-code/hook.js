@@ -38,7 +38,7 @@ function sessionName(id) {
 
 // The closest folder above `cwd` that has a limit for this tool, with its latest reading.
 function folderLimit(cwd) {
-  const latest = readJson(path.join(DATA, 'latest-2.json'), null);
+  const latest = readJson(path.join(DATA, 'latest-3.json'), null);
   if (!latest || !cwd || Date.now() - Date.parse(latest.generatedAt) > 3600e3) return null; // too old to act on
   // The limit may have been changed or removed since the last reading.
   const now = shared('settings.js').folderLimits(readJson(path.join(DATA, 'config.json'), {}));
@@ -53,7 +53,7 @@ function reached(d, config) {
   const settings = shared('settings.js').readSettings(config);
   const reserve = settings['reserve' + NAME];
   if (reserve && settings['block' + NAME]) {
-    const t = readJson(path.join(DATA, 'latest-2.json'), null)?.tools?.[TOOL];
+    const t = readJson(path.join(DATA, 'latest-3.json'), null)?.tools?.[TOOL];
     const age = Date.now() - Date.parse(t?.limitsAt);
     if (age >= 0 && age < 3600e3 && t.limits?.some(l => l.short && !l.expired && l.resetsAt > Date.now() && (l.exact ?? l.percent) >= 100 - reserve)) {
       return { decision: 'block', reason: 'QuotaBoo: ' + NAME + ' reached your ' + reserve + '% reserve. To use it, turn off blocking in QuotaBoo > Planner.' };
@@ -74,7 +74,7 @@ async function continueIn(d, words) {
   const [typed = '', ...model] = words.toLowerCase().split(/\s+/).filter(Boolean);
   const to = { gemini: 'antigravity', agy: 'antigravity' }[typed] || typed;
   if (TOOLS[to]) return (await start({ tool: TOOL, id: d.session_id, name: sessionName(d.session_id) || path.basename(d.cwd || ''), cwd: d.cwd, to, model: model.join(' ') })).text;
-  const { tools = {} } = readJson(path.join(DATA, 'latest-2.json'), {});
+  const { tools = {} } = readJson(path.join(DATA, 'latest-3.json'), {});
   const rows = await Promise.all(Object.keys(TOOLS).filter(findBin).map(async t => {
     const offer = await models(t);
     return `  ${COMMAND} ${t}${tools[t] && tools[t].room ? `   (${tools[t].room})` : ''}${offer.signedOut ? '   (signed out)' : ''}${offer.models.length ? `\n      models: ${offer.models.map(m => m.id).join(', ')}` : ''}`;

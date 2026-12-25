@@ -12,12 +12,16 @@ const { readSettings } = require('./settings.js');
 const { DIRS, walk, readLines, readJson, dayTime } = require('./collector.js');
 const grokFiles = require('./grok.js');
 const antigravity = require('./antigravity.js');
+const accounts = require('./accounts.js');
+const { aiOf } = accounts;
 const { WIN, findBin, launch, ancestors, socketOf, quote, callOf, openTerminal } = require('./platform.js');
 const { variable, VARIABLE } = require('./compact.js');
 
 const DIR = path.join(DIRS.data, 'handoffs');
 const SIZES = { short: 24e3, normal: 60e3, long: 90e3 }; // characters, about four to a token
+// tool: everywhere the account, like "claude" or "claude-2". See accounts.js.
 const TOOLS = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' };
+const known = tool => typeof tool === 'string' && Object.hasOwn(TOOLS, aiOf(tool)) && Boolean(accounts.find(tool));
 const parse = l => { try { return JSON.parse(l.toString('utf8')); } catch { return null; } };
 
 // Things that should never travel, in case one was pasted into the chat.
@@ -150,9 +154,12 @@ function readAntigravity(file, r) {
 
 function findLog(tool, id) {
   if (!/^[\w-]{8,}$/.test(id)) return null;
-  if (tool === 'claude') return walk(path.join(DIRS.claude, 'projects'), n => n === `${id}.jsonl`)[0];
-  if (tool === 'codex') return ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), n => n.endsWith(`${id}.jsonl`)))[0];
-  if (tool === 'grok') return grokFiles.logs().get(id);
+  const ai = aiOf(tool);
+  const home = accounts.homeOf(tool);
+  if (!home) return null; // the account was removed
+  if (ai === 'claude') return walk(path.join(home, 'projects'), n => n === `${id}.jsonl`)[0];
+  if (ai === 'codex') return ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(home, d), n => n.endsWith(`${id}.jsonl`)))[0];
+  if (ai === 'grok') return grokFiles.of(home).logs().get(id);
   if (tool === 'antigravity') return (antigravity.transcripts().find(c => c.id === id) || {}).file;
   return null;
 }
@@ -161,7 +168,7 @@ function notes({ tool, name, log, chat, size, busy }) {
   const room = SIZES[size] || SIZES.normal;
   const { turns } = chat;
   const last = turns[turns.length - 1];
-  const out = [`# Notes from an earlier ${TOOLS[tool]} chat`, '',
+  const out = [`# Notes from an earlier ${TOOLS[aiOf(tool)]} chat`, '',
     ...[['Chat', name], ['Folder', chat.cwd], ['Git branch', chat.branch], ['Last request', last.at && dayTime(Date.parse(last.at))], ['Full log', log]].filter(([, v]) => v).map(([k, v]) => `- ${k}: ${v}`), '',
     `These notes are background, so the work can carry on in a new chat. The requests below were made in the earlier chat and most are finished: do not do them again. Files may have changed since, so check them before relying on anything here. Long messages were shortened.${log ? ' If something essential is missing, search the full log for it, but do not read all of it.' : ''}`, '',
     '## Where it stopped', '', '**Last request:**', '', cut(last.ask, room * 0.1), '',
@@ -195,7 +202,7 @@ function notes({ tool, name, log, chat, size, busy }) {
 function readChat(tool, log, offset = 0) {
   const r = reader();
   r.offset = offset;
-  ({ claude: readClaude, codex: readCodex, grok: readGrok, antigravity: readAntigravity })[tool](log, r);
+  ({ claude: readClaude, codex: readCodex, grok: readGrok, antigravity: readAntigravity })[aiOf(tool)](log, r);
   return r.chat;
 }
 function writeNotes(file, { tool, name, log, chat, size, busy }) {
@@ -206,7 +213,7 @@ function writeNotes(file, { tool, name, log, chat, size, busy }) {
 }
 
 function draft({ tool, id, name, size, busy }) {
-  const log = TOOLS[tool] && findLog(tool, String(id));
+  const log = known(tool) && findLog(tool, String(id));
   if (!log) throw new Error('The log of this chat was not found.');
   const r = { chat: readChat(tool, log) };
   if (!r.chat.turns.length) throw new Error('This chat has no messages yet.');
@@ -215,7 +222,7 @@ function draft({ tool, id, name, size, busy }) {
 }
 
 function writeDraft(tool, id, text) {
-  if (!Object.hasOwn(TOOLS, tool) || !text?.trim() || text.length > 500000) throw new Error('Use between 1 and 500,000 characters.');
+  if (!known(tool) || !text?.trim() || text.length > 500000) throw new Error('Use between 1 and 500,000 characters.');
   fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
   for (const n of fs.readdirSync(DIR)) {
     if (!/^(claude|codex|grok|antigravity)-[\w-]+\.md$/.test(n)) continue;
@@ -234,15 +241,16 @@ function handoff(source) {
 
 // The models each tool offers on this computer. Names come from the tools, so new ones appear by themselves.
 async function models(tool) {
-  if (tool === 'claude') return { models: [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['fable', 'Fable']].map(([id, label]) => ({ id, label })) };
-  if (tool === 'codex') {
-    const list = readJson(path.join(DIRS.codex, 'models_cache.json'), {}).models || [];
+  const ai = aiOf(tool);
+  if (ai === 'claude') return { models: [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['fable', 'Fable']].map(([id, label]) => ({ id, label })) };
+  if (ai === 'codex') {
+    const list = readJson(path.join(accounts.homeOf(tool) || DIRS.codex, 'models_cache.json'), {}).models || [];
     return { models: list.filter(m => m.visibility === 'list').sort((a, b) => a.priority - b.priority).map(m => ({ id: m.slug, label: m.display_name || m.slug })) };
   }
   if (tool === 'antigravity') return antigravity.models();
   const bin = findBin('grok');
-  if (tool !== 'grok' || !bin) return { models: [] };
-  const text = await new Promise(resolve => { execFile(...launch(bin, ['models'], { timeout: 15e3 }), (e, stdout, stderr) => resolve(`${stdout}\n${stderr}`)).stdin.end(); });
+  if (ai !== 'grok' || !bin) return { models: [] };
+  const text = await new Promise(resolve => { execFile(...launch(bin, ['models'], { env: accounts.envOf(tool), timeout: 15e3 }), (e, stdout, stderr) => resolve(`${stdout}\n${stderr}`)).stdin.end(); });
   return { signedOut: /not (authenticated|signed in|logged in)/i.test(text), models: [...text.matchAll(/^\s+[*-]\s+(\S+)/gm)].map(m => ({ id: m[1], label: m[1] })) };
 }
 
@@ -252,13 +260,16 @@ function withSize(call) {
   return !size ? call : WIN ? `$env:${VARIABLE}='${size}'; ${call}` : `env ${VARIABLE}=${size} ${call}`;
 }
 
+const inAccount = (tool, call) => accounts.inAccount(tool, call, { WIN, quote });
+
 // The command that opens the new chat. The question comes first, because --add-dir takes every word after it.
 // from: the folder the earlier chat worked in, when the new one starts in another.
 function command({ tool, bin, model, file, from }) {
   if (model && !/^[\w.:/[\]-]+$/.test(model)) throw new Error('Invalid model name.');
   const ask = `Read all of ${file}. It holds notes from my earlier chat.${from ? ` That chat worked in ${from}; this one works in the current folder.` : ''} Then tell me in a few lines where things stand and what is still open, and wait for my next message. Don't start any work yet.`;
   if (tool === 'antigravity') return [withSize(callOf(bin || 'agy')), '-i', quote(ask), ...(model ? ['--model', quote(model)] : []), '--add-dir', quote(path.dirname(file))].join(' ');
-  return [callOf(bin || tool), quote(ask), ...(model ? [tool === 'claude' ? '--model' : '-m', quote(model)] : []), ...(tool === 'codex' ? [] : ['--add-dir', quote(path.dirname(file))])].join(' ');
+  const ai = aiOf(tool);
+  return [inAccount(tool, callOf(bin || ai)), quote(ask), ...(model ? [ai === 'claude' ? '--model' : '-m', quote(model)] : []), ...(ai === 'codex' ? [] : ['--add-dir', quote(path.dirname(file))])].join(' ');
 }
 
 // Finds the model that was meant: its exact name, or a word that fits only one.
@@ -268,8 +279,8 @@ function findModel(list, word, to) {
   const exact = list.find(m => m.id.toLowerCase() === w || m.label.toLowerCase() === w);
   const fits = exact ? [exact] : list.filter(m => m.id.toLowerCase().includes(w));
   if (fits.length === 1) return fits[0];
-  if (!fits.length && to === 'claude' && /^claude-[\w.[\]-]+$/.test(w)) return { id: w, label: w };
-  throw new Error(fits.length ? `"${word}" fits more than one ${TOOLS[to]} model: ${fits.map(m => m.id).join(', ')}.` : `${TOOLS[to]} has no model called "${word}" here. It offers: ${list.map(m => m.id).join(', ')}.`);
+  if (!fits.length && aiOf(to) === 'claude' && /^claude-[\w.[\]-]+$/.test(w)) return { id: w, label: w };
+  throw new Error(fits.length ? `"${word}" fits more than one ${TOOLS[aiOf(to)]} model: ${fits.map(m => m.id).join(', ')}.` : `${TOOLS[aiOf(to)]} has no model called "${word}" here. It offers: ${list.map(m => m.id).join(', ')}.`);
 }
 
 // Each VS Code window with QuotaBoo listens here. The one this chat runs in opens the new chat beside it.
@@ -303,17 +314,17 @@ function codexTerminals(cwd) {
 
 // Everything in one step, for the panel icon and for /continue-in: notes, then the new chat.
 async function start({ tool, id, name, busy, cwd, to, model }) {
-  const bin = TOOLS[to] && findBin(to);
-  if (!bin) throw new Error(`${TOOLS[to] || `"${to}"`} was not found on this computer.`);
+  const bin = known(to) && findBin(aiOf(to));
+  if (!bin) throw new Error(`${known(to) ? TOOLS[aiOf(to)] : `"${to}"`} was not found on this computer.`);
   const offer = await models(to);
-  if (offer.signedOut) throw new Error(`You are signed out of ${TOOLS[to]}. Run "${to === 'antigravity' ? 'agy' : to} login" in a terminal, then try again.`);
+  if (offer.signedOut) throw new Error(`You are signed out of ${accounts.nameOf(to)}. ${accounts.accountsOf(aiOf(to)).length > 1 ? 'Sign in under Settings > Accounts in QuotaBoo' : `Run "${to === 'antigravity' ? 'agy' : to} login" in a terminal`}, then try again.`);
   const chosen = findModel(offer.models, model, to);
   const made = handoff({ tool, id, name, busy, size: readSettings(readJson(path.join(DIRS.data, 'config.json'), {})).notesSize });
   const folder = [cwd, made.cwd].find(d => d && fs.existsSync(d)) || os.homedir();
-  const opened = await openInWindow({ pids: [...ancestors(), ...(tool === 'codex' ? codexTerminals(folder) : [])], to, model: chosen.id, file: made.file, cwd: folder, name });
+  const opened = await openInWindow({ pids: [...ancestors(), ...(aiOf(tool) === 'codex' ? codexTerminals(folder) : [])], to, model: chosen.id, file: made.file, cwd: folder, name });
   if (!opened) openTerminal(folder, command({ tool: to, bin, model: chosen.id, file: made.file }));
   require('./journal.js').link({ tool, id, name, cwd: folder }, to, made.file, chosen.id);
-  return { ...made, text: `Continuing in ${TOOLS[to]}${chosen.label ? ` (${chosen.label})` : ''} in a new ${opened ? 'VS Code terminal' : 'terminal window'}. This chat is kept.` };
+  return { ...made, text: `Continuing in ${accounts.nameOf(to)}${chosen.label ? ` (${chosen.label})` : ''} in a new ${opened ? 'VS Code terminal' : 'terminal window'}. This chat is kept.` };
 }
 
 // Types /compact into the terminal a chat runs in. Enter is left to the user, who may have something half-typed there.
@@ -332,10 +343,14 @@ function resume({ tool, bin, id, copy }) {
     const c = antigravity.transcripts().find(x => x.id === id);
     return [withSize(callOf(bin)), ...(c && c.root !== 'antigravity-cli' ? [`--app_data_dir=${c.root}`] : []), '--resume', quote(id)].join(' ');
   }
-  return [callOf(bin), ...(tool === 'codex' ? [copy ? 'fork' : 'resume'] : ['--resume']), quote(id), ...(copy && tool !== 'codex' ? ['--fork-session'] : [])].join(' ');
+  const codex = aiOf(tool) === 'codex';
+  return [inAccount(tool, callOf(bin)), ...(codex ? [copy ? 'fork' : 'resume'] : ['--resume']), quote(id), ...(copy && !codex ? ['--fork-session'] : [])].join(' ');
 }
 
-module.exports = { draft, writeDraft, openInWindow, codexTerminals, findLog, readChat, writeNotes, resume, compact, ancestors, handoff, models, command, hide, cut, notes, findModel, findBin, start, TOOLS, DIR, WINDOWS };
+// The command of an AI's own sign-in. QuotaBoo doesn't see what is typed there.
+const login = (tool, bin) => `${inAccount(tool, callOf(bin || (tool === 'antigravity' ? 'agy' : aiOf(tool))))} ${aiOf(tool) === 'claude' ? 'auth login' : 'login'}`;
+
+module.exports = { draft, writeDraft, openInWindow, codexTerminals, findLog, readChat, writeNotes, resume, compact, ancestors, handoff, models, command, hide, cut, notes, findModel, findBin, start, login, TOOLS, DIR, WINDOWS };
 if (require.main === module) {
   const a = JSON.parse(process.argv[2] || '{}');
   Promise.resolve().then(() => (a.models ? models(a.models) : a.start ? start(a.start) : a.compact ? compact(a.compact) : a.draft ? draft(a.draft) : handoff(a))).then(r => process.stdout.write(JSON.stringify(r)), e => { console.error(e.message); process.exitCode = 1; });

@@ -48,6 +48,6 @@ process.stdin.on('data', c => { input += c; }).on('end', () => {
   let d = {};
   let latest = null;
   try { d = JSON.parse(input); } catch { /* show what is known */ }
-  try { latest = JSON.parse(fs.readFileSync(path.join(DATA, 'latest-2.json'), 'utf8')); } catch { /* not collected yet */ }
+  try { latest = JSON.parse(fs.readFileSync(path.join(DATA, 'latest-3.json'), 'utf8')); } catch { /* not collected yet */ }
   try { process.stdout.write(`${line(d, latest) || 'QuotaBoo'}\n`); } catch { process.stdout.write('QuotaBoo\n'); }
 });

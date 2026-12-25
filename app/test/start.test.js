@@ -20,7 +20,7 @@ test('the app opens the dashboard, asks its questions, and stays in the tray', {
   put(`${root}/data/config.json`, JSON.stringify({ setupDone: true }));
   // Eight past weeks, which are the widest part of the Usage tab.
   const end = reset.setHours(6, 0, 0, 0);
-  put(`${root}/data/state-8.json`, JSON.stringify({ version: 8, files: {}, peaks: { claude: Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map(n => [end - n * 7 * 864e5, 30 + n])) } }));
+  put(`${root}/data/state-9.json`, JSON.stringify({ version: 9, files: {}, peaks: { claude: Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map(n => [end - n * 7 * 864e5, 30 + n])) } }));
   put(`${root}/claude/sessions/1.json`, JSON.stringify({ pid: process.pid, sessionId: '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10', cwd: project, name: 'Boat', status: 'idle', updatedAt: Date.now() }));
   if (linux) for (const [name, does] of [['claude', 'exit 0'], ['x-terminal-emulator', `echo "$@" > "${root}/opened"`]]) { put(`${root}/bin/${name}`, `#!/bin/sh\n${does}\n`); fs.chmodSync(`${root}/bin/${name}`, 0o755); }
   const env = envOf(root, { QUOTABOO_SILENT: '1', QUOTABOO_APP_DIR: path.join(root, 'app'), TERM: 'dumb', XDG_CONFIG_HOME: path.join(root, 'config') });

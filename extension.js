@@ -89,6 +89,7 @@ function activate(context) {
       searcher?.kill();
       searcher = null; // so nothing more is sent about it
       for (const r of reviews) r.close();
+      if (APP) vscode.commands.executeCommand('app.hideNames');
     }
     updateStatus();
     publish({ saved: true });
@@ -552,7 +553,8 @@ function activate(context) {
 
   function setOption(key, value) {
     let wrong = null;
-    changeConfig(c => { wrong = problem(c, key, value); if (!wrong) c[key] = value; });
+    try { changeConfig(c => { wrong = problem(c, key, value); if (!wrong) c[key] = value; }); }
+    catch (e) { vscode.window.showErrorMessage(`QuotaBoo: couldn't save this setting: ${e.message}`); publish({ saved: true }); return; }
     if (wrong && outdated(true)) return;
     if (wrong) { vscode.window.showWarningMessage(`QuotaBoo: ${wrong}.`); publish({ saved: true }); return; }
     if (key === 'privacy') syncPrivacy();
@@ -714,7 +716,7 @@ function activate(context) {
       openChat({ to: to.tool, bin: to.bin, model, file: made.file, cwd, name: s.name, from: before && before !== cwd ? before : '' });
       journal.link(s, to.tool, made.file, model);
       Promise.resolve(running).then(() => refresh(false, true));
-      if (await vscode.window.showInformationMessage(`Continued in ${to.label} with ${Math.max(1, Math.round(made.tokens / 1e3))}K tokens of notes.`, 'Show notes') === 'Show notes') vscode.window.showTextDocument(vscode.Uri.file(made.file));
+      if (await vscode.window.showInformationMessage(`Continued in ${to.label} with ${Math.max(1, Math.round(made.tokens / 1e3))}K tokens of notes.`, 'Show notes') === 'Show notes' && !isPrivate()) vscode.window.showTextDocument(vscode.Uri.file(made.file));
     } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: couldn't continue this chat: ${e.message}`); }
   }
 

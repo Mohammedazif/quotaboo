@@ -31,7 +31,7 @@ test('the app opens the dashboard, asks its questions, and stays in the tray', {
   child.stderr.on('data', d => { said += d; });
   const code = await new Promise(done => child.on('close', done));
   const steps = Object.assign({}, ...out.split('\n').filter(l => l.startsWith('{')).map(l => JSON.parse(l)));
-  assert.ok(!steps.failed && steps.done, `${steps.failed || 'It ended early'}\n${said.slice(-1500)}`);
+  assert.ok(!steps.failed && steps.done, `${steps.failed || 'It ended early'}\nafter: ${Object.keys(steps).filter(k => k !== 'failed').pop()}\n${said.slice(-1500)}`);
   assert.strictEqual(code, 0);
   assert.ok(steps.dashboard.tabs.length > 3 && steps.dashboard.background);
   assert.deepStrictEqual(steps.page, { node: 'undefined,undefined,undefined', root: null });
@@ -41,6 +41,10 @@ test('the app opens the dashboard, asks its questions, and stays in the tray', {
   assert.deepStrictEqual(steps.export, { wrong: 'Use at least 10 characters', toast: 'Exported 1 chat', opened: ['out.tar.gz'] });
   assert.deepStrictEqual(steps.monitor, { left: true, top: true });
   if (linux) assert.deepStrictEqual(steps.continued, [true, true]);
+  assert.deepStrictEqual(steps.escape, [1, 0]);
+  assert.strictEqual(steps['not saved'], true);
+  assert.deepStrictEqual(steps.privacy, { notes: linux, windows: 1 });
+  assert.ok(steps.saving.length && steps.saving.every(p => p.includes('showOverwriteConfirmation')));
   assert.deepStrictEqual(steps.tabs, []);
   assert.strictEqual(steps['after a crash'], true);
   assert.strictEqual(steps['comes back'], true);

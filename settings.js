@@ -65,8 +65,9 @@ function changeConfig(file, change) {
   try { config = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* none yet */ }
   change(config);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(config, null, 2), { mode: 0o600 });
-  fs.renameSync(`${file}.tmp`, file);
+  const tmp = `${file}.${process.pid}.tmp`; // the app and VS Code can save at the same moment
+  fs.writeFileSync(tmp, JSON.stringify(config, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
 }
 
 module.exports = { SETTINGS, readSettings, folderLimits, problem, changeConfig };

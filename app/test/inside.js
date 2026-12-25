@@ -14,7 +14,8 @@ shell.showItemInFolder = f => { opened.push(f); };
 const folder = path.join(home, 'shared');
 const target = path.join(home, 'out.tar.gz');
 dialog.showOpenDialog = async () => ({ filePaths: [folder] });
-dialog.showSaveDialog = async () => ({ filePath: target });
+const saving = [];
+dialog.showSaveDialog = async (...a) => { saving.push(a.pop().properties); return { filePath: target }; };
 const failed = message => { process.stdout.write(`${JSON.stringify({ failed: message })}\n`); app.exit(1); };
 dialog.showErrorBox = (title, text) => failed(`${title}: ${text}`);
 setTimeout(() => failed('It took too long'), 80e3).unref();
@@ -98,7 +99,7 @@ async function run() {
   const text = await until('its text', () => inPage(small, "document.querySelector('#text').textContent"));
   await shot(small, 'monitor');
   say('monitor', { left: /Claude {3}5h 70%/.test(text), top: small.isAlwaysOnTop() });
-  await inPage(small, "document.querySelector('button').click(); 0");
+  await inPage(small, "document.querySelector('button').click(); 0").catch(() => {}); // as below: it can close before it answers
   await until('the monitor to close', () => !titled('QuotaBoo monitor'));
 
   // A chat that carries on in another one: the notes are shown first, and then a terminal opens.
@@ -109,11 +110,38 @@ async function run() {
     const review = await until('the notes', () => titled('Review handoff'));
     await until('their text', () => inPage(review, "/Paint the boat/.test(document.querySelector('textarea').value)"));
     await shot(review, 'review');
-    await inPage(review, "document.querySelector('#send').click(); 0");
+    await inPage(review, "document.querySelector('#send').click(); 0").catch(() => {}); // the window can close before it answers
     const line = await until('the terminal', () => fs.readFileSync(path.join(home, 'opened'), 'utf8'));
     await until('the notes to close', () => !titled('Review handoff'));
     say('continued', [/claude/.test(line), /handoffs/.test(line)]);
   }
+
+  // One Escape takes away one question, the one on top.
+  const open = () => inDialogs(w, "return root.querySelectorAll('dialog[open]').length;");
+  const escape = () => { for (const type of ['keyDown', 'keyUp']) w.webContents.sendInputEvent({ type, keyCode: 'Escape' }); };
+  const ask = async () => { const n = await open(); post({ continueChat: '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10' }); await until('a question', async () => await open() > n); };
+  const left = [];
+  await ask();
+  await ask();
+  for (let n = 2; n--;) { escape(); await until('a question to go', async () => await open() <= n); await wait(150); left.push(await open()); }
+  say('escape', left);
+
+  // A setting that can't be saved says so.
+  const blocked = path.join(process.env.QUOTABOO_DATA_DIR, `config.json.${process.pid}.tmp`);
+  fs.mkdirSync(blocked);
+  post({ set: 'warnAt', value: 71 });
+  say('not saved', await until('the problem', () => inDialogs(w, "return [...root.querySelectorAll('.toast.error p')].some(p => /couldn't save this setting/.test(p.textContent));")));
+  fs.rmdirSync(blocked);
+
+  // Privacy takes away what shows names and texts: lists, and notes in a window of their own.
+  let notes = false;
+  if (process.platform === 'linux') { await press(w, 'Show notes'); notes = await until('the notes', () => BrowserWindow.getAllWindows().some(b => /\.md$/.test(b.getTitle()))); }
+  await ask();
+  post({ set: 'privacy', value: true });
+  await until('the list to close', async () => await open() === 0);
+  say('privacy', { notes, windows: BrowserWindow.getAllWindows().length });
+  post({ set: 'privacy', value: false });
+  await until('Privacy to end', () => !config().privacy);
 
   // Every tab fits a narrow window too, and the page comes back when its process dies.
   const misfits = [];
@@ -136,6 +164,7 @@ async function run() {
   await until('the window to hide', () => !w.isVisible());
   app.emit('second-instance');
   say('comes back', await until('the window', () => w.isVisible()));
+  say('saving', saving);
   say('errors', errors.filter(e => !/example\.com|Not allowed to load local resource/.test(e)));
   say('done', true);
   app.quit();

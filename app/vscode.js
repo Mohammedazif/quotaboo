@@ -89,6 +89,7 @@ function create(host) {
     revealFileInOS: u => host.reveal(u.fsPath),
     'workbench.action.reloadWindow': () => host.restart(),
     'app.monitor': () => host.monitor(),
+    'app.hideNames': () => host.hideNames(),
   };
 
   return {

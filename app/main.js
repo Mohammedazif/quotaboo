@@ -49,7 +49,7 @@ function shellPath() {
   if (WIN || process.env.TERM) return Promise.resolve();
   const mark = '__quotaboo__';
   return new Promise(done => {
-    execFile(process.env.SHELL || '/bin/sh', ['-ilc', `printf '${mark}%s' "$PATH" ${MOVED.map(k => `"$${k}"`).join(' ')} ''`], { timeout: 4000 }, (err, out) => {
+    execFile(process.env.SHELL || '/bin/sh', ['-ilc', `printf '${mark}%s' "$PATH" ${MOVED.map(k => `"$${k}"`).join(' ')} ''`], { timeout: 4000, killSignal: 'SIGKILL' }, (err, out) => { // a shell with a prompt ignores a polite end
       const own = (process.env.PATH || '').split(':');
       const [, all = '', ...moved] = String(out).split(mark);
       MOVED.forEach((k, i) => { if (!process.env[k] && path.isAbsolute(moved[i] || '')) process.env[k] = moved[i]; });
@@ -114,10 +114,18 @@ function newPage({ type, title, main }) {
   win.on('close', e => {
     if (quitting) return;
     e.preventDefault(); // readings and alerts go on
-    win.hide();
+    // macOS would keep an empty screen for a full one that is hidden.
+    if (MAC && win.isFullScreen()) win.once('leave-full-screen', () => win.hide()).setFullScreen(false); else win.hide();
     if (!state.closeTold && !QUIET) { remember('closeTold', true); new Notification({ title: 'QuotaBoo is still running', body: 'It keeps reading your usage. Open or quit it with its icon in the tray.', icon }).show(); }
   });
-  win.webContents.on('render-process-gone', () => { if (!quitting) { ready = false; page.load(pages.get(id).html); } });
+  let died = 0;
+  win.webContents.on('render-process-gone', () => {
+    if (quitting) return;
+    ready = false;
+    const again = Date.now() - died < 10e3 ? 5000 : 0; // not without a pause, if it can't stay open
+    died = Date.now();
+    setTimeout(() => { if (!quitting && !win.isDestroyed()) page.load(pages.get(id).html); }, again);
+  });
   return page;
 }
 
@@ -139,6 +147,8 @@ function serve(request) {
 let ready = false; // the main window can show them
 let last = 0;
 const asked = new Map(); // id -> { q, on }
+const notices = new Set();
+const texts = new Set(); // windows with notes
 ipcMain.on('dialogs-ready', e => { if (!mainPage || e.sender !== mainPage.win.webContents) return; ready = true; for (const [id, { q }] of asked) mainPage.tell('ask', { id, ...q }); });
 ipcMain.handle('answer', (e, { id, event, value }) => {
   const a = mainPage && e.sender === mainPage.win.webContents && asked.get(id);
@@ -152,7 +162,12 @@ function put(q, on) {
   if (mainPage && !seen) {
     // Something you started comes to the front. Other news waits in the window, and the system says so.
     if (q.modal || q.kind === 'pick' || q.kind === 'input') mainPage.show();
-    else if (q.kind === 'message' && !QUIET) { const n = new Notification({ title: 'QuotaBoo', body: q.text, icon }); n.on('click', () => mainPage.show()); n.show(); }
+    else if (q.kind === 'message' && !QUIET) {
+      const n = new Notification({ title: 'QuotaBoo', body: isPrivate() ? 'There is a message for you. Open QuotaBoo to read it.' : q.text, icon });
+      notices.add(n); // without this it could be cleaned up before you click it
+      n.on('click', () => { notices.delete(n); mainPage.show(); }).on('close', () => notices.delete(n));
+      n.show();
+    }
   }
   if (ready) mainPage.tell('ask', { id, ...q });
   return { close() { if (asked.delete(id) && ready) mainPage.tell('end', id); }, update(now) { const a = asked.get(id); if (!a) return; Object.assign(a.q, now); if (ready) mainPage.tell('update', { id, ...now }); } };
@@ -244,6 +259,7 @@ function makeMenu() {
 
 // ---- What vscode.js asks for
 
+const SAVING = ['createDirectory', 'showOverwriteConfirmation']; // Linux doesn't ask by itself before it replaces a file
 const parent = () => (mainPage && mainPage.win.isVisible() ? [mainPage.win] : []);
 const host = {
   home: os.homedir(), page: newPage, ask, list: put, monitor, status,
@@ -252,9 +268,19 @@ const host = {
   copy: t => clipboard.writeText(t),
   terminal: (cwd, line) => openTerminal(cwd, line, e => vscode.window.showErrorMessage(`QuotaBoo: ${e.message}`)),
   reveal: f => shell.showItemInFolder(f),
-  restart() { quitting = true; app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : {}); app.quit(); },
+  restart() {
+    quitting = true;
+    for (const k of [...passed.keys()]) unpass(k); // the new one starts with what this one started with
+    app.relaunch({ args: process.argv.slice(1), ...(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : {}) });
+    app.quit();
+  },
+  // Privacy was turned on: notes and lists that are open show names and texts of chats.
+  hideNames() {
+    for (const page of [...texts]) page.close();
+    for (const { q, on } of [...asked.values()]) if (q.kind === 'pick' || q.kind === 'input') on('hide');
+  },
   openFile: async o => (await dialog.showOpenDialog(...parent(), o)).filePaths,
-  saveFile: async o => (await dialog.showSaveDialog(...parent(), o)).filePath,
+  saveFile: async o => (await dialog.showSaveDialog(...parent(), { ...o, properties: SAVING })).filePath,
   // In VS Code if it is there, otherwise in the file manager.
   openFolder(folder) {
     const code = findBin('code');
@@ -266,11 +292,13 @@ const host = {
   // Notes, to read, copy or save.
   text({ title, content }) {
     const page = newPage({ type: 'quotaboo.text', title });
+    texts.add(page);
+    page.on('closed', () => texts.delete(page));
     page.on('message', async m => {
       if (m === 'ready') page.send({ content });
       if (m === 'copy') clipboard.writeText(content);
       if (m !== 'save') return;
-      const { filePath } = await dialog.showSaveDialog(page.win, { defaultPath: path.join(os.homedir(), /\.md$/.test(title) ? title : `${title}.md`) });
+      const { filePath } = await dialog.showSaveDialog(page.win, { defaultPath: path.join(os.homedir(), /\.md$/.test(title) ? title : `${title}.md`), properties: SAVING });
       if (filePath) fs.writeFile(filePath, content, err => { if (err) dialog.showErrorBox('QuotaBoo', err.message); });
     });
     page.load(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src ${ORIGIN}">
@@ -283,11 +311,20 @@ const TEXT_JS = "const api=acquireVsCodeApi();addEventListener('message',e=>{doc
 
 // ---- Start
 
+// What the app adds to the environment. A value you had set yourself comes back when the app's own goes.
+const passed = new Map(); // name -> what it was before
+const pass = (k, v) => { if (!passed.has(k)) passed.set(k, process.env[k]); process.env[k] = v; };
+const unpass = k => { if (!passed.has(k)) return; const was = passed.get(k); passed.delete(k); if (was === undefined) delete process.env[k]; else process.env[k] = was; };
 const context = { subscriptions: [], extensionPath: CORE, extensionUri: { fsPath: CORE }, globalState: { get: k => state[k], update: async (k, v) => remember(k, v) },
   // VS Code hands these to its terminals. Here the terminals get them from the app.
-  environmentVariableCollection: { get: k => (process.env[k] === undefined ? undefined : { value: process.env[k] }), replace(k, v) { process.env[k] = v; }, delete(k) { delete process.env[k]; } } };
+  environmentVariableCollection: { get: k => (passed.has(k) ? { value: process.env[k] } : undefined), replace: pass, delete: unpass } };
 
 process.on('unhandledRejection', e => { if (vscode) vscode.window.showErrorMessage(`QuotaBoo: ${e && e.message ? e.message : e}`); else console.error(e); });
+process.on('uncaughtException', e => {
+  if (vscode) { vscode.window.showErrorMessage(`QuotaBoo: ${e && e.message ? e.message : e}`); return; }
+  dialog.showErrorBox('QuotaBoo could not start', String(e && e.stack || e));
+  app.exit(1);
+});
 
 async function start() {
   const scripts = { '/small.js': SMALL_JS, '/text.js': TEXT_JS };

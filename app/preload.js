@@ -56,7 +56,8 @@ const act = (text, onclick, more = '') => el('button', { type: 'button', classNa
 
 function dialog(id, title, parts, foot) {
   const box = el('dialog', { className: 'box', ariaLabel: title || 'QuotaBoo' }, title ? el('h2', { textContent: title }) : '', ...parts, el('footer', {}, ...foot));
-  box.addEventListener('cancel', e => { e.preventDefault(); answer(id, 'hide'); });
+  box.setAttribute('closedby', 'none'); // one Escape would close every question that no click has opened, so see below
+  box.hide = () => answer(id, 'hide');
   root.append(box);
   box.showModal();
   return () => { box.close(); box.remove(); };
@@ -73,8 +74,12 @@ const KINDS = {
       el('div', { className: 'top' }, el('p', { textContent: q.text }), el('button', { type: 'button', className: 'close', textContent: '✕', ariaLabel: 'Close', onclick: () => answer(id, 'hide') })),
       q.buttons.length ? el('footer', {}, ...q.buttons.map((b, i) => act(b, () => answer(id, 'accept', b), i ? '' : 'first'))) : '');
     toasts.append(box);
-    const timer = q.buttons.length ? 0 : setTimeout(() => answer(id, 'hide'), q.level === 'info' ? 8000 : 20000);
-    return { close() { clearTimeout(timer); box.remove(); } };
+    // It goes by itself, but only after you could see it.
+    let timer = 0;
+    const count = () => { clearTimeout(timer); if (!q.buttons.length && document.visibilityState === 'visible') timer = setTimeout(() => answer(id, 'hide'), q.level === 'info' ? 8000 : 20000); };
+    document.addEventListener('visibilitychange', count);
+    count();
+    return { close() { document.removeEventListener('visibilitychange', count); clearTimeout(timer); box.remove(); } };
   },
   progress(id, q) {
     const box = el('div', { className: 'toast', role: 'status' }, el('p', { className: 'busy', textContent: q.text }));
@@ -145,6 +150,13 @@ if (main) {
   ipcRenderer.on('ask', (e, { id, ...q }) => { if (!shown.has(id)) shown.set(id, KINDS[q.kind](id, q)); });
   ipcRenderer.on('update', (e, { id, ...q }) => shown.get(id)?.update?.(q));
   ipcRenderer.on('end', (e, id) => { shown.get(id)?.close(); shown.delete(id); });
+  addEventListener('keydown', e => {
+    const top = e.key === 'Escape' && !e.isComposing && root && [...root.querySelectorAll('dialog[open]')].pop();
+    if (!top) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!e.repeat) top.hide();
+  }, true);
 }
 addEventListener('DOMContentLoaded', () => {
   const dark = matchMedia('(prefers-color-scheme:dark)');

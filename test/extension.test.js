@@ -71,11 +71,13 @@ afterEach(() => stop && stop());
 // Starts the extension and keeps everything it asks of VS Code.
 // choose: your answer to a message, a list or a question. terminals: the ones that are open, by the program they run.
 // folders: the ones that are open in the window. confirm: VS Code's own setting for closing with programs in terminals.
-function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], name, folders, confirm = 'never' } = {}) {
+// installed: other extensions, by id. can: the commands they have. tabs: the open editor tabs.
+function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], name, folders, confirm = 'never', installed = {}, can = [], tabs = [] } = {}) {
   process.env.PATH = PATH;
   Object.assign(process.env, envOf(dir));
   for (const f of Object.keys(require.cache)) if ([SOURCE, code].includes(path.dirname(f))) delete require.cache[f]; // they remember their folders
-  const w = { asked: [], ran: [], docs: [], panels: [], monitors: [], commands: {}, bar: { show() {}, dispose() {} }, terminals: terminals.map(pid => newTerminal({ processId: Promise.resolve(pid) })) };
+  require('../reopen.js').START = 300; // no other extensions to wait for here
+  const w = { asked: [], ran: [], active: [], docs: [], panels: [], monitors: [], commands: {}, bar: { show() {}, dispose() {} }, terminals: terminals.map(pid => newTerminal({ processId: Promise.resolve(pid) })) };
   const ask = kind => async (first, ...rest) => {
     const [text, items] = Array.isArray(first) ? [rest[0].title, first] : [first?.title || first, rest];
     w.asked.push({ kind, text, items });
@@ -85,9 +87,10 @@ function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], n
     vscode: some({
       StatusBarAlignment: {}, ViewColumn: {}, ProgressLocation: {}, TabInputWebview: class {}, TerminalExitReason: { Shutdown: 1, User: 3 },
       MarkdownString: class { constructor(v = '') { this.value = v; } appendMarkdown(v) { this.value += v; } },
-      Uri: { joinPath: (u, ...a) => ({ fsPath: path.join(u.fsPath, ...a) }), file: f => ({ fsPath: f }) }, env: some({ appName: 'Visual Studio Code' }),
+      Uri: { joinPath: (u, ...a) => ({ fsPath: path.join(u.fsPath, ...a) }), file: f => ({ fsPath: f }), parse: link => link }, env: some({ appName: 'Visual Studio Code', uriScheme: 'vscode', openExternal: async link => { w.ran.push(['link', link]); } }),
+      extensions: { getExtension: id => installed[id] && { id, packageJSON: installed[id], activate: async () => { w.active.push(id); } } },
       window: some({
-        terminals: w.terminals, state: { focused: true }, activeTextEditor: undefined, tabGroups: { all: [], close() {}, onDidChangeTabs: nothing },
+        terminals: w.terminals, state: { focused: true }, activeTextEditor: undefined, tabGroups: { all: [{ tabs }], close() {}, onDidChangeTabs: nothing },
         createStatusBarItem: () => w.bar, onDidCloseTerminal: f => { w.closeTerminal = (t, reason) => { w.terminals.splice(w.terminals.indexOf(t), 1); f(Object.assign(t, { exitStatus: { reason } })); }; return { dispose() {} }; },
         createTerminal: o => { const t = newTerminal({ ...o, processId: Promise.resolve(undefined) }); w.terminals.push(t); return t; },
         createWebviewPanel: type => { const p = newPanel(type); w.panels.push(p); return p; },
@@ -97,7 +100,7 @@ function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], n
       }),
       workspace: some({ name, workspaceFolders: folders?.map(f => ({ uri: { fsPath: f } })), openTextDocument: async o => o,
         getConfiguration: () => ({ get: () => confirm, async update(k, v) { confirm = v; w.ran.push(['setting', k, v]); } }) }),
-      commands: { registerCommand: (k, f) => { w.commands[k] = f; return { dispose() {} }; }, executeCommand: async (k, ...a) => (w.commands[k] ? w.commands[k](...a) : void w.ran.push([k, ...a])) },
+      commands: { getCommands: async () => can, registerCommand: (k, f) => { w.commands[k] = f; return { dispose() {} }; }, executeCommand: async (k, ...a) => (w.commands[k] ? w.commands[k](...a) : void w.ran.push([k, ...a])) },
     }),
     './desktop.js': { launch(folder) { const m = { folder, open: true, dispose() { m.open = false; } }; w.monitors.push(m); return m; } },
   };
@@ -809,7 +812,7 @@ test('reopen: a chat you closed yourself is not offered, and a window that shuts
   assert.deepStrictEqual(listed(dir), []);
 });
 
-test('reopen: a side panel and a chat without messages are left out', async () => {
+test('reopen: a chat of another program and one without messages are left out', async () => {
   const { dir, project } = home('reopen-empty');
   const w = start(dir, { terminals: [1], folders: [project] });
   await w.open();
@@ -821,6 +824,100 @@ test('reopen: a side panel and a chat without messages are left out', async () =
   await empty.open();
   await moment();
   assert.deepStrictEqual(listsIn(dir), []);
+});
+
+// The AIs' own extensions, as far as opening a chat goes.
+const EXTENSIONS = { 'anthropic.claude-code': {}, 'openai.chatgpt': { contributes: { customEditors: [{ viewType: 'chatgpt.conversationEditor' }] } }, 'google.google-antigravity': {} };
+const OPENS = ['claude-vscode.primaryEditor.open', 'antigravity.openConversation'];
+const opens = w => w.ran.filter(([k]) => /Editor\.open$|openConversation$|openWith$|^link$/.test(k));
+const claudeTab = label => ({ label, input: { viewType: 'mainThreadWebview-claudeVSCodePanel' } });
+const yes = (kind, text, items) => (kind === 'pick' ? items : items.find(i => /^Reopen/.test(i)));
+
+test('reopen: a chat in Claude\'s side panel comes back there, unless Claude did that already', async () => {
+  // This process stands for the part of VS Code that runs the extensions.
+  const { dir, project } = home('reopen-panel', { pid: process.pid });
+  start(dir, { folders: [project] });
+  await until(() => listed(dir).length, 'the list');
+  assert.deepStrictEqual(listsIn(dir)[0].chats.map(c => [c.id, c.panel]), [[ID, true]]);
+  await stop();
+  // Reload Window: Claude's own program goes on, or starts again before the question.
+  const reloaded = start(dir, { folders: [project], installed: EXTENSIONS, can: OPENS });
+  await until(() => listed(dir).length === 1 && listsIn(dir).length === 1, 'the list');
+  await moment();
+  assert.deepStrictEqual(questions(reloaded), []);
+  await stop();
+  closesWith(dir);
+
+  // VS Code brought back its tab, in which nothing runs until you look at it. Other tabs don't count.
+  const kept = start(dir, { folders: [project], installed: EXTENSIONS, can: OPENS, tabs: [{ label: 'a.js' }, claudeTab('Zebra checkout ')] });
+  await until(() => listsIn(dir).length === 0, 'the list to be empty');
+  await moment();
+  assert.deepStrictEqual(questions(kept), []);
+  await stop();
+
+  home('reopen-panel', { pid: process.pid });
+  start(dir, { folders: [project] });
+  await until(() => listed(dir).length, 'the list');
+  await stop();
+  closesWith(dir);
+  const w = start(dir, { folders: [project], installed: EXTENSIONS, can: OPENS, choose: yes, tabs: [{ label: 'Zebra checkout' }, claudeTab('Claude Code')] });
+  await until(() => opens(w).length, 'the side panel');
+  assert.deepStrictEqual([questions(w).length, opens(w), w.active, w.terminals], [1, [['claude-vscode.primaryEditor.open', ID]], ['anthropic.claude-code'], []]);
+  await until(() => listsIn(dir)[0]?.chats[0]?.panel, 'the list'); // still known as a side panel
+  await stop();
+  // A version without that command is asked with its link, and without the extension a terminal has to do.
+  const older = start(dir, { folders: [project], installed: EXTENSIONS, choose: yes });
+  await until(() => opens(older).length, 'the link');
+  assert.deepStrictEqual(opens(older), [['link', `vscode://anthropic.claude-code/open?session=${ID}`]]);
+  await stop();
+  const none = start(dir, { folders: [project], choose: yes });
+  await until(() => none.terminals.length && none.said('Claude opened in a terminal, because its extension is missing.'), 'the terminal');
+  assert.match(none.terminals[0].sent[0], new RegExp(`--resume '${ID}'$`));
+});
+
+test('reopen: Codex and Antigravity side panels, by the program that holds each chat', { skip: !linux }, async () => {
+  const { dir, project } = home('reopen-hosts', { pid: 2 ** 22 + 5 });
+  const at = new Date().toISOString();
+  const [a1, a2] = ['a1', 'a2'].map(n => `${n.repeat(4)}-1111-4222-8333-444444444444`);
+  put(`${dir}/codex/sessions/rollout-x-${CODEX_ID}.jsonl`, lines([{ type: 'session_meta', timestamp: at, payload: { id: CODEX_ID, cwd: project } }, { type: 'turn_context', timestamp: at, payload: { model: 'g' } },
+    { type: 'event_msg', timestamp: at, payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: 'Paint' }] } } },
+    { type: 'event_msg', timestamp: at, payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5, output_tokens: 5 }, total_token_usage: { total_tokens: 10 } } } }]));
+  const logs = {};
+  for (const [i, id] of [a1, a2].entries()) {
+    const log = path.join(dir, 'gemini/antigravity/brain', id, '.system_generated/logs/transcript.jsonl');
+    const created_at = new Date(Date.now() - i * 60e3).toISOString();
+    put(log, lines([{ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', created_at, content: '<USER_REQUEST>\nPaint\n</USER_REQUEST>' }, { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at, model: 'gemini-9', input_tokens: 9, output_tokens: 2, content: 'Done.' }]));
+    logs[log] = { name: `Zebra ${id.slice(0, 2)}`, cwd: project };
+  }
+  put(`${dir}/data/imported/logs.json`, JSON.stringify(logs));
+  const locks = [`${dir}/codex/thread-writer-locks/${CODEX_ID}.lock`, ...[a1, a2].map(id => `${dir}/gemini/antigravity/presence/${id}.lock`)];
+  const hold = locks.map(f => { put(f, ''); return spawn('flock', ['-o', f, 'sleep', '60'], { stdio: 'ignore', detached: true }); });
+  const release = () => { for (const p of hold) try { process.kill(-p.pid); } catch { /* ended */ } };
+  try {
+    const inodes = locks.map(f => `:${fs.statSync(f).ino} `);
+    await until(() => { const t = fs.readFileSync('/proc/locks', 'utf8'); return inodes.every(i => t.includes(i)); }, 'the locks');
+    start(dir, { folders: [project] });
+    await until(() => listed(dir).length === 3, 'the list');
+    assert.ok(listsIn(dir)[0].chats.every(c => c.panel));
+  } finally { release(); }
+  await stop();
+
+  // Codex's tab is back by itself, so only Antigravity's chats are offered. Its side panel holds one of them.
+  const w = start(dir, { folders: [project], installed: EXTENSIONS, can: OPENS, choose: yes, tabs: [{ label: 'Codex', input: { uri: { scheme: 'openai-codex', path: `/local/${CODEX_ID}` } } }] });
+  await until(() => w.said('Antigravity shows one chat at a time, so 1 more is in the Sessions tab.'), 'the message');
+  assert.deepStrictEqual([questions(w).map(q => q.text), opens(w)], [['2 chats were open when this window closed.'], [['antigravity.openConversation', a1]]]);
+  await until(() => listsIn(dir).some(l => l.closed.length === 1 && l.closed[0].id === a2), 'the rest');
+  await stop();
+
+  const chat = { id: CODEX_ID, tool: 'codex', name: 'Zebra', path: project, panel: true };
+  const left = () => { for (const n of names(`${dir}/data/open-chats`)) fs.rmSync(`${dir}/data/open-chats/${n}`); put(`${dir}/data/open-chats/${2 ** 22 + 5}-00000001.json`, JSON.stringify({ pid: 2 ** 22 + 5, app: 'Visual Studio Code', workspace: null, folders: [project], at: Date.now(), left: true, chats: [chat], closed: [] })); };
+  for (const [installed, expected] of [[EXTENSIONS, ['vscode.openWith', `openai-codex://route/local/${CODEX_ID}`, 'chatgpt.conversationEditor', { preview: false }]], [{ 'openai.chatgpt': {} }, ['link', `vscode://openai.chatgpt/local/${CODEX_ID}`]]]) {
+    left();
+    const codex = start(dir, { folders: [project], installed, choose: yes });
+    await until(() => opens(codex).length, 'the tab');
+    assert.deepStrictEqual([opens(codex), codex.terminals], [[expected], []]);
+    await stop();
+  }
 });
 
 test('reopen: several chats, some of which can not be opened', async () => {

@@ -27,6 +27,23 @@ const gonePid = spawnSync(process.execPath, ['-e', '']).pid;
 // What a window that crashed has left behind.
 const crashed = (dir, file, chats, more) => put(path.join(dir, file), JSON.stringify({ pid: gonePid, ...shop, at: Date.now() - MIN, chats, closed: [], ...more }));
 
+test('reopen: several chats of one side panel stay apart, and are still known as such in the next window', () => {
+  const r = load('panels');
+  const [one, two] = ['dddddddd-04', 'eeeeeeee-05'].map(id => chat(id, { tool: 'codex', panel: true, pid: undefined }));
+  const first = r.keep(() => shop);
+  const t = Date.now();
+  first.saw([one, two], open(one, two), t);
+  first.saw([one], open(one), t + SEC); // not closed for certain yet
+  assert.deepStrictEqual(ids(first.chats()).sort(), [one.id, two.id]);
+  first.leave();
+  const next = r.keep(() => shop);
+  next.takeOver();
+  assert.deepStrictEqual(next.closed().map(c => [c.id, c.panel]).sort(), [[one.id, true], [two.id, true]]);
+  next.opening(next.closed()[0]);
+  assert.strictEqual(next.chats()[0].panel, true);
+  next.forget();
+});
+
 test('reopen: the next window for the same project gets the chats, once, and others can only see them', () => {
   const r = load('next');
   const first = r.keep(() => shop);

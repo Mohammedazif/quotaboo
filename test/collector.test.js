@@ -1496,6 +1496,31 @@ test('antigravity: its add-on is added, answers, and is taken out again', { skip
   assert.ok(!fs.existsSync(`${g}/antigravity-cli/settings.json`));
 });
 
+test('open chats: on Windows and macOS the notes of the add-on say which program has one open', { skip: !linux }, () => {
+  const dir = `${root}/noted`;
+  const ago = h => new Date(Date.now() - h * 36e5).toISOString();
+  const id = n => `${String(n).repeat(8)}-1111-4222-8333-444444444444`;
+  const codex = (n, hours) => put(`${dir}/codex/sessions/rollout-x-${id(n)}.jsonl`, lines([{ type: 'session_meta', timestamp: ago(hours), payload: { id: id(n), cwd: dir } }, { type: 'turn_context', timestamp: ago(hours), payload: { model: 'g' } },
+    { type: 'event_msg', timestamp: ago(hours), payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5, output_tokens: 5 }, total_token_usage: { total_tokens: 10 } } } }]));
+  const note = (n, more) => put(`${dir}/data/programs/${id(n)}.json`, JSON.stringify({ id: id(n), pid: process.pid, server: false, at: Date.now() - n, ...more }));
+  for (const [n, hours] of [[1, 5], [2, 0], [3, 0], [4, 0], [5, 0], [6, 5], [7, 5]]) codex(n, hours);
+  note(1); // in a terminal, not used for hours
+  note(2); // the same terminal went on with chat 1
+  note(3, { pid: 2 ** 22 + 5 }); // its program ended just now
+  // 4: no note, as without the add-on
+  note(5, { pid: process.ppid, server: true }); // a side panel
+  note(6, { pid: process.ppid, server: true }); // the same one, but not used for hours
+  put(`${dir}/system.js`, "Object.defineProperty(process, 'platform', { value: 'darwin' });");
+  const log = path.resolve(`${dir}/gemini/antigravity-cli/brain/${id(8)}/.system_generated/logs/transcript.jsonl`);
+  put(log, lines(steps(dir, 'x').map(s => ({ ...s, created_at: ago(5) }))));
+  put(`${dir}/data/imported/logs.json`, JSON.stringify({ [log]: { name: 'Gate', cwd: dir } }));
+  note(8, { pid: 1 });
+  const seen = collectIn(dir, { NODE_OPTIONS: `--require ${dir}/system.js` }).sessions.map(s => [Number(s.id[0]), s.pid, s.host]);
+  assert.deepStrictEqual(seen.sort((a, b) => a[0] - b[0]), [[1, process.pid, undefined], [2, undefined, undefined], [4, undefined, undefined], [5, undefined, process.ppid], [8, 1, undefined]]);
+  // Linux sees the locks of both, so there the notes change nothing.
+  assert.deepStrictEqual(collectIn(dir).sessions, []);
+});
+
 test('antigravity: a chat that waits for you is shown, told once, and can be compacted in its terminal', { skip: !linux || !sqlite }, async () => {
   const dir = `${root}/gem4`;
   const cwd = path.join(dir, 'gate');
@@ -1515,8 +1540,8 @@ test('antigravity: a chat that waits for you is shown, told once, and can be com
     }
     const { ino } = fs.statSync(`${g}/presence/${mine}.lock`);
     for (let i = 0; i < 50 && !fs.readFileSync('/proc/locks', 'utf8').includes(`:${ino} `); i++) await new Promise(ok => setTimeout(ok, 40));
-    const open = () => collectIn(dir).sessions.map(s => [s.id, Boolean(s.waiting), s.busy, Boolean(s.pid)]);
-    assert.deepStrictEqual(open(), [[mine, true, false, true], [panel, false, true, false]]);
+    const open = () => collectIn(dir).sessions.map(s => [s.id, Boolean(s.waiting), s.busy, Boolean(s.pid), Boolean(s.host)]);
+    assert.deepStrictEqual(open(), [[mine, true, false, true, false], [panel, false, true, false, true]]);
     open();
     assert.strictEqual(fs.readdirSync(`${dir}/data/reminders`).filter(n => n.startsWith(`ask-antigravity-${mine}`)).length, 1);
   } finally { for (const p of holders) try { process.kill(-p.pid); } catch { /* ended */ } }

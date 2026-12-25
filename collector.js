@@ -16,7 +16,7 @@ const { readSettings, folderLimits } = require('./settings.js');
 const compacting = require('./compact.js');
 const { storage } = require('./storage.js');
 const antigravity = require('./antigravity.js');
-const { findBin, launch, notify, alive } = require('./platform.js');
+const { findBin, launch, notify, alive, stillRuns } = require('./platform.js');
 const sync = require('./sync.js');
 const grokFiles = require('./grok.js');
 
@@ -1116,11 +1116,12 @@ function openSessions(state, gemini = {}) {
   // state: what the tool itself says. That decides, because the add-on isn't told when you stop a reply.
   //   running: a reply has begun and not ended. step: when something last happened in it. waiting: since when it needs you.
   // After ten silent minutes a reply only counts as running when the add-on still expects its end too. `sure` skips that.
-  const push = (id, tool, name, cwd, { running, step = 0, waiting, sure }, last, st, pid) => {
+  // pid: the program in whose terminal the chat is. host: the one that has it open without a terminal, as for a side panel.
+  const push = (id, tool, name, cwd, { running, step = 0, waiting, sure }, last, st, pid, host) => {
     const { sent, asked } = noted(id);
     if (running && !waiting && asked > Math.max(sent, step)) waiting = asked;
     out.push({
-      id, tool, pid, name: name || 'Untitled', folder: path.basename(projectOf(cwd || HOME, cache)), path: cwd, at: projectOf(newest(st) || cwd || HOME, cache), last: last || 0, lastLabel: last ? dayTime(last) : '',
+      id, tool, pid, host, name: name || 'Untitled', folder: path.basename(projectOf(cwd || HOME, cache)), path: cwd, at: projectOf(newest(st) || cwd || HOME, cache), last: last || 0, lastLabel: last ? dayTime(last) : '',
       busy: Boolean(running && !waiting && (sure || sent || Date.now() - Math.max(step, last || 0) < ACTIVE_MS)), started: sent || undefined, waiting: waiting || undefined,
       context: (st && st.ctx) || 0, contextMax: (st && st.ctxMax) || 0,
     });
@@ -1128,6 +1129,19 @@ function openSessions(state, gemini = {}) {
   const find = (tool, end) => { const k = Object.keys(state.files).find(x => x.startsWith(`${tool}:`) && x.endsWith(end)); return k && state.files[k]; };
   const latest = st => Math.max(0, ...Object.values((st && st.last) || {}));
   const stepOf = st => (st && st.activity && st.activity.at) || latest(st);
+
+  // Where the system or the AI doesn't say which program has a chat open, the add-on noted it with your last message:
+  // chat -> that note, or null when the program has ended. In a terminal only its latest chat is still open.
+  const programs = new Map();
+  const known = new Set();
+  for (const n of walk(path.join(DIRS.data, 'programs'), n => n.endsWith('.json')).map(f => readJson(f, null)).filter(n => n && n.id).sort((a, b) => b.at - a.at)) {
+    if (!stillRuns(n)) programs.set(n.id, null);
+    else if (n.server || !known.has(n.pid)) programs.set(n.id, n);
+    known.add(n.pid);
+  }
+  // Without a note, and in a program that serves many chats, recent use has to do.
+  const inUse = (id, age) => { const n = programs.get(id); return n !== null && (Boolean(n && !n.server) || age < 30 * 60e3); };
+  const notedBy = id => { const n = programs.get(id); return !n ? [] : n.server ? [undefined, n.pid] : [n.pid]; };
 
   const dir = path.join(DIRS.claude, 'sessions');
   for (const f of walk(dir, n => /^\d+\.json$/.test(n))) {
@@ -1138,7 +1152,7 @@ function openSessions(state, gemini = {}) {
     push(s.sessionId, 'claude', s.name, s.cwd, { running: s.status === 'busy', step: Math.max(stepOf(st), since), waiting: s.status === 'waiting' && (since || Date.now()), sure: true }, latest(st) || s.updatedAt, st, s.pid);
   }
 
-  // Codex keeps a lock on every session it has open. Only Linux shows those, so elsewhere recent use has to do.
+  // Codex keeps a lock on every session it has open. Only Linux shows those.
   let held = new Map();
   try {
     for (const line of fs.readFileSync('/proc/locks', 'utf8').split('\n')) {
@@ -1148,19 +1162,20 @@ function openSessions(state, gemini = {}) {
   } catch { /* not Linux */ }
   const locks = walk(path.join(DIRS.codex, 'thread-writer-locks'), n => /^[0-9a-f].*\.lock$/.test(n)).filter(f => { try { return held.has(String(fs.statSync(f).ino)); } catch { return false; } });
   const open = process.platform === 'linux' ? locks.map(f => path.basename(f, '.lock'))
-    : Object.entries(state.files).filter(([k, st]) => k.startsWith('codex:') && !st.sub && Date.now() - Math.max(latest(st), stepOf(st)) < 30 * 60e3).map(([k]) => insights.chatOf(k));
+    : Object.entries(state.files).filter(([k, st]) => k.startsWith('codex:') && !st.sub && inUse(insights.chatOf(k), Date.now() - Math.max(latest(st), stepOf(st)))).map(([k]) => insights.chatOf(k));
   if (open.length) {
     const names = codexNames();
     for (const id of open) {
       const st = find('codex', `${id}.jsonl`);
       if (!st || st.sub) continue;
       const lock = locks.find(file => path.basename(file, '.lock') === id);
-      let pid;
+      let [pid, host] = lock ? [] : notedBy(id);
       try {
         const owner = lock && held.get(String(fs.statSync(lock).ino));
-        if (owner > 0 && fs.readlinkSync('/proc/' + owner + '/fd/0').startsWith('/dev/pts/')) pid = owner;
+        if (owner > 0) host = owner;
+        if (owner > 0 && fs.readlinkSync('/proc/' + owner + '/fd/0').startsWith('/dev/pts/')) [pid, host] = [owner];
       } catch { /* a panel has no terminal */ }
-      push(id, 'codex', names[id], st.cwd, { running: st.busy, step: stepOf(st) }, latest(st), st, pid);
+      push(id, 'codex', names[id], st.cwd, { running: st.busy, step: stepOf(st) }, latest(st), st, pid, host);
     }
   }
 
@@ -1192,19 +1207,19 @@ function openSessions(state, gemini = {}) {
     const ended = Math.max(latest(st), (st && st.end) || 0); // a copy has the turns of the first chat, but they count there
     let step = 0;
     try { step = fs.statSync(messages.get(id)).mtimeMs; } catch { /* no messages kept */ }
-    if (!listed.has(id) && Date.now() - Math.max(ended, step) > 30 * 60e3) continue;
+    if (!listed.has(id) && !inUse(id, Date.now() - Math.max(ended, step))) continue;
     const seen = step ? lastEvent(messages.get(id)) : null;
-    push(id, 'grok', name, cwd || (st && st.cwd), { running: step > ended + 10e3 && !(seen && seen.type === 'turn_ended'), step }, Math.max(ended, step), st, listed.get(id));
+    push(id, 'grok', name, cwd || (st && st.cwd), { running: step > ended + 10e3 && !(seen && seen.type === 'turn_ended'), step }, Math.max(ended, step), st, ...(listed.has(id) ? [listed.get(id)] : notedBy(id)));
   }
 
   // Antigravity opens its latest chats again by itself, so one that hasn't been used for a day is left out.
   for (const c of antigravity.transcripts()) {
     const st = state.files[`antigravity:${c.id}`];
     const age = st ? Date.now() - latest(st) : Infinity;
-    const pid = antigravity.held(c.root, c.id);
-    if (!st || st.sub || age > 864e5 || !(process.platform === 'linux' ? pid : age < 30 * 60e3)) continue;
+    const held = antigravity.held(c.root, c.id);
+    if (!st || st.sub || age > 864e5 || !(process.platform === 'linux' ? held : inUse(c.id, age))) continue;
     const { busy, waiting } = gemini[c.id] || {};
-    push(c.id, 'antigravity', st.name, st.cwd, { running: busy, step: stepOf(st), waiting }, latest(st), st, antigravity.inTerminal(pid) ? pid : undefined);
+    push(c.id, 'antigravity', st.name, st.cwd, { running: busy, step: stepOf(st), waiting }, latest(st), st, ...(!held ? notedBy(c.id) : antigravity.inTerminal(held) ? [held] : [undefined, held]));
   }
   return out.sort((a, b) => Boolean(b.waiting) - Boolean(a.waiting) || b.busy - a.busy || b.last - a.last);
 }

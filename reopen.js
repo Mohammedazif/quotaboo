@@ -1,5 +1,5 @@
 'use strict';
-// The chats in the terminals of a VS Code window, so they can be opened again after it closed. The chats themselves stay in
+// The chats in the terminals and side panels of a VS Code window, so they can be opened again after it closed. The chats themselves stay in
 // each AI's own files; here are only their ids, names and folders.
 // Every window has a file of its own, and only that window writes to it. Once the window is gone, the next one with the same
 // folders takes the file over. Renaming it first makes sure that only one does.
@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { randomBytes } = require('crypto');
-const { alive, startOf } = require('./platform.js');
+const { stillRuns, startOf } = require('./platform.js');
 
 const DIR = path.join(process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo'), 'open-chats');
 const FILE = /^\d+-[0-9a-f]{8}\.json$/;
@@ -15,6 +15,8 @@ const KEEP = 7 * 864e5;
 // How long a chat has to be missing before it counts as closed by you. When the computer shuts down, the chats can end a
 // moment before their window does.
 const SURE = 30e3;
+// How long the AIs' own extensions get to bring back their chats when a window opens.
+const START = 10e3;
 
 const keyOf = c => `${c.tool}:${c.id}`;
 const remove = file => { try { fs.unlinkSync(file); } catch { /* gone already */ } };
@@ -25,9 +27,10 @@ function read(file) {
   } catch { return null; }
 }
 // left: the window said goodbye. Otherwise its program has ended, or the computer was started again since.
-const isGone = r => Boolean(r.left) || !alive(r.pid, r.start) || (process.platform !== 'linux' && r.at < Date.now() - os.uptime() * 1e3);
+const isGone = r => Boolean(r.left) || !stillRuns(r);
 const same = (r, w) => r.app === w.app && r.workspace === w.workspace && JSON.stringify(r.folders) === JSON.stringify(w.folders);
-const plain = ({ id, tool, name, path: folder, at, asked }) => ({ id, tool, name, path: folder, at, asked: Boolean(asked) });
+// panel: it was in a side panel or an editor tab, not in a terminal.
+const plain = ({ id, tool, name, path: folder, panel, at, asked }) => ({ id, tool, name, path: folder, panel: Boolean(panel), at, asked: Boolean(asked) });
 // One list without doubles, the newest first. Each chat counts from when it was closed.
 function merge(...lists) {
   const all = new Map();
@@ -88,9 +91,10 @@ function keep(where) {
   }
   return {
     closed: () => closed,
+    chats: () => chats,
     take,
     takeOver() { const w = where(); take(others().filter(r => same(r, w)).map(r => r.file)); },
-    // list: the chats in this window's terminals. open: the keys of all chats that are open anywhere. when: of the reading.
+    // list: the chats in this window. open: the keys of all chats that are open anywhere. when: of the reading.
     saw(list, open, when) {
       if (left || when <= at) return;
       at = when;
@@ -99,13 +103,13 @@ function keep(where) {
       const missing = chats.filter(c => !here.has(keyOf(c)) && !open.has(keyOf(c)) && !(c.pid && pids.has(c.pid))).map(c => ({ ...c, missing: c.missing || at }));
       const over = missing.filter(c => at - c.missing >= SURE);
       closed = merge(closed.filter(c => !open.has(keyOf(c))), over.filter(c => c.opening).map(c => ({ ...c, at: c.opening, asked: true }))); // it never started, so it isn't lost
-      chats = [...list.map(({ id, tool, name, path: folder, pid }) => ({ id, tool, name, path: folder, pid })), ...missing.filter(c => !over.includes(c))];
+      chats = [...list.map(({ id, tool, name, path: folder, panel, pid }) => ({ id, tool, name, path: folder, panel, pid })), ...missing.filter(c => !over.includes(c))];
       save();
     },
     opening(c) {
       const now = Date.now();
       closed = closed.filter(x => keyOf(x) !== keyOf(c));
-      chats = [...chats.filter(x => keyOf(x) !== keyOf(c)), { id: c.id, tool: c.tool, name: c.name, path: c.path, missing: now, opening: now }];
+      chats = [...chats.filter(x => keyOf(x) !== keyOf(c)), { id: c.id, tool: c.tool, name: c.name, path: c.path, panel: c.panel, missing: now, opening: now }];
       save();
     },
     ended(keys) { if (!left && chats.some(c => keys.has(keyOf(c)))) { chats = chats.filter(c => !keys.has(keyOf(c))); save(); } },
@@ -118,4 +122,4 @@ function keep(where) {
 // Turned off: what other windows left goes too.
 function forgetAll() { for (const r of others()) remove(path.join(DIR, r.file)); }
 
-module.exports = { keep, others, same, keyOf, forgetAll, DIR };
+module.exports = { keep, others, same, keyOf, forgetAll, DIR, START };

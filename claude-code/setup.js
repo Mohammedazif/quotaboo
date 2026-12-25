@@ -28,6 +28,7 @@ const wanted = (tool, file) => (!only || only === tool) && (!process.argv.includ
 if (remove && !only) {
   const { setCompact } = require(fs.existsSync(path.join(__dirname, 'compact.js')) ? './compact.js' : '../compact.js');
   for (const tool of ['claude', 'codex', 'grok', 'antigravity']) setCompact(tool, null);
+  fs.rmSync(path.join(DATA, 'programs'), { recursive: true, force: true }); // the hook's notes
 }
 
 // Saves a copy before the first change to a file that isn't ours.

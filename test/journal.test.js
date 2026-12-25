@@ -258,6 +258,77 @@ test('hook: on Windows it waits for its alert, which would end together with it'
   assert.strictEqual(fs.readFileSync(shown, 'utf8'), 'after 2 min.\n');
 });
 
+// Makes the scripts believe that they run on another system, whose list of programs is `table`. Every look at it is counted.
+function pretend(dir, system, table) {
+  const tool = system === 'win32' ? 'powershell.exe' : 'ps';
+  put(`${dir}/table`, table);
+  put(`${dir}/system.js`, `Object.defineProperty(process, 'platform', { value: '${system}' });`);
+  put(`${dir}/bin/${tool}`, `#!/bin/sh\necho look >> '${dir}/looks'\ncat '${dir}/table'\n`);
+  fs.chmodSync(`${dir}/bin/${tool}`, 0o755);
+  return { env: { NODE_OPTIONS: `--require ${dir}/system.js`, QUOTABOO_SILENT: '1' }, looks: () => (fs.existsSync(`${dir}/looks`) ? fs.readFileSync(`${dir}/looks`, 'utf8').trim().split('\n').length : 0) };
+}
+const note = (dir, id = ID) => { const n = readJson(`${dir}/data/programs/${id}.json`, null); return n && [n.tool, n.pid, n.server]; };
+const [SELF, AI] = [process.pid, process.ppid]; // the first stands for the shell that starts the hook, the second for the AI
+
+test('hook: on macOS it notes the program of a chat with your message, and looks it up only once', { skip: linux ? false : 'needs a stand-in for ps' }, async () => {
+  const dir = `${root}/programs-mac`;
+  const mac = pretend(dir, 'darwin', `    1     0 /sbin/launchd\n${SELF} ${AI} /bin/zsh -lc node "/x/hook.js" codex\n${AI} 400 codex resume app-server-notes\n  400   1 -zsh\n`);
+  assert.strictEqual(await hook(dir, 'codex', 'UserPromptSubmit', {}, mac), null);
+  assert.deepStrictEqual([note(dir), mac.looks(), started(dir)], [['codex', AI, false], 1, true]);
+  assert.strictEqual(fs.statSync(`${dir}/data/programs/${ID}.json`).mode & 0o777, 0o600);
+  const { at } = readJson(`${dir}/data/programs/${ID}.json`);
+  await hook(dir, 'codex', 'Stop', {}, mac);
+  await hook(dir, 'codex', 'UserPromptSubmit', {}, mac);
+  assert.ok(readJson(`${dir}/data/programs/${ID}.json`).at > at); // its latest chat is the one on screen
+  assert.strictEqual(mac.looks(), 1);
+  // A program that has ended, or one that was looked up long ago, is looked up again. Old notes go at the same time.
+  const old = `${dir}/data/programs/gone.json`;
+  for (const [n, more] of [[2, { pid: 2 ** 22 + 5 }], [3, { found: Date.now() - 2 * HOUR }], [4, { at: 1000 }]]) {
+    put(`${dir}/data/programs/${ID}.json`, JSON.stringify({ ...readJson(`${dir}/data/programs/${ID}.json`), ...more }));
+    put(old, JSON.stringify({ id: 'gone', pid: 2 ** 22 + 5, at: Date.now() }));
+    if (n > 2) fs.utimesSync(old, new Date(Date.now() - 2 * HOUR), new Date(Date.now() - 2 * HOUR));
+    await hook(dir, 'codex', 'UserPromptSubmit', {}, mac);
+    assert.deepStrictEqual([note(dir), mac.looks(), fs.existsSync(old)], [['codex', AI, false], n, n === 2]);
+  }
+  // Side panels: one program for all the chats of a window. Codex can also run hooks from such a program of its own.
+  for (const [tool, command] of [['codex', '/x/bin/codex -c a=true app-server --analytics-default-enabled'], ['antigravity', '/x/agy --hub --hub-port=4000 --app_data_dir=antigravity']]) {
+    const at = `${root}/programs-${tool}`;
+    const system = pretend(at, 'darwin', `${SELF} ${AI} sh -c node hook.js\n${AI} 400 ${command}\n`);
+    await hook(at, tool, 'UserPromptSubmit', {}, system);
+    assert.deepStrictEqual(note(at), [tool, AI, true]);
+  }
+});
+
+test('hook: on Windows it waits with that until a reply has ended, because it is slow there', { skip: linux ? false : 'needs a stand-in for PowerShell' }, async () => {
+  const dir = `${root}/programs-win`;
+  const win = pretend(dir, 'win32', `${SELF} ${AI} "C:\\Windows\\system32\\cmd.exe" /d /s /c "node hook.js codex"\r\n${AI} 400 C:\\Program Files\\codex\\codex.exe resume\r\n400 1 powershell.exe\r\n`);
+  await hook(dir, 'codex', 'UserPromptSubmit', {}, win);
+  assert.deepStrictEqual([note(dir), win.looks()], [null, 0]);
+  await hook(dir, 'codex', 'Stop', {}, win);
+  assert.deepStrictEqual([note(dir), win.looks()], [['codex', AI, false], 1]);
+  await hook(dir, 'codex', 'UserPromptSubmit', {}, win);
+  await hook(dir, 'codex', 'Stop', {}, win);
+  assert.strictEqual(win.looks(), 1);
+});
+
+test('hook: nothing is noted where the program is known already, and a failed look stays quiet', async () => {
+  const dir = `${root}/programs-none`;
+  for (const tool of Object.keys(NAMES)) {
+    if (!linux && tool !== 'claude') continue;
+    assert.strictEqual(await hook(dir, tool, 'UserPromptSubmit'), null);
+    assert.strictEqual(note(dir), null, tool);
+  }
+  if (!linux) return;
+  const broken = pretend(dir, 'darwin', 'ps: not today\n');
+  assert.strictEqual(await hook(dir, 'codex', 'UserPromptSubmit', {}, broken), null);
+  assert.deepStrictEqual([note(dir), broken.looks(), started(dir)], [null, 1, true]);
+  // Grok 2.x doesn't tell on any system.
+  fs.mkdirSync(`${dir}/grok/agent-host/sessions`, { recursive: true });
+  await hook(dir, 'grok', 'UserPromptSubmit');
+  const [tool, pid] = note(dir);
+  assert.deepStrictEqual([tool, require('../platform.js').ancestors(process.pid).includes(pid)], ['grok', true]);
+});
+
 test('add-ons: the copies in the data folder have all they need', async () => {
   const dir = `${root}/copies`;
   const folder = path.join(dir, 'data', 'claude-code');

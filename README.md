@@ -168,11 +168,11 @@ Making the notes uses no tokens; the new chat uses some to read them. The notes 
 
 ## Reopen chats after VS Code closes
 
-When VS Code closes or crashes, or the computer shuts down, the AIs in its terminals end too. Their chats are saved, and QuotaBoo remembers which were open.
+When VS Code closes or crashes, or the computer shuts down, the AIs in its terminals and side panels end too. Their chats are saved, and QuotaBoo remembers which were open.
 
 The next time you open the project, it asks: *3 chats were open when this window closed.*
 
-- **Reopen all** or **Choose…** opens the full chats, each in its own folder. A chat goes back into its old tab if VS Code restored it and it's empty.
+- **Reopen all** or **Choose…** opens the full chats, each in its own folder. A chat goes back into its old terminal tab if VS Code restored it and it's empty.
 - **Not now** keeps them in the **Sessions** tab for 7 days. Chats from other projects are listed there too.
 - Nothing is sent to the AI. If a reply was cut off, type `continue`.
 
@@ -183,7 +183,10 @@ Good to know:
 - Chats that you closed yourself aren't offered. If you closed one less than about two minutes before VS Code, it can still be.
 - A chat you started less than a minute before a crash can be missing.
 - Commands and servers that an AI was running don't come back, and options you typed when you started it aren't repeated.
-- Chats in side panels aren't included. On Windows and macOS, neither are Codex and Antigravity, because they don't say which terminal a chat is in.
+- **Side panels:** Claude and Codex chats open as editor tabs, and Antigravity's in its side panel. That one shows a single chat, so the others stay in the **Sessions** tab. If the AI's extension is missing, the chat opens in a terminal.
+- **Already back:** VS Code and the AIs restore some chats themselves. QuotaBoo gives them 10 seconds, then only offers the rest.
+- **Windows and macOS:** Codex, Antigravity and Grok 2 chats need the [add-on](#add-ons), which notes where a chat runs when you send a message. On Windows that is when the first reply ends. Side panel chats of Codex and Antigravity count as open for 30 minutes after their last use.
+- **Codex's background program:** where Codex runs its terminal chats in one shared program, Windows and macOS can't tell which terminal a chat is in, so those aren't included.
 - The desktop app opens chats in your system's terminal, which stays open without it.
 
 ## Export and import
@@ -355,6 +358,7 @@ Everything is in `~/.local/share/quotaboo`:
 | `timeline/` | Which chat was continued where. Up to 200, for 90 days |
 | `backups.json` | When and where backups were made, never the password |
 | `open-chats/` | Ids, names and folders of the chats in each VS Code window, to reopen them. For 7 days, no messages |
+| `programs/` | Which program each Codex, Antigravity or Grok 2 chat runs in, from the add-on. Ids, program numbers and times, removed after the program has ended |
 | `checkpoints/` | Recent messages of your chats, for recovery. Up to 50 chats, for 7 days. Off by default |
 | `notifications/` | Your last 100 alerts, for 30 days |
 | `kept/` | Notes from Claude chats about to expire. Off by default |

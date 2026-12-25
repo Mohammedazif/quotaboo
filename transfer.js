@@ -15,6 +15,7 @@ const { chatOf } = require('./insights.js');
 const antigravity = require('./antigravity.js');
 const { allChats, IMPORTED } = require('./search.js');
 const { readChat, notes, hide, findLog, TOOLS } = require('./handoff.js');
+const { newLock, lock, lockOf, unlock } = require('./lock.js');
 
 // Folders that a tool makes again: packages, caches and build output. Some names count only next to the file that proves it.
 const AGAIN = new Set(['node_modules', '.venv', '__pycache__', '.next', '.nuxt', '.svelte-kit', '.angular', '.turbo', '.parcel-cache', '.gradle', '.dart_tool', '.tox', '.mypy_cache', '.pytest_cache', '.ruff_cache', '.vs', 'DerivedData']);
@@ -26,6 +27,7 @@ const madeAgain = (name, abs, beside) => AGAIN.has(name)
 // Files that usually hold passwords or keys.
 const PRIVATE = /^(\.env(\.(?!example$|sample$|template$).*)?|\.npmrc|\.netrc|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|jks|keystore))$/i;
 const BIGGEST = 8 * 1024 ** 3 - 1; // what the size field of a tar entry can hold
+const BACKUP = /^quotaboo-backup-\d{4}-\d\d-\d\d-\d{4}(-\d+)?\.(quotaboo|tar\.gz)(\.part)?$/; // see backup.js: a backup never holds older ones
 const CHAT_FILE = /^chats\/((claude|codex|grok|antigravity)-[\w-]{8,})\.(md|jsonl|db)$/;
 // Windows writes one folder in several ways: either slash, and any case.
 const plain = process.platform === 'win32' ? f => path.normalize(f).toLowerCase() : f => f;
@@ -127,7 +129,7 @@ function projectFiles(root, exact = false) {
   const without = new Set();
   let left = 0;
   const add = rel => {
-    if (!exact && PRIVATE.test(path.basename(rel))) { left++; return; }
+    if (BACKUP.test(path.basename(rel)) || (!exact && PRIVATE.test(path.basename(rel)))) { left++; return; }
     const abs = path.join(root, rel);
     const s = fs.lstatSync(abs);
     const at = Math.floor(s.mtimeMs / 1000);
@@ -193,7 +195,7 @@ function plan(chosen) {
   return { folders, chats: chatsIn(folders), clean: sum.clean, exact: { ...sum.exact, without: [...sum.exact.without] } };
 }
 
-// ---- The file: an ordinary tar.gz, so it can also be opened without QuotaBoo
+// ---- The file: an ordinary tar.gz, so it can also be opened without QuotaBoo. With a password it is locked, see lock.js.
 
 function header(name, size, type, mode, at = Math.floor(Date.now() / 1000), link = '') {
   const b = Buffer.alloc(512);
@@ -215,9 +217,10 @@ function* head(name, size, mode = 0o600, at, type = '0', link) {
 }
 
 // Every file in the archive, one after the other, as { name, size, mode, body }.
-async function* entries(file) {
+async function* entries(file, password = '') {
   const unzip = zlib.createGunzip();
-  pipeline(fs.createReadStream(file), unzip, () => {}); // an error also ends the loop below
+  const head = lockOf(file);
+  pipeline(...(head ? unlock(file, head, password) : [fs.createReadStream(file)]), unzip, () => {}); // an error also ends the loop below
   const source = unzip[Symbol.asyncIterator]();
   let buf = Buffer.alloc(0);
   const more = async () => { const r = await source.next(); if (r.done) return false; buf = buf.length ? Buffer.concat([buf, r.value]) : r.value; return true; };
@@ -230,7 +233,11 @@ async function* entries(file) {
   try {
     for (let long = null; ;) {
       const h = await take(512);
-      if (h.every(x => !x)) return;
+      if (h.every(x => !x)) {
+        // Only zeros follow. Reading them too shows whether the end of the file is there and undamaged.
+        for (let n = 0; n < 1 << 20 && await more(); n += buf.length, buf = Buffer.alloc(0));
+        return;
+      }
       const text = (at, len) => h.toString('utf8', at, at + len).replace(/\0[\s\S]*$/, '');
       const size = parseInt(text(124, 12), 8);
       if (!Number.isFinite(size) || size < 0) throw new Error('This is not a QuotaBoo export.');
@@ -261,12 +268,15 @@ function room(dir, bytes) {
 
 const fileName = (name, or) => String(name || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/^\.+|[. ]+$/g, '').slice(0, 80) || or;
 
-// ids: the chosen chats. full: their whole logs too, not only notes. files: 'none', 'clean' or 'exact'.
+// ids: the chosen chats, or 'all'. full: their whole logs too, not only notes. files: 'none', 'clean' or 'exact'.
+// locked: from newLock(), to protect the file with a password. check: read it back before it gets its name. still: whether to go on.
 async function exportTo(wanted) {
   const temp = path.join(os.tmpdir(), `quotaboo-${crypto.randomUUID()}`); // for copies of databases, which may be in use
-  try { return await write({ ...wanted, temp }); } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  const clear = () => fs.rmSync(temp, { recursive: true, force: true });
+  process.on('exit', clear); // also when it is stopped halfway
+  try { return await write({ ...wanted, temp }); } finally { process.off('exit', clear); clear(); }
 }
-async function write({ target, folders: chosen, ids = [], full = false, files = 'none', size = 'normal', temp }) {
+async function write({ target, folders: chosen, ids = [], full = false, files = 'none', size = 'normal', locked, check, still = () => true, temp }) {
   const folders = outermost(chosen);
   const about = { quotaboo: 2, at: Date.now(), full, exact: files === 'exact', projects: [], chats: [], bytes: 0 };
   const taken = new Set();
@@ -279,7 +289,7 @@ async function write({ target, folders: chosen, ids = [], full = false, files = 
   }
   const { chats } = about;
   const parts = []; // [name, { text } or { from }, size, mode]
-  for (const c of chatsIn(folders).filter(x => ids.includes(x.id))) {
+  for (const c of chatsIn(folders).filter(x => ids === 'all' || ids.includes(x.id))) {
     let chat;
     try { chat = readChat(c.tool, c.file); } catch { continue; }
     if (!chat.turns.length) continue;
@@ -339,8 +349,15 @@ async function write({ target, folders: chosen, ids = [], full = false, files = 
     }
     yield Buffer.alloc(1024);
   }
+  const seal = locked && lock(locked);
   try {
-    await require('stream/promises').pipeline(Readable.from(content(), { objectMode: false }), zlib.createGzip({ level: files === 'exact' ? 1 : 5 }), fs.createWriteStream(partial, { mode: 0o600 }));
+    await require('stream/promises').pipeline(Readable.from(content(), { objectMode: false }), zlib.createGzip({ level: files === 'exact' ? 1 : 5 }), ...(seal ? [seal] : []), fs.createWriteStream(partial, { mode: 0o600 }));
+    if (check) {
+      let found = 0;
+      for await (const _ of entries(partial, seal && seal.key)) found++;
+      if (found !== parts.length - skipped) throw new Error('The new file could not be read back.');
+    }
+    if (!still()) throw new Error('Another backup has taken over.');
     fs.renameSync(partial, target);
   } catch (e) {
     fs.rmSync(partial, { force: true });
@@ -351,15 +368,16 @@ async function write({ target, folders: chosen, ids = [], full = false, files = 
   return { projects: folders.length, chats: chats.length, files: count - skipped, skipped, bytes: fs.statSync(target).size };
 }
 
-// What an export holds, without unpacking it.
-async function peek(file) {
+// What an export holds, without unpacking it. Of a locked one, only that it is locked until there is a password.
+async function peek(file, password) {
   let about = null;
   try {
-    for await (const e of entries(file)) {
+    if (!password && lockOf(file)) return { locked: true };
+    for await (const e of entries(file, password)) {
       if (e.name === 'quotaboo.json' && e.size < 16 << 20) { const all = []; for await (const b of e.body()) all.push(Buffer.from(b)); about = JSON.parse(Buffer.concat(all).toString('utf8')); }
       break;
     }
-  } catch { /* not a tar.gz */ }
+  } catch (e) { if (e.locked) throw e; /* otherwise it is not a tar.gz */ }
   if (!about || ![1, 2].includes(about.quotaboo) || !Array.isArray(about.chats)) throw new Error('This is not a QuotaBoo export.');
   // Version 1 held one project, in a folder called "project".
   const list = about.quotaboo === 1 ? [about] : Array.isArray(about.projects) ? about.projects : [];
@@ -441,8 +459,9 @@ function restore({ tool, id, log, db, folder, map, name, at, model }) {
 }
 
 // into: [{ project, folder }], where each chosen project goes. files: its files too, which needs a folder that doesn't exist yet.
-async function importFrom({ file, into, files: unpack = false }) {
-  const about = await peek(file);
+async function importFrom({ file, into, files: unpack = false, password }) {
+  const about = await peek(file, password);
+  if (about.locked) throw new Error('This file needs its password.');
   const places = into.filter(p => about.projects[p.project]).map(p => ({ ...about.projects[p.project], ...p }));
   if (!places.length) throw new Error('There is nothing to import.');
   if (unpack) for (const p of places) if (p.files && fs.existsSync(p.folder)) throw new Error(`${p.folder} already exists.`);
@@ -466,7 +485,7 @@ async function importFrom({ file, into, files: unpack = false }) {
   };
   try {
     for (const p of places) if (!fs.existsSync(p.folder)) { fs.mkdirSync(p.folder); made.push(p.folder); }
-    for await (const e of entries(file)) {
+    for await (const e of entries(file, password)) {
       const chat = e.file && CHAT_FILE.exec(e.name);
       if (chat) {
         const known = about.chats.find(c => `${c.tool}-${c.id}` === chat[1]);
@@ -559,6 +578,9 @@ async function importFrom({ file, into, files: unpack = false }) {
 module.exports = { projects, plan, projectFiles, exportTo, peek, importFrom, entries, head, padding };
 if (require.main === module) {
   const a = JSON.parse(process.argv[2] || '{}');
-  Promise.resolve().then(() => (a.projects ? projects() : a.plan ? plan(a.plan) : a.peek ? peek(a.peek) : a.export ? exportTo(a.export) : importFrom(a.import)))
+  // Any program can see the arguments of another one, so a password comes in through the input instead.
+  const typed = async () => { let text = ''; for await (const part of process.stdin.setEncoding('utf8')) text += part; return text; };
+  const work = password => (a.projects ? projects() : a.plan ? plan(a.plan) : a.peek ? peek(a.peek, password) : a.export ? exportTo({ ...a.export, ...(password ? { locked: newLock(password) } : {}) }) : importFrom({ ...a.import, password }));
+  Promise.resolve(a.password ? typed() : undefined).then(work)
     .then(r => fs.writeSync(1, JSON.stringify(r)), e => { console.error(e.message); process.exitCode = 1; });
 }

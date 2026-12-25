@@ -68,6 +68,7 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 | Search Old Chats | Finds saved chats |
 | Export Chats or Project | Saves chats and projects to one file |
 | Import Chats or Project | Opens an exported file |
+| Back Up Now | Makes a backup, or sets backups up the first time |
 | Export CSV | Saves your token counts |
 | Settings | Opens the settings |
 | Set Up | Opens the setup page |
@@ -125,6 +126,7 @@ Change or turn off any of these under **Settings > Alerts**.
 | Unexpected usage: a fast jump, or use without activity on this computer | Off |
 | Reserve reached | When you set a reserve |
 | Service outage | On |
+| Backup failed | When you set up backups |
 | Weekly summary, saving tips and monthly plan check | On |
 
 VS Code or the widget must be running. Reply alerts also need the [add-ons](#add-ons), and so do input alerts, except for Antigravity.
@@ -161,7 +163,7 @@ Making the notes uses no tokens; the new chat uses some to read them. The notes 
 
 ## Export and import
 
-Move chats and projects to another computer in one `.tar.gz` file.
+Move chats and projects to another computer in one file. You can protect it with a password.
 
 **Export:** go to **Chats > Export…**, tick the projects and chats, then choose:
 
@@ -176,7 +178,12 @@ Move chats and projects to another computer in one `.tar.gz` file.
 | **Code only** | No Git history, ignored files, `.env` or key files |
 | **No project files** | Chats only |
 
-An exact copy leaves out folders that can be made again, such as `node_modules`, `.venv`, `.next`, and .NET `bin` and `obj`.
+An exact copy leaves out folders that can be made again, such as `node_modules`, `.venv`, `.next`, and .NET `bin` and `obj`. It also leaves out QuotaBoo's own backups.
+
+Then you can set a password of at least 10 characters, or leave it empty:
+
+- **With a password:** a `.quotaboo` file. Everything in it is encrypted, chat and file names too. QuotaBoo doesn't save the password, so **without it nobody can open the file**.
+- **Without:** an ordinary `.tar.gz` that any archive program opens.
 
 **Import:** click **Import…** on the other computer, tick the projects and choose where they go. Nothing is overwritten. **Open a chat** then offers:
 
@@ -186,7 +193,32 @@ An exact copy leaves out folders that can be made again, such as `node_modules`,
 
 Full Antigravity chats open with `agy` in a terminal, and can't be continued in a copy. For Grok, only messages and the title are restored on screen, not the steps between them. Sign-ins are never exported, so sign in on the other computer.
 
-> The file isn't encrypted. Full chats and exact copies can contain passwords and keys. Import only files you trust.
+> Full chats and exact copies can contain passwords and keys, so set a password before you store or send such a file. Import only files you trust.
+
+### Scheduled backups
+
+Off by default. Under **Settings > Backups**, click **Set up backups…** and choose a folder and a password. Then choose how often, how many to keep, and whether project files are included.
+
+- **What is saved:** all your full chats and notes, and project files if you want. Each backup is complete, so the settings show how much space they need together.
+- **When:** every day or week, while VS Code is open. A missed one is made the next time you open it.
+- **Password:** QuotaBoo keeps only what it needs to lock new backups, not to open them. **Without the password, nobody can open a backup.** A new password applies to new backups.
+- **Old backups:** the oldest is deleted only after the new one was read back in full. QuotaBoo deletes only backups it made itself, in the folder that is set now.
+- **If it fails**, such as when a drive isn't connected, you get an alert once a day and it tries again every hour.
+
+To restore, click **Import…** and choose the backup.
+
+## Several computers
+
+Off by default. Adds up your usage from all your computers, through a folder you already sync, such as Dropbox or Syncthing. There is no server and no new account.
+
+On each computer, go to **Settings > Several computers > Set up sharing…**, choose the same folder and give the computer a name. The **Usage** tab then shows all computers together, or only this one.
+
+- **What is shared:** tokens per day and model for each AI, your plan names, latest limits, and the name you gave the computer. Never messages, or names of chats, folders or projects. The file isn't encrypted.
+- **Limits:** a newer reading from another computer is used when plan and reset time show that it is the same account.
+- **Unexpected usage:** use on your other computers counts as an explanation.
+- **Stop sharing** deletes this computer's file from the folder.
+
+If you sync the AIs' own folders, such as `~/.claude`, the same chats count once on each computer.
 
 ## Clean up
 
@@ -266,6 +298,7 @@ Everything is in `~/.local/share/quotaboo`:
 | `config.json` | Your settings |
 | `handoffs/` | Notes from **Continue in…**. Those over a week old are deleted the next time you continue a chat |
 | `timeline/` | Which chat was continued where. Up to 200, for 90 days |
+| `backups.json` | When and where backups were made, never the password |
 | `checkpoints/` | Recent messages of your chats, for recovery. Up to 50 chats, for 7 days. Off by default |
 | `notifications/` | Your last 100 alerts, for 30 days |
 | `kept/` | Notes from Claude chats about to expire. Off by default |
@@ -278,6 +311,7 @@ For chat efficiency and edit conflicts, QuotaBoo keeps counts and the names of f
 - Limits are checked through Claude Code, Codex and Antigravity, with your existing sign-in.
 - Service status comes from the public status pages of Claude, OpenAI, xAI and Google Cloud. Nothing about you is sent. Google has no page for Antigravity itself, so its status is a hint.
 - Chat notes go to another AI only when you choose to continue there.
+- If you set up [several computers](#several-computers), token totals and limits go to the folder you chose.
 
 Notes remove passwords and keys they recognize, but can miss some.
 
@@ -308,10 +342,12 @@ npm test
 | `compact.js` | Auto-compact |
 | `handoff.js` | Notes and continuing chats |
 | `search.js` | Chat search |
-| `transfer.js` | Export and import |
 | `storage.js`, `cleanup.js` | Disk space and clean-up |
 | `platform.js` | Differences between Linux, Windows and macOS |
 | `extension.js`, `media/` | VS Code extension and dashboard |
+| `transfer.js`, `lock.js` | Export and import, and their encryption |
+| `backup.js` | Scheduled backups |
+| `sync.js` | Usage from several computers |
 | `display.js` | What one window shows: Privacy mode and the open project |
 | `preview.js`, `project.js` | Notes preview and project notes |
 | `desktop.js`, `desktop/` | Desktop monitor |

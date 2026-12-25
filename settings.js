@@ -26,6 +26,8 @@ const SETTINGS = {
   showClaude: on, showCodex: on, showGrok: on, showAntigravity: on, barLimits: { value: 'both', options: ['both', '5h', 'wk'] },
   popup: { value: 'normal', options: ['normal', 'compact'] },
   notesSize: { value: 'normal', options: ['short', 'normal', 'long'] },
+  // Where they go, and what locks them, is set up in one go and saved as `backup`.
+  backups: { value: 'off', options: ['off', 'daily', 'weekly'] }, backupsKeep: number(5, 1, 60), backupFiles: { value: 'none', options: ['none', 'clean', 'exact'] },
 };
 
 function valid(key, v) {

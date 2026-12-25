@@ -84,7 +84,7 @@ function toolCard(id, t) {
       el('div', { className: 'row' }, el('span', { className: 'muted' }, x.label), el(x.good ? 'b' : 'span', {}, x.value)),
       x.tip || x.hint ? el('div', { className: 'row small even' }, el('span', { className: 'muted' }, [x.tip, x.hint].filter(Boolean).join(' ')),
         x.canDismiss ? el('button', { className: 'link', onclick: () => vscode.postMessage({ resetUsed: x.key }) }, 'I used it') : null) : null]), planRow(id, t)),
-    el('p', { className: 'muted small foot' }, [t.service && t.service.ok && (id === 'antigravity' ? 'No outage reported' : 'Service: working'), t.limitsAtLabel && `Checked ${t.limitsAtLabel}`, t.limitsError].filter(Boolean).join(' · ')));
+    el('p', { className: 'muted small foot' }, [t.service && t.service.ok && (id === 'antigravity' ? 'No outage reported' : 'Service: working'), t.limitsAtLabel && `Checked ${t.limitsAtLabel}${t.limitsFrom ? ` on ${t.limitsFrom}` : ''}`, t.limitsError].filter(Boolean).join(' · ')));
 }
 
 // Everything that needs a decision, in one place, most urgent first.
@@ -460,7 +460,7 @@ function setupPage(data) {
   return first ? [top, ...about, options] : [top, options, ...about];
 }
 
-function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTips, setup }) {
+function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTips, setup, backup, sync }) {
   const check = (key, ...label) => el('label', {}, el('input', { type: 'checkbox', ...(s[key] ? { checked: '' } : {}), onchange: e => save(key, e.currentTarget.checked) }), el('span', {}, ...label));
   // Once it is changed, a field counts as done, so the answer may redraw it. See the message handler.
   const typed = send => e => { const field = e.currentTarget; field.defaultValue = field.value; send(field.value); };
@@ -523,7 +523,9 @@ function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTip
           hint('Desktop widget and panel: right-click > Configure.')),
         group('Extras', check('keepNotes', 'Save notes from expiring Claude chats'), hint('Saved on this computer before Claude deletes the chat.'),
           check('recovery', 'Save chat checkpoints for 7 days'), hint('Recent messages, kept on this computer. Turning this off deletes them.'),
-          el('div', { className: 'filter' }, el('button', { onclick: () => go('setup') }, 'Open setup'), hiddenTips ? el('button', { onclick: () => vscode.postMessage('showTips') }, `Restore hidden tips (${hiddenTips})`) : null)))),
+          el('div', { className: 'filter' }, el('button', { onclick: () => go('setup') }, 'Open setup'), hiddenTips ? el('button', { onclick: () => vscode.postMessage('showTips') }, `Restore hidden tips (${hiddenTips})`) : null)),
+        group('Several computers', ...syncLines(sync, { line, hint })),
+        group('Backups', ...backupLines(s, backup, { line, hint, number, select })))),
     group('Long chats', part('Auto-compact'), ...installed.map(([id, t]) => shorten(id, t.name)),
       hint('Replaces older messages with a summary, so some detail is lost. About 200K tokens is recommended. Applies to new and resumed chats.'),
       part('Continue in a new chat'), line('Notes size', select('Size of the notes', s.notesSize, [['short', 'Short, up to 6K tokens'], ['normal', 'Normal, up to 15K tokens'], ['long', 'Long, up to 22K tokens']], v => save('notesSize', v))),
@@ -736,7 +738,9 @@ function replyTime(ms) {
   return s < 60 ? `${Math.round(ms / 100) / 10} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : minutesText(s / 60);
 }
 
-function usageTab(data, tools) {
+function usageTab(data, own) {
+  const others = data.sync?.computers || [];
+  const tools = others.length && allComputers ? everywhere(own, others) : own;
   const models = tools.flatMap(([id, t]) => Object.entries(t.models).map(([m, u]) => ({ id, m, u }))).sort((a, b) => total(b.u) - total(a.u));
   const days = tools[0][1].daily.map((d, i) => [d.label, i]).reverse();
   const from = t => {
@@ -746,12 +750,13 @@ function usageTab(data, tools) {
   };
   return [
     picture ? pictureSection() : null,
-    section('Tokens', el('div', { className: 'row' }, toggle('Include cached tokens', withCache, () => { withCache = !withCache; }), el('button', { onclick: () => vscode.postMessage('export') }, 'Export CSV'), el('button', { onclick: () => drawPicture(data, tools) }, 'Weekly picture')),
-      table(['AI', 'Today', '7 days', 'Change', '30 days', 'Used in'], tools.map(([id, t]) => [who(id), el('b', {}, fmt(total(t.today))), el('b', {}, fmt(total(t.d7))), el('span', { className: 'muted' }, change(t)), el('b', {}, fmt(total(t.d30))), from(t)])),
-      el('p', { className: 'muted small note' }, 'This computer only. The change compares 7 days with the 7 before.')),
+    section('Tokens', el('div', { className: 'row' }, others.length ? toggle('All computers', allComputers, () => { allComputers = !allComputers; }) : null, toggle('Include cached tokens', withCache, () => { withCache = !withCache; }), el('button', { onclick: () => vscode.postMessage('export') }, 'Export CSV'), el('button', { onclick: () => drawPicture(data, own) }, 'Weekly picture')),
+      table(['AI', 'Today', '7 days', 'Change', '30 days', ...(tools === own ? ['Used in'] : [])], tools.map(([id, t]) => [who(id), el('b', {}, fmt(total(t.today))), el('b', {}, fmt(total(t.d7))), el('span', { className: 'muted' }, change(t)), el('b', {}, fmt(total(t.d30))), ...(tools === own ? [from(t)] : [])])),
+      el('p', { className: 'muted small note' }, `${tools === own ? 'This computer only.' : 'All your computers. The export and the picture hold this one only.'} The change compares 7 days with the 7 before.`)),
+    others.length ? computersSection(data.sync, own) : null,
     section('Tokens per day', toggle('Table', showTable, () => { showTable = !showTable; }),
       ...(showTable ? [table(['Day', ...tools.map(([, t]) => t.name)], days.map(([d, i]) => [d, ...tools.map(([, t]) => fmt(total(t.daily[i])))]))] : chart(tools))),
-    whereSection(tools),
+    whereSection(own),
     savingsSection(data, tools),
     el('div', { className: 'split' }, hourSection(tools), weekSection(tools, data.limitWeeks)),
     section('Models, last 30 days', null,

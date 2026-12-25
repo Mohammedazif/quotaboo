@@ -185,3 +185,55 @@ function customCards(cards, settings) {
       !folded && node);
   }))];
 }
+
+// The settings of scheduled backups. In Privacy mode the folder isn't named.
+function backupLines(s, b, { line, hint, number, select }) {
+  if (!b) return [hint('Saves all your chats, and project files if you want, in a folder of your choice. Nothing is uploaded.'), commandButton('Set up backups…', 'backupSetup')];
+  const state = b.running ? 'Backing up now…' : b.failed ? `Failed ${soonLabel(b.failed.at)}. ${b.failed.why || 'Turn Privacy off to see why.'}` : null;
+  const next = b.next === null || b.running ? null : b.next <= Date.now() ? 'Next: within the hour' : `Next: ${new Date(b.next).getDate()} ${MONTH_NAMES[new Date(b.next).getMonth()]}`;
+  return [
+    line('Back up', select('How often to back up', s.backups, [['off', 'Off'], ['daily', 'Every day'], ['weekly', 'Every week']], v => save('backups', v))),
+    line('Project files', select('Project files in backups', s.backupFiles, [['none', 'No, chats only'], ['clean', 'Code only'], ['exact', 'Exact copy']], v => save('backupFiles', v))),
+    line('Keep the last', number('backupsKeep', 'How many backups to keep', 'backups'), b.last && s.backupsKeep > 1 ? mutedText(`about ${bytes(b.last.bytes * s.backupsKeep)} in all`) : null),
+    b.folder ? line('Folder', el('code', {}, b.folder)) : null,
+    el('p', {}, [b.last ? `Last: ${soonLabel(b.last.at)}, ${bytes(b.last.bytes)}` : 'No backup yet', next].filter(Boolean).join(' · ')),
+    state ? el('p', b.failed && !b.running ? { className: 'warning' } : {}, state) : null,
+    hint(`${b.locked ? 'Protected with your password.' : 'Not protected with a password.'} Runs while VS Code is open. To restore, use Import… in Chats.`),
+    el('div', { className: 'filter' }, b.running ? null : commandButton('Back up now', 'backupNow'), b.folder ? commandButton('Show folder', 'backupShow') : null, commandButton('Change folder or password…', 'backupSetup')),
+  ];
+}
+
+// ---- Usage on your other computers, see sync.js
+let allComputers = true;
+const addUp = (list, get) => list.reduce((o, x) => { const n = get(x); return { input: o.input + n.input, cached: o.cached + n.cached, output: o.output + n.output }; }, { input: 0, cached: 0, output: 0 });
+const daysOf = daily => ({ today: daily[29], d7: addUp(daily.slice(23), d => d), prev7: addUp(daily.slice(16, 23), d => d), d30: addUp(daily, d => d) });
+// The AIs of this computer, with what the others used added to theirs.
+function everywhere(own, others) {
+  return own.map(([id, t]) => {
+    const parts = others.map(c => c.tools[id]).filter(Boolean);
+    if (!parts.length) return [id, t];
+    const daily = t.daily.map((d, i) => ({ ...d, ...addUp([d, ...parts.map(p => p.daily[i])], x => x) }));
+    const models = new Map(Object.entries(t.models));
+    for (const p of parts) for (const [m, u] of Object.entries(p.models)) models.set(m, models.has(m) ? addUp([models.get(m), u], x => x) : u);
+    return [id, { ...t, daily, ...daysOf(daily), models: Object.fromEntries(models) }];
+  });
+}
+function computersSection(sync, own) {
+  const row = (name, tools, seen) => {
+    const sum = key => fmt(tools.reduce((n, t) => n + total(t[key]), 0));
+    return [name, el('b', {}, sum('today')), el('b', {}, sum('d7')), el('b', {}, sum('d30')), seen];
+  };
+  return section('Computers', null, el('div', { className: 'computers' }, table(['Computer', 'Today', '7 days', '30 days', 'Updated'], [
+    row(`${sync.name || 'Computer 1'} (this one)`, own.map(([, t]) => t), 'Now'),
+    ...sync.computers.map(c => row(c.name, own.map(([id]) => c.tools[id]).filter(Boolean).map(t => daysOf(t.daily)), c.label))])));
+}
+function syncLines(s, { line, hint }) {
+  if (!s) return [hint('Adds up your usage from other computers, through a folder you already sync, such as Dropbox or Syncthing. Shares token totals and limits, never names of chats or projects.'), commandButton('Set up sharing…', 'syncSetup')];
+  return [
+    s.name ? line('This computer', el('b', {}, s.name)) : null,
+    s.folder ? line('Folder', el('code', {}, s.folder)) : null,
+    s.error ? el('p', { className: 'warning' }, s.error) : el('p', {}, s.computers.length ? `Others: ${s.computers.map(c => `${c.name}, ${c.label}`).join(' · ')}` : 'No other computer yet. Set it up there with the same folder.'),
+    hint('Totals are updated about every 5 minutes, plus the time your folder needs to sync.'),
+    el('div', { className: 'filter' }, commandButton('Change folder or name…', 'syncSetup'), commandButton('Stop sharing', 'syncStop')),
+  ];
+}

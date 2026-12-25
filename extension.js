@@ -16,11 +16,13 @@ const { KEPT } = require('./search.js');
 const net = require('net');
 const { setCompact, variable, VARIABLE } = require('./compact.js');
 const { buddySvg } = require('./insights.js');
+const backup = require('./backup.js');
+const sync = require('./sync.js');
 
 const REFRESH_MS = 60e3;
 const DATA_DIR = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
 // What the add-ons need side by side: the scripts that the AIs start, and everything those load.
-const ADD_ON = ['activity.js', 'antigravity.js', 'collector.js', 'compact.js', 'handoff.js', 'insights.js', 'journal.js', 'notifications.js', 'platform.js', 'search.js', 'settings.js', 'storage.js',
+const ADD_ON = ['activity.js', 'antigravity.js', 'collector.js', 'compact.js', 'handoff.js', 'insights.js', 'journal.js', 'notifications.js', 'platform.js', 'search.js', 'settings.js', 'storage.js', 'sync.js',
   'media/logo.png', 'claude-code/hook.js', 'claude-code/setup.js', 'claude-code/statusline.js'];
 
 function activate(context) {
@@ -64,7 +66,7 @@ function activate(context) {
     const current = vscode.window.activeTextEditor?.document?.uri;
     const root = current && vscode.workspace.getWorkspaceFolder(current)?.uri?.fsPath;
     const roots = typeof root === 'string' ? [root] : Array.isArray(folders) ? folders.map(f => f.uri.fsPath) : [];
-    return display(data, roots);
+    return display(data && { ...data, backup: backup.info() }, roots);
   }
   const publish = more => { const shown = pageData(); for (const w of webviews) w.postMessage({ data: shown, error: shownError(), old: stale, ...more }); };
 
@@ -94,9 +96,11 @@ function activate(context) {
   context.subscriptions.push({ dispose: () => fs.unwatchFile(configFile, syncPrivacy) });
 
   // The scripts beside this file run in their own process, with VS Code's own Node.
-  const run = (script, args, options = {}) => new Promise((resolve, reject) => {
-    execFile(process.execPath, [path.join(context.extensionPath, script), ...args], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, maxBuffer: 16 << 20, timeout: 60e3, ...options },
+  // input: for what doesn't belong in the arguments, where any other program can see it.
+  const run = (script, args, { input, ...options } = {}) => new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [path.join(context.extensionPath, script), ...args], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, maxBuffer: 16 << 20, timeout: 60e3, ...options },
       (err, stdout, stderr) => (err ? reject(new Error((stderr || err.message).trim().split('\n')[0])) : resolve(stdout)));
+    if (input) child.stdin.on('error', () => {}).end(input); // it may have ended already
   });
 
   // Runs in its own process so a large log scan never blocks other extensions.
@@ -149,9 +153,54 @@ function activate(context) {
   }
 
   // Small jobs that need a fresh reading.
+  // The scheduled backup, in whichever window is first. backup.js looks again whether it is time, tells when it fails, and
+  // tries again an hour later.
+  let backingUp = false;
+  async function backUp(...how) {
+    backingUp = true;
+    try { return JSON.parse(await run('backup.js', how, { timeout: 3 * 3600e3 })); } finally { backingUp = false; publish(); }
+  }
+  async function backUpNow() {
+    try {
+      const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Backing up…' }, () => backUp('now'));
+      if (r.skipped === 'running') vscode.window.showInformationMessage('A backup is already running.');
+      if (!r.file) return;
+      if (await vscode.window.showInformationMessage(`Backed up ${both(r)} (${sized(r.bytes)}).${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}`, 'Show file') === 'Show file') vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(r.file));
+    } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: backup failed: ${e.message}`); }
+  }
+  // Where the backups go, and their password. From the password comes a lock, and only that is saved.
+  async function setUpBackups() {
+    try {
+      const folder = await pickFolder('Back up to this folder', backup.info()?.folder);
+      if (!folder) return;
+      const password = await newPassword('Backups: password');
+      if (password === undefined) return;
+      const lock = password ? JSON.parse(await run('backup.js', ['lock'], { input: password })) : null;
+      await saveConfig(c => { c.backup = { folder, lock }; if (!c.backups || c.backups === 'off') c.backups = 'daily'; });
+    } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: backups not set up: ${e.message}`); }
+  }
+
+  // Usage from your other computers: a folder that is synced already, and a name for this computer.
+  async function setUpSync() {
+    const now = data?.sync;
+    const folder = await pickFolder('Share usage through this folder', now?.folder);
+    if (!folder) return;
+    const name = await vscode.window.showInputBox({ title: 'Several computers: name of this computer', prompt: 'Your other computers show this name.', value: now?.name || os.hostname().slice(0, 40), ignoreFocusOut: true, validateInput: v => (!v.trim() || v.length > 40 ? 'Enter 1 to 40 characters' : null) });
+    if (!name || !name.trim()) return;
+    await saveConfig(c => {
+      if (sync.valid(c.sync) && c.sync.folder !== folder) try { sync.leave(c.sync); } catch { /* that folder is gone */ }
+      c.sync = { folder, name: name.trim(), id: sync.valid(c.sync) ? c.sync.id : crypto.randomBytes(8).toString('hex') };
+    });
+  }
+  async function stopSync() {
+    if (!data?.sync || await vscode.window.showWarningMessage('Stop sharing usage?', { modal: true, detail: 'Deletes this computer\'s file from the folder. The files of your other computers stay.' }, 'Stop') !== 'Stop') return;
+    saveConfig(c => { try { sync.leave(c.sync); } catch { /* that folder is gone */ } delete c.sync; });
+  }
+
   function afterRefresh() {
     passCompactSize();
     greet();
+    if (!backingUp && backup.info()?.due) backUp().catch(() => {});
     if (!data.settings.privacy && !notices.quiet(data.settings) && data.move && data.move.chats.length) offerMove(data.move);
     const last = path.join(KEPT, '.checked');
     let checked = 0;
@@ -291,7 +340,31 @@ function activate(context) {
   }
   const sized = n => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  const transfer = async (title, request) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, async () => JSON.parse(await run('transfer.js', [JSON.stringify(request)], { timeout: 30 * 60e3 })));
+  const transfer = async (title, request, password) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, async () => JSON.parse(await run('transfer.js', [JSON.stringify({ ...request, password: Boolean(password) })], { timeout: 30 * 60e3, input: password })));
+
+  // Asks for a new password twice. '' means that none is wanted, and undefined that you stopped.
+  async function newPassword(title) {
+    const ask = more => vscode.window.showInputBox({ title, password: true, ignoreFocusOut: true, ...more });
+    const first = await ask({ prompt: 'Protect the file with a password. Leave empty for none. Without the password nobody can open it, so keep it safe.', validateInput: v => (v && v.length < 10 ? 'Use at least 10 characters' : null) });
+    if (!first) return first;
+    for (let prompt = 'Type the password again.'; ; prompt = 'That was not the same. Type the password again.') {
+      const again = await ask({ prompt });
+      if (again === undefined || again === first) return again;
+    }
+  }
+  // What an export holds. Asks for its password if it has one, until it fits; null when you stopped.
+  async function openExport(file) {
+    let about = await transfer('Opening…', { peek: file });
+    let password;
+    for (let prompt = 'This file is protected. Enter its password.'; about.locked;) {
+      password = await vscode.window.showInputBox({ title: 'Import: password', password: true, ignoreFocusOut: true, prompt });
+      if (password === undefined) return null;
+      if (!password) continue;
+      try { about = await transfer('Opening…', { peek: file }, password); }
+      catch (e) { if (!/^Wrong password/.test(e.message)) throw e; prompt = 'Wrong password. Try again.'; }
+    }
+    return { about, password };
+  }
 
   // Chats of a folder, and its files if wanted, as one file. only: the one chat to tick.
   // Every project with chats, and any other folder added with the button.
@@ -351,18 +424,22 @@ function activate(context) {
         ...(chats.length ? [{ label: 'No project files', files: 'none' }] : [])], { title: 'Export: project files' }) : { files: 'none' };
       if (!what) return;
       const name = many ? `quotaboo-${p.folders.length}-projects` : path.basename(p.folders[0]);
-      const target = await vscode.window.showSaveDialog({ title: 'Export', defaultUri: vscode.Uri.file(path.join(os.homedir(), `${name}-${new Date().toISOString().slice(0, 10)}.tar.gz`)), filters: { 'QuotaBoo export': ['gz'] } });
+      const password = await newPassword('Export: password');
+      if (password === undefined) return;
+      const target = await vscode.window.showSaveDialog({ title: 'Export', defaultUri: vscode.Uri.file(path.join(os.homedir(), `${name}-${new Date().toISOString().slice(0, 10)}.${password ? 'quotaboo' : 'tar.gz'}`)), filters: { 'QuotaBoo export': [password ? 'quotaboo' : 'gz'] } });
       if (!target) return;
-      const r = await transfer('Exporting…', { export: { target: target.fsPath, folders: p.folders, ids: chats.map(c => c.id), full: Boolean(how.full), files: what.files, size: data.settings.notesSize } });
-      if (await vscode.window.showInformationMessage(`Exported ${many ? `${r.projects} projects: ` : ''}${both(r)} (${sized(r.bytes)}).${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}${what.files === 'exact' ? ' It may contain passwords.' : ''}${p.chats.length ? '' : ' No chats found.'}`, 'Show file') === 'Show file') vscode.commands.executeCommand('revealFileInOS', target);
+      const r = await transfer('Exporting…', { export: { target: target.fsPath, folders: p.folders, ids: chats.map(c => c.id), full: Boolean(how.full), files: what.files, size: data.settings.notesSize } }, password);
+      if (await vscode.window.showInformationMessage(`Exported ${many ? `${r.projects} projects: ` : ''}${both(r)} (${sized(r.bytes)}).${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}${password ? ' Protected with your password.' : what.files === 'exact' ? ' It may contain passwords.' : ''}${p.chats.length ? '' : ' No chats found.'}`, 'Show file') === 'Show file') vscode.commands.executeCommand('revealFileInOS', target);
     } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: export failed: ${e.message}`); }
   }
 
   async function importChats() {
     try {
-      const file = await vscode.window.showOpenDialog({ title: 'Import', openLabel: 'Import', filters: { 'QuotaBoo export': ['gz'] } });
+      const file = await vscode.window.showOpenDialog({ title: 'Import', openLabel: 'Import', filters: { 'QuotaBoo export': ['gz', 'quotaboo'] } });
       if (!file) return;
-      const about = JSON.parse(await run('transfer.js', [JSON.stringify({ peek: file[0].fsPath })]));
+      const opened = await openExport(file[0].fsPath);
+      if (!opened) return;
+      const { about, password } = opened;
       const count = i => ({ chats: about.chats.filter(c => c.project === i).length, files: about.projects[i].files });
       const title = about.projects.length === 1 ? `"${about.projects[0].name}"` : `${about.projects.length} projects`;
       if (await vscode.window.showWarningMessage(`Import ${title}?`, { modal: true, detail: `${both({ chats: about.chats.length, files: about.files })}, ${sized(about.bytes)}. Exported ${about.label}.${about.full ? ' Full chats are added to their own AI.' : ''}\n\nOnly import files you trust.` }, 'Import') !== 'Import') return;
@@ -386,7 +463,7 @@ function activate(context) {
       // A name that is taken gets a number, so nothing is overwritten.
       const free = name => { let to = path.join(picked, name); for (let n = 2; fs.existsSync(to); n++) to = path.join(picked, `${name}-${n}`); return to; };
       const into = chosen.map(p => ({ project: p.project, folder: p.home ? os.homedir() : direct ? picked : where.files && p.files ? free(p.name) : path.join(picked, p.name) }));
-      const r = await transfer('Importing…', { import: { file: file[0].fsPath, into, files: Boolean(where.files) } });
+      const r = await transfer('Importing…', { import: { file: file[0].fsPath, into, files: Boolean(where.files) } }, password);
       found = [...r.chats, ...found];
       const next = await vscode.window.showInformationMessage(`Imported ${one ? '' : `${chosen.length} projects: `}${both({ chats: r.chats.length, files: r.files })}.${r.skipped ? ` ${plural(r.skipped, 'file')} skipped.` : ''}`, ...(r.chats.length ? ['Open a chat'] : []), 'Open folder');
       if (next === 'Open folder') {
@@ -725,6 +802,11 @@ function activate(context) {
       if (m && m.openFolder) openFolder(m.openFolder);
       if (m === 'exportChats') exportChats();
       if (m === 'importChats') importChats();
+      if (m === 'syncSetup') setUpSync();
+      if (m === 'syncStop') stopSync();
+      if (m === 'backupSetup') setUpBackups();
+      if (m === 'backupNow' && !backingUp) backUpNow();
+      if (m === 'backupShow' && !isPrivate() && backup.info()) vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(backup.info().folder));
       if (m && m.exportFolder && data && data.folders.some(f => f.path === m.exportFolder)) exportChats(m.exportFolder);
       const old = m && m.exportChat && found.find(c => c.id === m.exportChat && !c.notes);
       if (old) exportChats(old.path, old.id);
@@ -816,6 +898,7 @@ function activate(context) {
     vscode.commands.registerCommand('quotaboo.settings', () => show('settings')),
     vscode.commands.registerCommand('quotaboo.export', () => exportChats()),
     vscode.commands.registerCommand('quotaboo.import', () => importChats()),
+    vscode.commands.registerCommand('quotaboo.backup', () => (backup.info() ? !backingUp && backUpNow() : setUpBackups())),
     vscode.commands.registerCommand('quotaboo.searchChats', () => show('chats')),
     vscode.commands.registerCommand('quotaboo.setup', () => show('setup')),
     vscode.commands.registerCommand('quotaboo.open', () => openPanel(vscode.ViewColumn.Active)),

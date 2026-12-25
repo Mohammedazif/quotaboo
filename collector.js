@@ -17,6 +17,7 @@ const compacting = require('./compact.js');
 const { storage } = require('./storage.js');
 const antigravity = require('./antigravity.js');
 const { findBin, launch, notify, alive } = require('./platform.js');
+const sync = require('./sync.js');
 
 const HOME = os.homedir();
 const DIRS = {
@@ -1172,7 +1173,7 @@ function toCsv(state) {
 }
 
 // Adds what the displays need: ready-made date labels, the pace forecast and the dormant flag.
-function finish(tools, state) {
+function finish(tools, state, elsewhere) {
   const file = path.join(DIRS.data, 'limit-history.json');
   const history = readJson(file, {});
   const hours = insights.hourly(state.files);
@@ -1189,7 +1190,7 @@ function finish(tools, state) {
     t.extras = t.extras.filter(x => !x.key || !isDismissed(x.key));
     for (const x of t.extras) if (x.key) remind(t.name, x);
     const at = Date.parse(t.limitsAt);
-    const local = t.all.input + t.all.cached + t.all.output;
+    const local = t.all.input + t.all.cached + t.all.output + (elsewhere ? elsewhere.all(id) : 0); // use on your other computers explains a drop too
     const replying = Object.entries(state.files).some(([k, st]) => k.startsWith(`${id}:`) && st.activity && st.activity.start && Date.now() - st.activity.at < 30 * 60e3);
     // How serious each limit is. Every display uses this, so they always agree.
     for (const l of t.limits) l.level = l.expired ? null : l.percent >= settings.urgentAt ? 'urgent' : l.percent >= settings.warnAt ? 'high' : null;
@@ -1324,7 +1325,8 @@ async function collect({ force = false, showProgress = false } = {}) {
     if (!t.planEnds && plans[id]) Object.assign(t, { planEnds: `${plans[id]}T12:00:00`, planEndsManual: true });
   }
   const folders = summarizeFolders(state);
-  const { limitWeeks, party } = finish(tools, state);
+  const elsewhere = sync.exchange(config.sync, tools);
+  const { limitWeeks, party } = finish(tools, state, elsewhere);
   const services = await servicesPending;
   const cache = new Map();
   const firstDay = dayOf(new Date().setDate(new Date().getDate() - 29));
@@ -1383,6 +1385,7 @@ async function collect({ force = false, showProgress = false } = {}) {
     app: APP, build: BUILD, hiddenTips: (config.hiddenTips || []).length, generatedAt: new Date().toISOString(), updatedLabel: dayTime(now), tools, folders, limitWeeks,
     left: whatIsLeft(tools), sessions, company: { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI', antigravity: 'Google' }, party: settings.party ? party : null, buddy: drawBuddy(tools, sessions, settings.party && party),
     timeline, recovery, analysis, notifications: notices.history(),
+    sync: elsewhere && { name: config.sync.name, folder: config.sync.folder, error: elsewhere.error, computers: sync.shown(elsewhere.others, tools, dayTime) },
     costs: weeks, tips: tipList, move, setup: { done: Boolean(config.setupDone || hooks.claude || hooks.codex || hooks.grok || hooks.antigravity), ...hooks },
     settings, storage: first ? null : storage(Object.fromEntries(Object.entries(tools).map(([id, t]) => [id, t.bin])), force), autoCompact, folderLimits: Object.entries(folderLimits(config)).flatMap(([p, by]) => Object.entries(by).filter(([id]) => tools[id]).map(([id, l]) => {
       const f = folders.find(x => x.path === p);

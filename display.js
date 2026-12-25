@@ -56,6 +56,8 @@ function hideNames(data, focus, windows) {
     folders: data.folders.map(f => ({ ...only(f, FOLDER), by: each(f.by, x => only(x, USE)), path: project(f.path), name: project(f.path), parent: '' })),
     sessions: data.sessions.map((s, i) => ({ ...only(s, CHAT), id: chat(i), name: chat(i), folder: project(s.at), path: '', at: '' })),
     tools: each(data.tools, t => ({ ...only(t, TOOL), bin: Boolean(t.bin), limitsError: t.limitsError && 'Check unavailable', why: { size: {}, effort: {}, ...only(t.why, ['size', 'effort']), source: sources(t.why?.source), branch: {} } })),
+    backup: data.backup && { ...only(data.backup, ['locked', 'count', 'last', 'next', 'running', 'due']), failed: data.backup.failed && { at: data.backup.failed.at } }, // no folder, and a reason can name one
+    sync: data.sync && { error: data.sync.error && 'Folder unavailable', computers: data.sync.computers.map((c, i) => ({ ...only(c, ['at', 'label', 'tools']), name: `Computer ${i + 2}` })) },
     folderLimits: [], costs: {}, notifications: [], timeline: [], recovery: [], analysis: { models: data.analysis.models, chats: [], conflicts: [] },
   };
 }

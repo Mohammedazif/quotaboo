@@ -595,6 +595,80 @@ test('project notes: files that can\'t be read are left out', { skip: (WIN || pr
   assert.match(text, /## Folders\n- src\/\n[\s\S]*- main\.go/);
 });
 
+test('export and import with a password: typed twice, asked again when wrong, and never an argument', async () => {
+  const { dir, project } = home('locked');
+  put(`${project}/a.txt`, 'stripes');
+  const target = path.join(dir, 'out.quotaboo');
+  const answers = { 'Export: password': ['a long password', 'a long passwort', 'a long password'], 'Import: password': ['', 'not this one', 'a long password'] };
+  const saved = [];
+  const w = start(dir, { choose: (kind, title, items) => {
+    if (answers[title]) return answers[title].shift();
+    if (kind === 'save') { saved.push(title); return { fsPath: target }; }
+    if (kind === 'open') return [{ fsPath: title === 'Import' ? target : dir }];
+    if (/^Import "/.test(title)) return 'Import';
+    if (title === 'Export: select chats') return items;
+    return kind === 'pick' ? items[0] : undefined;
+  } });
+  const page = await w.open();
+  page.send({ exportFolder: project });
+  await until(() => w.said(/^Exported .* Protected with your password\./), 'the export');
+  assert.deepStrictEqual([saved.length, answers['Export: password'].length], [1, 0]);
+  const bytes = fs.readFileSync(target);
+  assert.ok(bytes.subarray(0, 8).equals(Buffer.from('QuotaBoo')) && !bytes.includes('zebra'));
+  page.send('importChats');
+  await until(() => w.said(/^Imported /), 'the import');
+  assert.deepStrictEqual(answers['Import: password'], []);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'zebra-shop-2', 'a.txt'), 'utf8'), 'stripes');
+  assert.ok(!w.asked.some(a => /a long pass/.test(JSON.stringify(a))));
+  // Stopping at the password ends the export, and too short a one is refused while typing.
+  answers['Export: password'] = [undefined];
+  page.send({ exportFolder: project });
+  await until(() => !answers['Export: password'].length, 'the question');
+  await moment();
+  assert.strictEqual(saved.length, 1);
+});
+
+test('backups: set up with a folder and a password, then made by themselves', async () => {
+  const { dir } = home('backups');
+  const folder = path.join(dir, 'copies');
+  fs.mkdirSync(folder);
+  const passwords = ['a long password', 'a long password'];
+  const w = start(dir, { choose: (kind, title) => (title === 'Backups: password' ? passwords.shift() : kind === 'open' ? [{ fsPath: folder }] : undefined) });
+  const page = await w.open();
+  assert.strictEqual(page.posted.filter(m => m.data).pop().data.backup, null);
+  page.send('backupNow'); // nothing is set up yet
+  page.send('backupSetup');
+  await until(() => names(folder).some(n => /\.quotaboo$/.test(n)), 'the first backup');
+  const saved = readJson(`${dir}/data/config.json`);
+  assert.deepStrictEqual([saved.backups, saved.backup.folder, Object.keys(saved.backup.lock).sort()], ['daily', folder, ['cost', 'key', 'salt']]);
+  assert.ok(!JSON.stringify(saved).includes('a long password'));
+  const shown = await until(() => page.posted.filter(m => m.data?.backup?.last).pop()?.data.backup, 'the page to show it');
+  assert.deepStrictEqual([shown.folder, shown.locked, shown.count, shown.due], [folder, true, 1, false]);
+  page.send('backupNow');
+  await until(() => w.said(/^Backed up 1 chat /), 'the second backup');
+  assert.strictEqual(names(folder).length, 2);
+});
+
+test('several computers: share through a folder, and stop again', async () => {
+  const { dir } = home('computers');
+  const folder = path.join(dir, 'Dropbox');
+  fs.mkdirSync(folder);
+  const other = path.join(folder, 'quotaboo-usage-00000000000000aa.json');
+  put(other, JSON.stringify({ quotaboo: 'usage', version: 1, name: 'Laptop', at: Date.now(), tools: {} }));
+  const w = start(dir, { choose: (kind, title) => (kind === 'open' ? [{ fsPath: folder }] : /name of this computer/.test(title) ? ' Desk ' : title === 'Stop sharing usage?' ? 'Stop' : undefined) });
+  const page = await w.open();
+  page.send('syncSetup');
+  const shown = await until(() => page.posted.filter(m => m.data?.sync).pop()?.data.sync, 'the page to show it');
+  assert.deepStrictEqual([shown.name, shown.folder, shown.error, shown.computers.map(c => c.name)], ['Desk', folder, null, ['Laptop']]);
+  const mine = names(folder).filter(n => n !== path.basename(other));
+  assert.match(mine.join(), /^quotaboo-usage-[0-9a-f]{16}\.json$/);
+  assert.ok(!/zebra/i.test(fs.readFileSync(path.join(folder, mine[0]), 'utf8')));
+  page.send('syncStop');
+  await until(() => names(folder).length === 1, 'its file to go');
+  assert.ok(fs.existsSync(other));
+  await until(() => page.posted.filter(m => m.data).pop().data.sync === null, 'the page to show that it stopped');
+});
+
 test('messages from the page: unknown ids and values do nothing', async () => {
   const { dir, project } = home('odd');
   put(path.join(project, 'README.md'), '# Zebra shop');

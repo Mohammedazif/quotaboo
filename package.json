@@ -64,6 +64,10 @@
         "title": "QuotaBoo: Import Chats or Project"
       },
       {
+        "command": "quotaboo.backup",
+        "title": "QuotaBoo: Back Up Now"
+      },
+      {
         "command": "quotaboo.searchChats",
         "title": "QuotaBoo: Search Old Chats"
       },

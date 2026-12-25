@@ -69,6 +69,7 @@ button.name { font-weight:600; color:var(--fg); text-align:left; } button.name:h
 @media (prefers-reduced-motion:reduce) { .buddy svg { animation:none; } }
 .links { display:inline-flex; gap:12px; white-space:nowrap; }
 .words th,.words td { text-align:left; white-space:normal; vertical-align:top; } .words td:first-child { white-space:nowrap; }
+.computers td:first-child { white-space:normal; overflow-wrap:anywhere; min-width:80px; }
 .row.start { justify-content:flex-start; margin:10px 0; } .clean td:nth-child(3),.clean td:nth-child(4) { white-space:nowrap; } .inside { padding:2px 0 8px 28px; } .inside p { margin:3px 0; overflow-wrap:anywhere; }
 .clean td[colspan] { white-space:normal; } .clean button.link { text-align:left; white-space:normal; }
 .t2 :is(th,td):nth-child(-n+2),.t3 :is(th,td):nth-child(-n+3) { text-align:left; } td[colspan] { text-align:left; }

@@ -34,7 +34,7 @@ const TOOLS = {
   grok: {
     home: process.env.GROK_HOME || path.join(HOME, '.grok'),
     temp: ['marketplace-cache'],
-    chats: ['sessions'],
+    chats: ['sessions', 'agent-host'],
     programs: ['downloads', 'bundled', 'vendor'],
     caches: ['grok'],
     versions: [path.join(process.env.GROK_HOME || path.join(HOME, '.grok'), 'downloads')],

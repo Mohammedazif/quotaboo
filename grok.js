@@ -41,13 +41,29 @@ function about(id) {
   return { name: now.name || before.generated_title || before.session_summary || '', cwd: now.cwd || (before.info && before.info.cwd) || '' };
 }
 
-// The turns of a 2.x chat that count: not the empty ones, which made no model call, nor one that 1.x has counted already.
-function turnsOf(usage, id) {
-  const key = t => [Date.parse(t.endedAt), t.inputTokens, t.outputTokens].join();
-  const dir = oldDir(id);
-  const before = new Set((((dir && readJson(path.join(dir, 'usage.json'))) || {}).turns || []).map(key));
-  return (Array.isArray(usage.turns) ? usage.turns : []).filter(t => t && (t.inputTokens || t.outputTokens) && Number.isFinite(Date.parse(t.endedAt)) && !before.has(key(t)));
+// The turns that count: not the empty ones, which made no model call.
+const turnsOf = usage => (usage && Array.isArray(usage.turns) ? usage.turns : []).filter(t => t && (t.inputTokens || t.outputTokens || Object.keys(t.modelUsage || {}).length) && Number.isFinite(Date.parse(t.endedAt)));
+// The same turn in two chats: a copy begins with the turns of the chat it was made from, and so can a 2.x list with those of 1.x.
+const turnKey = t => [Date.parse(t.endedAt).toString(36), t.inputTokens || 0, t.outputTokens || 0].join('.');
+
+// Grok adds what a subagent used to the turn of the chat that started it, and keeps it in the subagent's own chat as well.
+// It is taken off the first turn that ended after it, so both chats show what they used themselves. 1.x only: 2.x doesn't
+// say who started a chat.
+function withoutSubagents(dir, turns) {
+  const own = turns.map(t => ({ ...t, modelUsage: Object.fromEntries(Object.entries(t.modelUsage || {}).map(([m, u]) => [m, { ...u }])) })).sort((a, b) => Date.parse(a.endedAt) - Date.parse(b.endedAt));
+  const less = (from, u) => { for (const k of ['inputTokens', 'cachedReadTokens', 'outputTokens', 'modelCalls']) if (from[k]) from[k] = Math.max(0, from[k] - (u[k] || 0)); };
+  for (const id of names(path.join(dir, 'subagents'))) {
+    const child = ID.test(id) && oldDir(id);
+    for (const t of child ? turnsOf(readJson(path.join(child, 'usage.json'))) : []) {
+      const into = own.find(p => Date.parse(p.endedAt) >= Date.parse(t.endedAt));
+      if (!into) continue; // that turn still runs
+      less(into, t);
+      for (const [model, u] of Object.entries(t.modelUsage || {})) if (into.modelUsage[model]) less(into.modelUsage[model], u);
+    }
+  }
+  return own;
 }
+const isSubagent = dir => /^subagent/.test((readJson(path.join(dir, 'summary.json')) || {}).session_kind || '');
 
 // The messages of every chat, as id -> file. One that is in both layouts was carried on in the one written last.
 function logs() {
@@ -67,8 +83,9 @@ function parseUsage(text) {
   let d = null;
   try { d = JSON.parse(text); } catch { /* 1.x answers in words */ }
   const minutes = d && { weekly: 10080, monthly: 43200 }[d.period];
+  if (d && d.status === 'modelEndpoint') throw new Error('No plan limit: Grok uses an API key');
   if (!d || d.status !== 'ok' || d.partialFailure || !minutes || typeof d.usedPercent !== 'number' || !(d.usedPercent >= 0 && d.usedPercent <= 100) || !Number.isFinite(Date.parse(d.resetsAt))) throw new Error('grok could not read limits');
   return { plan: typeof d.plan === 'string' ? d.plan : null, percent: d.usedPercent, end: d.resetsAt, weekly: d.period === 'weekly' };
 }
 
-module.exports = { isNew, hostChats, metaOf, about, turnsOf, logs, idOf, parseUsage };
+module.exports = { isNew, hostChats, metaOf, about, turnsOf, turnKey, withoutSubagents, isSubagent, logs, idOf, parseUsage };

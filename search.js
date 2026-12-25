@@ -21,7 +21,7 @@ function allChats() {
   return [
     ...from('claude', walk(path.join(DIRS.claude, 'projects'), n => n.endsWith('.jsonl')).filter(f => !f.split(path.sep).includes('subagents')), f => path.basename(f, '.jsonl')),
     ...from('codex', ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), n => n.endsWith('.jsonl'))), f => path.basename(f, '.jsonl').slice(-36)),
-    ...from('grok', [...grokFiles.logs().values()], grokFiles.idOf),
+    ...from('grok', [...grokFiles.logs().values()].filter(f => !grokFiles.isSubagent(path.dirname(f))), grokFiles.idOf),
     ...from('antigravity', antigravity.transcripts().map(c => c.file), antigravity.idOf),
   ].sort((a, b) => b.at - a.at);
 }

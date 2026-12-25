@@ -202,7 +202,7 @@ test('an update from the last version keeps what its deleted logs said', () => {
   put(`${dir}/data/state-6.json`, before);
   const out = require('child_process').execFileSync(process.execPath, [path.resolve(__dirname, '../collector.js')], { env: { ...process.env, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_DATA_DIR: `${dir}/data` } });
   assert.strictEqual(JSON.parse(out).tools.codex.all.input, 100);
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${dir}/data/state-7.json`, 'utf8')).peaks, { codex: { 1770000000000: 61 } });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${dir}/data/state-8.json`, 'utf8')).peaks, { codex: { 1770000000000: 61 } });
   assert.strictEqual(fs.readFileSync(`${dir}/data/state-6.json`, 'utf8'), before); // a window with the old version may still use it
 });
 
@@ -1180,7 +1180,7 @@ test('export and import: chats and files arrive in a new folder, and nothing pri
   assert.ok(text.includes(`Zebra crossing in ${to}/a.txt`) && !text.includes('hunter22x') && !text.includes(dir));
   await assert.rejects(importFrom({ file: target, into: [{ project: 0, folder: to }], files: true }), /already exists/);
   // A chat that began elsewhere counts for every folder it worked in.
-  const state = `${root}/data/state-7.json`;
+  const state = `${root}/data/state-8.json`;
   const saved = fs.existsSync(state) ? fs.readFileSync(state) : null;
   put(state, JSON.stringify({ files: { 'claude:trip/ccccdddd-near.jsonl': { last: { [`${dir}/src`]: 1 } } } }));
   assert.deepStrictEqual(plan([dir]).chats.map(c => c.id).sort(), [id, 'ccccdddd-near']);
@@ -1392,7 +1392,7 @@ test('grok: breakdown, daily budget, folder limit, savings and suggestion like t
   assert.ok(r.costs.grok[0].share > 39 && r.autoCompact.grok.savings.before.replies === 120);
   assert.deepStrictEqual([r.autoCompact.grok.max, r.autoCompact.grok.suggest], [256000, 78]);
   assert.deepStrictEqual(grok.extras, [{ label: 'Credits', value: 'none', none: true }]);
-  const st = JSON.parse(fs.readFileSync(`${dir}/data/state-7.json`, 'utf8')).files['grok:aaaaaaaa-1'];
+  const st = JSON.parse(fs.readFileSync(`${dir}/data/state-8.json`, 'utf8')).files['grok:aaaaaaaa-1'];
   assert.strictEqual(Object.values(st.coach).reduce((n, c) => n + c[3], 0), 215000); // 230K read again, and notes would have been 15K
 });
 

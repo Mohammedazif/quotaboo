@@ -31,10 +31,10 @@ const DIRS = {
 const APP = '0.1.0'; // keep in step with package.json
 // Tells apart copies of the same version, so one never shows results that another one worded or counted differently.
 const BUILD = require('crypto').createHash('sha256').update(['collector', 'insights', 'compact', 'storage', 'antigravity', 'activity', 'settings', 'journal', 'notifications', 'grok'].map(f => fs.readFileSync(path.join(__dirname, `${f}.js`), 'utf8')).join('')).digest('hex').slice(0, 12);
-const VERSION = 7;
+const VERSION = 8;
 // How far each log was read. An older version, still running in a window that wasn't reloaded, has a file of its own: it
 // would move this one on without counting what the chats did.
-const STATE = 'state-7.json';
+const STATE = 'state-8.json';
 // The last result, which the add-ons read too. Its name gets a new number when older versions, still running in windows
 // that weren't reloaded, would write something else there.
 const LATEST = path.join(DIRS.data, 'latest-2.json');
@@ -295,7 +295,7 @@ function grokChat(d, dir, mtime, about = readJson(path.join(dir, 'summary.json')
   const st = { mtime, rows: {}, detail: true };
   const { cwd } = about.info || {};
   if (cwd) st.cwd = cwd;
-  if (about.session_kind === 'subagent') st.sub = true;
+  if (/^subagent/.test(about.session_kind || '')) st.sub = true;
   const max = about.context_window || readJson(path.join(dir, 'signals.json'), {}).contextWindowTokens;
   if (max) st.ctxMax = max;
   let turns = null;
@@ -356,6 +356,15 @@ function follow(st, file, onLine) {
 }
 
 function scanGrok(state) {
+  // Each turn counts in one chat only: the first that had it.
+  const owner = new Map();
+  for (const [k, st] of Object.entries(state.files)) if (k.startsWith('grok:')) for (const id of st.turns || []) owner.set(id, k);
+  const once = (key, turns, raw) => {
+    const all = raw.map(grokFiles.turnKey);
+    const ends = new Map(raw.map((t, i) => [t.endedAt, all[i]]));
+    const mine = turns.filter(t => { const id = ends.get(t.endedAt); const has = owner.get(id); if (has === undefined) owner.set(id, key); return has === undefined || has === key; });
+    return { turns: mine, ids: mine.map(t => ends.get(t.endedAt)) };
+  };
   const chats = new Set(walk(path.join(DIRS.grok, 'sessions'), n => n === 'usage.json' || n === 'events.jsonl').map(f => path.dirname(f)));
   for (const dir of chats) {
     const file = path.join(dir, 'usage.json');
@@ -367,7 +376,8 @@ function scanGrok(state) {
       const d = mtime ? readJson(file, null) : {};
       if (!d) continue;
       const { activity: known, read, calls } = st || {};
-      st = state.files[key] = { ...grokChat(d, dir, mtime), activity: known, read, calls };
+      const { turns, ids } = once(key, grokFiles.withoutSubagents(dir, grokFiles.turnsOf(d)), grokFiles.turnsOf(d));
+      st = state.files[key] = { ...grokChat({ ...d, turns }, dir, mtime), turns: ids, activity: known, read, calls };
     }
     if (st.sub) continue;
     st.cwd = st.cwd || Object.keys(st.last || {})[0];
@@ -380,9 +390,12 @@ function scanGrok(state) {
     let mtime = 0;
     try { mtime = fs.statSync(path.join(dir, 'usage.json')).mtimeMs; } catch { continue; } // nothing was used yet
     const key = `grok:agent-host/${id}`;
-    if (state.files[key] && state.files[key].mtime === mtime) continue;
+    const st = state.files[key];
+    if (st && st.mtime === mtime && st.cwd) continue; // its folder can be written after its first turn
     const d = readJson(path.join(dir, 'usage.json'), null);
-    if (d) state.files[key] = grokChat({ ...d, turns: grokFiles.turnsOf(d, id) }, dir, mtime, { info: { cwd: grokFiles.about(id).cwd } });
+    if (!d) continue;
+    const { turns, ids } = once(key, grokFiles.turnsOf(d), grokFiles.turnsOf(d));
+    state.files[key] = { ...grokChat({ ...d, turns }, dir, mtime, { info: { cwd: grokFiles.about(id).cwd } }), turns: ids, end: Math.max(0, ...grokFiles.turnsOf(d).map(t => Date.parse(t.endedAt))) };
   }
   // Grok 1.x writes its plan limit to its own log whenever it checks it.
   const log = path.join(DIRS.grok, 'logs', 'unified.jsonl');
@@ -1151,10 +1164,12 @@ function openSessions(state, gemini = {}) {
     }
   }
 
-  const listed = new Set();
+  const listed = new Map(); // chats of 2.x that are open for certain, and their program
+  const hosted = new Set(grokFiles.hostChats().map(c => c.id));
   const grok = readJson(path.join(DIRS.grok, 'active_sessions.json'), []);
   for (const s of Array.isArray(grok) ? grok : []) {
     if (!alive(s.pid, s.pid_start)) continue;
+    if (hosted.has(s.session_id)) { listed.set(s.session_id, s.pid); continue; } // see below
     const st = find('grok', s.session_id);
     // Grok keeps a chat's title and size in its folder.
     const summary = walk(path.join(DIRS.grok, 'sessions'), n => n === 'summary.json').find(f => path.basename(path.dirname(f)) === s.session_id);
@@ -1164,7 +1179,6 @@ function openSessions(state, gemini = {}) {
     const running = st && st.activity ? Boolean(st.activity.start) : Boolean(seen) && seen.type !== 'turn_ended';
     const asks = running && seen && (seen.type === 'permission_requested' || (seen.type === 'tool_started' && /^ask_?user/i.test(seen.tool_name)));
     const step = seen ? Date.parse(seen.ts) : 0;
-    listed.add(s.session_id);
     push(s.session_id, 'grok', about.generated_title || about.session_summary || grokFiles.about(s.session_id).name, s.cwd, { running, step, waiting: asks && step }, latest(st) || Date.parse(s.opened_at),
       { ctx: size.contextTokensUsed, ctxMax: size.contextWindowTokens, last: st && st.last }, s.pid);
   }
@@ -1173,14 +1187,14 @@ function openSessions(state, gemini = {}) {
   // messages that are newer than the last one belong to a reply that is still being written.
   const messages = grokFiles.isNew() ? grokFiles.logs() : new Map();
   for (const { id, dir } of grokFiles.hostChats()) {
-    if (listed.has(id)) continue;
     const st = state.files[`grok:agent-host/${id}`];
     const { name, cwd } = grokFiles.about(id);
+    const ended = Math.max(latest(st), (st && st.end) || 0); // a copy has the turns of the first chat, but they count there
     let step = 0;
     try { step = fs.statSync(messages.get(id)).mtimeMs; } catch { /* no messages kept */ }
-    if (Date.now() - Math.max(latest(st), step) > 30 * 60e3) continue;
+    if (!listed.has(id) && Date.now() - Math.max(ended, step) > 30 * 60e3) continue;
     const seen = step ? lastEvent(messages.get(id)) : null;
-    push(id, 'grok', name, cwd || (st && st.cwd), { running: step > latest(st) + 10e3 && !(seen && seen.type === 'turn_ended'), step }, Math.max(latest(st), step), st);
+    push(id, 'grok', name, cwd || (st && st.cwd), { running: step > ended + 10e3 && !(seen && seen.type === 'turn_ended'), step }, Math.max(ended, step), st, listed.get(id));
   }
 
   // Antigravity opens its latest chats again by itself, so one that hasn't been used for a day is left out.
@@ -1301,7 +1315,7 @@ async function collect({ force = false, showProgress = false } = {}) {
   let state = readJson(stateFile, null);
   if (!state || state.version !== VERSION) state = null;
   // Older versions kept less detail. Logs are read again; totals from logs deleted since then are carried over.
-  const old = state ? null : ['state-6.json', 'state-5.json', 'state-4.json', 'state-3.json', 'state-2.json', 'state.json'].map(f => readJson(path.join(DIRS.data, f), null)).find(Boolean);
+  const old = state ? null : ['state-7.json', 'state-6.json', 'state-5.json', 'state-4.json', 'state-3.json', 'state-2.json', 'state.json'].map(f => readJson(path.join(DIRS.data, f), null)).find(Boolean);
   state = state || { version: VERSION, files: {} };
   const claudePending = fs.existsSync(DIRS.claude) ? cachedCheck('claude', force, checkClaude) : null;
   // Only for tools that are in use.
@@ -1352,7 +1366,8 @@ async function collect({ force = false, showProgress = false } = {}) {
   }
   // The newest reading counts: from the log of 1.x, or the answer of 2.x.
   const grokLive = grokPending && await grokPending;
-  if (grokLive) tools.grok.limitsError = grokLive.error;
+  // Someone who went back to 1.x still has the files of 2.x, but not its command. The log of 1.x says enough then.
+  if (grokLive && !(state.grokLimits && !(Date.parse(grokLive.at) > Date.parse(state.grokLimits.at)))) tools.grok.limitsError = grokLive.error;
   if (state.grokLimits || (grokLive && grokLive.end)) {
     const g = grokLive && grokLive.end && !(state.grokLimits && Date.parse(state.grokLimits.at) > Date.parse(grokLive.at)) ? grokLive : state.grokLimits;
     const resetsAt = Date.parse(g.end);

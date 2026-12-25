@@ -250,7 +250,7 @@ test('what is known of a chat leaves the state file when it is too old to matter
   put(`${dir}/claude/projects/p/old.jsonl`, lines(rows(20)));
   put(`${dir}/claude/projects/p/new.jsonl`, lines(rows(0)));
   collectIn(dir);
-  const files = () => readJson(`${dir}/data/state-7.json`).files;
+  const files = () => readJson(`${dir}/data/state-8.json`).files;
   const lists = st => [st.activity.reads.length, st.activity.edits.length, st.times.length];
   assert.deepStrictEqual([lists(files()['claude:p/old.jsonl']), lists(files()['claude:p/new.jsonl'])], [[0, 0, 1], [1, 1, 1]]);
   fs.rmSync(`${dir}/claude/projects/p/old.jsonl`); // also when its log is gone

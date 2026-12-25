@@ -129,3 +129,4 @@ button[aria-disabled=true] { opacity:.35; cursor:default; }
 .buddy.celebrating svg { animation:celebrate 1.4s ease-in-out infinite; }
 @keyframes celebrate { 30%{ transform:translateY(-6px) rotate(-8deg) } 70%{ transform:rotate(8deg) } }
 @media (prefers-reduced-motion:reduce) { .buddy * { animation:none !important; transition:none !important; } }
+.account { justify-self:stretch; width:100%; } .account + .account { border-top:1px solid var(--line); padding-top:8px; } .account p { overflow-wrap:anywhere; }

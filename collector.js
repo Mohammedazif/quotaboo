@@ -982,8 +982,9 @@ function alertService(id, t, tools) {
   const s = t.service;
   // Once for each AI, not for each of its accounts.
   if (!s || t.dormant || Object.keys(tools).find(k => aiOf(k) === aiOf(id) && !tools[k].dormant) !== id) return;
-  if (s.down) notifyOnce(`service-${id}-${s.since}`, `${t.name} is ${s.text}`, "You'll be notified when it's back.", 'normal');
-  else if (s.ok && s.wasDown && Date.now() - s.since < 3600e3) notifyOnce(`service-${id}-${s.since}`, `${t.name} is working again`, 'Service is back to normal.', 'normal');
+  const { name } = accounts.AIS[aiOf(id)];
+  if (s.down) notifyOnce(`service-${id}-${s.since}`, `${name} is ${s.text}`, "You'll be notified when it's back.", 'normal');
+  else if (s.ok && s.wasDown && Date.now() - s.since < 3600e3) notifyOnce(`service-${id}-${s.since}`, `${name} is working again`, 'Service is back to normal.', 'normal');
 }
 
 // Each folder's share of the week, for every AI used in it, and the limits chosen for single folders. The add-on in each
@@ -1259,6 +1260,9 @@ function openSessions(state, gemini = {}) {
   return out.sort((a, b) => Boolean(b.waiting) - Boolean(a.waiting) || b.busy - a.busy || b.last - a.last);
 }
 
+// Without the chats of an account that was removed. They stay saved, for when it is added again.
+const listed = (state, all = accounts.list()) => ({ ...state, files: Object.fromEntries(Object.entries(state.files).filter(([k]) => all.some(a => k.startsWith(`${a.key}:`)))) });
+
 function toCsv(state) {
   const cell = v => /[",\n]/.test(v) ? `"${String(v).replace(/"/g, '""')}"` : String(v);
   const rows = {};
@@ -1421,6 +1425,7 @@ async function collect({ force = false, showProgress = false } = {}) {
   }
   for (const st of Object.values(state.files)) activity.prune(st);
   writeJson(stateFile, state);
+  state = listed(state, all);
 
   const tools = {};
   const bins = Object.fromEntries(Object.keys(accounts.AIS).map(ai => [ai, findBin(ai) || null]));
@@ -1523,7 +1528,7 @@ async function collect({ force = false, showProgress = false } = {}) {
   const hooks = Object.fromEntries(all.map(a => [a.key, hooked(a.key)]));
   const result = {
     app: APP, build: BUILD, hiddenTips: (config.hiddenTips || []).length, generatedAt: new Date().toISOString(), updatedLabel: dayTime(now), tools, folders, limitWeeks,
-    left: whatIsLeft(tools), sessions, company: { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI', antigravity: 'Google' }, party: settings.party ? party : null, buddy: drawBuddy(tools, sessions, settings.party && party),
+    left: whatIsLeft(tools), sessions, company: Object.fromEntries(all.map(a => [a.key, { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI', antigravity: 'Google' }[a.ai]])), party: settings.party ? party : null, buddy: drawBuddy(tools, sessions, settings.party && party),
     timeline, recovery, analysis, notifications: notices.history(),
     sync: elsewhere && { name: config.sync.name, folder: config.sync.folder, error: elsewhere.error, computers: sync.shown(elsewhere.others, tools, dayTime) },
     costs: weeks, tips: tipList, move, setup: { done: Boolean(config.setupDone || Object.values(hooks).some(Boolean)), ...hooks },
@@ -1545,6 +1550,6 @@ if (require.main === module) {
   const age = latest ? Date.now() - Date.parse(latest.generatedAt) : Infinity;
   // --saved: the last reading, however old, or null. It is there at once, while asking each AI for its limits takes seconds.
   (has('--saved') ? Promise.resolve(latest && aged(latest)) : latest && age >= 0 && age < 45e3 ? Promise.resolve(latest) : collect({ force: has('--force'), showProgress: has('--progress') }))
-    .then(r => process.stdout.write(has('--csv') ? toCsv(readJson(path.join(DIRS.data, STATE), { files: {} })) : JSON.stringify(r) + '\n'))
+    .then(r => process.stdout.write(has('--csv') ? toCsv(listed(readJson(path.join(DIRS.data, STATE), { files: {} }))) : JSON.stringify(r) + '\n'))
     .catch(e => { console.error(e.message); process.exitCode = 1; });
 }

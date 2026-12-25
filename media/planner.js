@@ -37,10 +37,14 @@ function planWork(tools, settings, task, hours, used = {}, now = Date.now()) {
   const resting = [];
   const unknown = [];
   const calendar = [];
+  // Of an AI with several accounts, only the one you used last. Accounts keep things apart; they aren't a way around a limit.
+  const aside = [];
+  const inUse = (id, t) => !tools.some(([k, o], i) => t.ai && o.ai === t.ai && k !== id && ((used[k] || 0) - (used[id] || 0) || tools.findIndex(([x]) => x === id) - i) > 0);
   for (const [id, t] of tools) {
     const ended = l => Boolean(l.expired || (l.resetsAt && l.resetsAt <= now));
     for (const l of t.limits) if (l.resetsAt && !l.idle && !ended(l)) calendar.push({ id, at: l.resetsAt, name: l.name || l.label, left: Math.max(0, 100 - l.percent) });
     const skip = why => unknown.push({ id, name: t.name, why });
+    if (!inUse(id, t)) { aside.push({ id, name: t.name }); continue; }
     if (t.service?.down) { skip('service is down'); continue; }
     // A reading counts for an hour. An older one still holds if the AI wasn't used since and no limit has reset: Grok, for
     // example, only reports its limit when it is used. A reply and its reading can be a moment apart. After a failed check
@@ -49,7 +53,7 @@ function planWork(tools, settings, task, hours, used = {}, now = Date.now()) {
     const read = Date.parse(t.limitsAt);
     const holds = now - read < 3600e3 || (!t.limitsError && (used[id] || 0) <= read + 60e3 && !main.some(ended));
     if (!main.length || !holds) { skip('no current reading'); continue; }
-    const reserve = settings['reserve' + t.name] || 0;
+    const reserve = settings['reserve' + (t.own || t.name)] || 0;
     const windows = main.map(l => {
       const room = ended(l) ? 100 : Math.max(0, 100 - (l.exact ?? l.percent));
       const pace = (l.perPercent ?? (room && l.lasts ? l.lasts.hours / room : 0)) * 60 / load; // minutes of work in 1%
@@ -68,6 +72,6 @@ function planWork(tools, settings, task, hours, used = {}, now = Date.now()) {
   const better = task === 'quick' ? (a, b) => Number(b.free) - Number(a.free) || firstReset(a) - firstReset(b) || longest(a, b) : longest;
   const best = choices.filter(c => c.minutes).sort(better)[0];
   const blocks = playThrough(choices, hours * 60, now, better);
-  return { best, blocks, covered: blocks.reduce((sum, b) => sum + (b.id ? b.minutes : 0), 0), resting, unknown, calendar: calendar.sort((a, b) => a.at - b.at) };
+  return { best, blocks, covered: blocks.reduce((sum, b) => sum + (b.id ? b.minutes : 0), 0), resting, unknown, aside, calendar: calendar.sort((a, b) => a.at - b.at) };
 }
 if (typeof module !== 'undefined') module.exports = { planWork };

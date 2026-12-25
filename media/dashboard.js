@@ -26,7 +26,10 @@ function el(tag, props = {}, ...kids) {
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 const fmt = n => compact.format(n);
 const total = u => u.input + u.output + (withCache ? u.cached : 0);
-const color = id => `var(--${id})`;
+// An AI's other accounts have its colour too, each mixed with more or less of the text colour.
+const SHADES = [58, 30, 78, 44, 88, 20, 68, 36];
+const color = id => { const [ai, n] = id.split('-'); return n ? `color-mix(in srgb, var(--${ai}) ${SHADES[n - 2]}%, var(--fg))` : `var(--${ai})`; };
+const aiOf = id => id.split('-')[0];
 const key = id => el('span', { className: 'key', style: { background: color(id) } });
 
 // Buddy arrives as a drawing made by the collector.
@@ -79,17 +82,19 @@ function change(t) {
 function toolCard(id, t) {
   return el('section', { className: 'card stack' },
     el('div', { className: 'row' }, el('h2', {}, key(id), t.name), el('span', { className: 'muted small' }, planName(t))),
-    ...(t.limits.length ? t.limits.map(l => limitRow(id, l)) : [el('p', { className: 'muted' }, 'No limit data yet.')]),
+    ...(t.signedOut ? [el('p', {}, 'Signed out. '), commandButton('Sign in', { signIn: id })] : t.sameAs ? [el('p', { className: 'muted' }, `Same account as ${t.sameAs}, so its limits are shown there.`)]
+      : t.limits.length ? t.limits.map(l => limitRow(id, l)) : [el('p', { className: 'muted' }, 'No limit data yet.')]),
     el('div', { className: 'facts' }, ...t.extras.filter(x => !x.none).flatMap(x => [
       el('div', { className: 'row' }, el('span', { className: 'muted' }, x.label), el(x.good ? 'b' : 'span', {}, x.value)),
       x.tip || x.hint ? el('div', { className: 'row small even' }, el('span', { className: 'muted' }, [x.tip, x.hint].filter(Boolean).join(' ')),
         x.canDismiss ? el('button', { className: 'link', onclick: () => vscode.postMessage({ resetUsed: x.key }) }, 'I used it') : null) : null]), planRow(id, t)),
-    el('p', { className: 'muted small foot' }, [t.service && t.service.ok && (id === 'antigravity' ? 'No outage reported' : 'Service: working'), t.limitsAtLabel && `Checked ${t.limitsAtLabel}${t.limitsFrom ? ` on ${t.limitsFrom}` : ''}`, t.limitsError].filter(Boolean).join(' · ')));
+    el('p', { className: 'muted small foot' }, [t.service && t.service.ok && (id === 'antigravity' ? 'No outage reported' : 'Service: working'), t.limitsAtLabel && `Checked ${t.limitsAtLabel}${t.limitsFrom ? ` on ${t.limitsFrom}` : ''}`, !t.signedOut && t.limitsError].filter(Boolean).join(' · ')));
 }
 
 // Everything that needs a decision, in one place, most urgent first.
 const SOON = 3 * 864e5;
-function attention(data, tools, sessions) {
+function attention(data, shown, sessions) {
+  const tools = shown.filter(([, t]) => !t.sameAs); // one account in two folders has one limit
   const out = [];
   const open = !data.settings.privacy; // cleaning up lists paths, and continuing a chat shows what is in it
   const add = (text, label, onclick, kind = '⚠') => out.push(el('li', {}, el('span', { className: kind === '⚠' ? 'sign' : 'sign good', 'aria-hidden': 'true' }, kind), el('span', {}, text), label ? el('button', { className: 'link', onclick }, label) : null));
@@ -99,7 +104,8 @@ function attention(data, tools, sessions) {
     if (t.reserve && t.limits.some(l => l.short && !l.expired && 100 - (l.exact ?? l.percent) <= t.reserve)) add(t.name + ' reached your ' + t.reserve + '% reserve.', 'Planner', () => go('planner'));
     for (const l of t.limits) if (l.unusual) add(t.name + ' · ' + l.unusual);
   }
-  for (const [, t] of tools) if (t.service && !t.service.ok) add(`${t.name} is ${t.service.text}.`);
+  const down = new Map(tools.filter(([, t]) => t.service && !t.service.ok).map(([id, t]) => [aiOf(id), t])); // once for each AI
+  for (const [, t] of down) add(`${t.name.split(' · ')[0]} is ${t.service.text}.`);
   for (const s of sessions) if (s.waiting) add(`${data.tools[s.tool].name} needs your input: ${cutName(s.name)} (${cutName(s.folder)})`);
   const limits = tools.flatMap(([, t]) => t.limits.filter(l => !l.expired && !l.idle).map(l => [t, l, `${t.name} ${(l.name || l.label).toLowerCase()}`]));
   for (const [, l, name] of limits) {
@@ -121,7 +127,7 @@ function coachSection(data, tools) {
   const tips = data.tips.filter(t => tools.some(([id]) => id === t.tool));
   if (!tips.length || !data.settings.coach) return null;
   const effort = { claude: '/effort high', grok: '/effort high', codex: '/model' };
-  const act = { compact: t => [`Turn on at ${t.value}${t.unit}`, () => vscode.postMessage({ autoCompact: t.tool, value: t.value })], chats: () => ['See chats', () => go('chats')], effort: t => (effort[t.tool] ? [`Copy ${effort[t.tool]}`, () => vscode.postMessage({ copyEffort: t.tool })] : null) };
+  const act = { compact: t => [`Turn on at ${t.value}${t.unit}`, () => vscode.postMessage({ autoCompact: t.tool, value: t.value })], chats: () => ['See chats', () => go('chats')], effort: t => (effort[aiOf(t.tool)] ? [`Copy ${effort[aiOf(t.tool)]}`, () => vscode.postMessage({ copyEffort: t.tool })] : null) };
   return section('Saving tips', null, el('ul', { className: 'coach' }, ...tips.map(t => {
     const button = act[t.action](t);
     return el('li', {}, el('div', { className: 'row' }, el('b', {}, key(t.tool), t.title), el('span', { className: 'num' }, t.save ? `saves about ${t.save}%` : '')),
@@ -428,18 +434,21 @@ function storageTab({ tools, otherTemp, disk }) {
         ...(rows.length > 1 ? [['All', ...kinds.map(k => el('b', {}, bytes(sum(k))))]] : [])]),
       el('p', { className: 'muted small note' }, otherTemp && !only ? `Other temporary files: ${bytes(otherTemp)}` : '')) : null,
     rows.length ? section('In the cloud', null,
-      el('div', { className: 'words' }, table(['AI', 'Size', 'Kept for', 'See or delete'], rows.map(([id]) => [who(id), CLOUD[id][0], CLOUD[id][1], el('a', { href: CLOUD[id][2] }, CLOUD[id][3])]))),
+      el('div', { className: 'words' }, table(['AI', 'Size', 'Kept for', 'See or delete'], rows.map(([id]) => [who(id), CLOUD[aiOf(id)]]).map(([ai, [size, kept, page, name]]) => [ai, size, kept, el('a', { href: page }, name)]))),
       el('p', { className: 'muted small note' }, 'Cloud size isn\'t available to apps. Rules checked December 2026.')) : null];
 }
 
 // Shown once on a new computer, with a welcome, and later from the settings.
+const ADDS = {
+  claude: '/continue-in. Edits settings.json and saves a backup.', codex: 'continue-in. Edits hooks.json and config.toml and saves a backup. Codex will ask for approval.',
+  grok: 'continue-in. Adds a hooks file, edits config.toml and saves a backup.', antigravity: 'continue-in. Edits hooks.json and settings.json and saves a backup.',
+};
 function setupPage(data) {
   const first = !data.setup.done;
   const s = data.settings;
   const found = Object.entries(data.tools);
   const pick = (on, change, title, text) => el('label', {}, el('input', { type: 'checkbox', ...(on ? { checked: '' } : {}), onchange: e => change(e.currentTarget.checked) }), el('span', {}, el('b', {}, title), el('br'), el('span', { className: 'muted small' }, text)));
   const hook = id => on => vscode.postMessage({ setUp: id, on });
-  const has = id => data.tools[id].installed;
   const top = section(first ? 'Welcome to QuotaBoo' : 'Setup', el('button', { className: 'main', onclick: () => { vscode.postMessage('setupDone'); go(first ? 'overview' : 'settings'); } }, 'Done'),
     el('p', {}, first ? 'Ready to use. The options below are optional.' : 'Add QuotaBoo to your AIs, or remove it.'));
   const about = [
@@ -451,16 +460,32 @@ function setupPage(data) {
       el('li', {}, 'Chat notes are sent to another AI only when you choose Continue in…'))),
   ];
   const options = el('section', { className: 'card settings' }, el('h2', {}, 'Options'),
-      has('claude') ? pick(data.setup.claude, hook('claude'), 'Add to Claude Code', 'Alerts, status line, folder limits and /continue-in. Edits settings.json and saves a backup.') : null,
-      has('codex') ? pick(data.setup.codex, hook('codex'), 'Add to Codex', 'Alerts, status line, folder limits and continue-in. Edits hooks.json and config.toml and saves a backup. Codex will ask for approval.') : null,
-      has('grok') ? pick(data.setup.grok, hook('grok'), 'Add to Grok', 'Alerts, status line, folder limits and continue-in. Adds a hooks file, edits config.toml and saves a backup.') : null,
-      has('antigravity') ? pick(data.setup.antigravity, hook('antigravity'), 'Add to Antigravity', 'Alerts, status line, folder limits and continue-in. Edits hooks.json and settings.json and saves a backup.') : null,
+      ...Object.entries(data.tools).filter(([, t]) => t.installed).map(([id, t]) => pick(data.setup[id], hook(id), `Add to ${t.name === 'Claude' ? 'Claude Code' : t.name}`, `Alerts, status line, folder limits and ${ADDS[aiOf(id)]}`)),
       pick(s.status, v => save('status', v), 'Service status', 'Checks the public status pages every 5 minutes.'),
       pick(s.keepNotes, v => save('keepNotes', v), 'Save notes from expiring Claude chats', 'Claude deletes chats after about 30 days. Notes include parts of the chat and stay on this computer.'));
   return first ? [top, ...about, options] : [top, options, ...about];
 }
 
-function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTips, setup, backup, sync, warnsBeforeClose }) {
+// The accounts of an AI that has more than one, and how to add one. The sign-in itself is the AI's own, in a terminal.
+function accountLines({ accounts = [], foundAccounts = [], tools, settings }, { line, hint }) {
+  const many = accounts.filter(a => accounts.some(o => o.ai === a.ai && o.key !== a.key));
+  const open = !settings.privacy;
+  return [
+    ...many.map(a => {
+      const t = tools[a.key] || {};
+      return el('div', { className: 'account' }, line(el('span', { className: 'name' }, key(a.key), a.name), t.signedOut ? el('span', { className: 'warning' }, 'Signed out') : null,
+        t.signedOut ? commandButton('Sign in', { signIn: a.key }) : t.bin ? commandButton('New chat', { newChat: a.key }) : null,
+        open && commandButton('Rename', { renameAccount: a.key }), open && !a.first && commandButton('Remove', { removeAccount: a.key })),
+      a.home || t.sameAs ? el('p', { className: 'muted small' }, [a.home, t.sameAs && `Same account as ${t.sameAs}`].filter(Boolean).join(' · ')) : null);
+    }),
+    ...foundAccounts.map(f => line(el('span', {}, `${f.name} uses ${f.home} in this window.`), commandButton('Add as an account', { addFound: f.ai }))),
+    open ? commandButton('Add account…', 'addAccount') : hint('Turn off Privacy mode to change accounts.'),
+    hint('For accounts of your own, such as work and personal. Each has its own sign-in, chats and settings, in a folder of its own. Antigravity can only keep one.'),
+  ];
+}
+
+function settingsPage(data) {
+  const { settings: s, folderLimits, tools, autoCompact, hiddenTips, setup, backup, sync, warnsBeforeClose } = data;
   const check = (key, ...label) => el('label', {}, el('input', { type: 'checkbox', ...(s[key] ? { checked: '' } : {}), onchange: e => save(key, e.currentTarget.checked) }), el('span', {}, ...label));
   // Once it is changed, a field counts as done, so the answer may redraw it. See the message handler.
   const typed = send => e => { const field = e.currentTarget; field.defaultValue = field.value; send(field.value); };
@@ -472,7 +497,7 @@ function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTip
   const part = title => el('h3', {}, title);
   const installed = Object.entries(tools).filter(([, t]) => t.installed);
   const budget = (id, name) => {
-    const k = `budget${name}`;
+    const k = `budget${tools[id].own}`;
     const week = tools[id].limits.find(l => l.budget);
     const live = tools[id].limits.filter(l => l.short && !l.expired);
     if (live.length && !live.some(l => l.short === 'wk' || l.short === 'mo')) return line(el('span', { className: 'name' }, key(id), name), el('span', { className: 'muted' }, 'No weekly limit on this plan'));
@@ -511,9 +536,10 @@ function settingsPage({ settings: s, folderLimits, tools, autoCompact, hiddenTip
       !s.privacy && group('Folder limits', folderLimits.length ? table(['Folder', 'AI', 'Limit', 'Used', 'At the limit', ''], folderLimits.map(f => [el('span', { title: f.path }, f.name), who(f.tool), `${f.percent}%`, `${f.used}%`, !f.stop ? 'Warns' : setup[f.tool] ? 'Blocks new prompts' : 'Only warns: add-on is off',
         el('button', { className: 'link', onclick: () => vscode.postMessage({ folderLimit: f.path, tool: f.tool }) }, 'Change')]), 2) : hint('A share of one AI\'s weekly limit for a folder.'),
         el('button', { onclick: () => vscode.postMessage('addFolderLimit') }, 'Add folder limit')),
-      group('Show', ...Object.values(tools).filter(t => t.installed).map(t => check(`show${t.name}`, t.name)),
+      group('Show', ...Object.values(tools).filter(t => t.installed).map(t => check(`show${t.own}`, t.name)),
         line('Limits in the status bar', select('Limits in the status bar', s.barLimits, [['both', '5-hour and weekly'], ['5h', '5-hour only'], ['wk', 'Weekly only']], v => save('barLimits', v))),
         hint('Applies to the dashboard, status bar and popup. Alerts stay on.')),
+      group('Accounts', ...accountLines(data, { line, hint })),
       group('Appearance', line('Popup size', select('Popup size', s.popup, [['normal', 'Normal'], ['compact', 'Compact']], v => save('popup', v))),
         hint('Compact shows only limits and warnings.'),
         commandButton('Open desktop monitor', 'desktop'),
@@ -553,7 +579,7 @@ function folderFor(f, ids) {
 }
 // The data without the AIs that are switched off in the settings.
 function withoutHidden(data) {
-  const ids = Object.keys(data.tools).filter(id => data.settings[`show${data.tools[id].name}`] !== false);
+  const ids = Object.keys(data.tools).filter(id => data.settings[`show${data.tools[id].own}`] !== false);
   if (ids.length === Object.keys(data.tools).length) return data;
   const names = ids.map(id => data.tools[id].name);
   return { ...data,
@@ -585,7 +611,7 @@ function render() {
   }
   const installed = Object.entries(data.tools).filter(([, t]) => t.installed);
   if (!installed.length) { app.replaceChildren(el('p', {}, 'No Claude, Codex, Grok or Antigravity data found.')); return; }
-  const chosen = installed.filter(([, t]) => data.settings[`show${t.name}`] !== false);
+  const chosen = installed.filter(([, t]) => data.settings[`show${t.own}`] !== false);
   const shown = installed.some(([, t]) => !t.dormant) ? chosen.filter(([, t]) => !t.dormant) : chosen;
   const nothing = () => [section('Nothing to show', null, el('p', {}, 'Every AI is switched off.'), el('button', { onclick: () => go('settings') }, 'Choose AIs'))];
   if (only && !shown.some(([id]) => id === only)) only = null;
@@ -672,16 +698,16 @@ function overviewTab(data, tools, sessions, folders) {
     if (l.expired) return '–';
     return el('span', { className: 'amount' }, el('b', { className: 'big' }, `${Math.max(0, 100 - Math.round(l.percent))}%`), el('span', l.lasts ? { className: 'muted small', title: 'Estimate, at your usual pace' } : { className: 'muted small', title: 'Needs a little more use' }, l.lasts ? l.lasts.text : l.percent < 100 ? 'no estimate yet' : 'used up'));
   };
-  const whose = (id, t) => el('span', { className: 'amount' }, who(id), t.plan ? el('span', { className: 'muted small plan' }, planName(t)) : null);
+  const whose = (id, t) => el('span', { className: 'amount' }, who(id), t.signedOut || t.plan ? el('span', { className: 'muted small plan' }, t.signedOut ? 'Signed out' : planName(t)) : null);
   const hero = el('section', { className: 'card hero' }, buddy(b), el('div', { className: 'left' },
         el('h2', {}, data.party ? `${data.party.name} limit reset!` : b.text),
-        shown.length ? table(['', ...shown.map(([, name]) => name)], tools.map(([id, t]) => [whose(id, t), ...shown.map(([k]) => left(t, k))])) : el('p', { className: 'muted' }, 'No current limit data.')));
+        shown.length ? table(['', ...shown.map(([, name]) => name)], tools.filter(([, t]) => !t.sameAs).map(([id, t]) => [whose(id, t), ...shown.map(([k]) => left(t, k))])) : el('p', { className: 'muted' }, 'No current limit data.')));
   const cards = new Map([['limits', ['Time left', hero]], ['attention', ['Needs attention', attention(data, tools, sessions)]]]);
   for (const [id, t] of tools) cards.set(id, [t.name, toolCard(id, t)]);
   const tips = coachSection(data, tools);
   if (tips) cards.set('coach', ['Saving tips', tips]);
   cards.set('working', ['Working now', workingNow(sessions, folders)]);
-  return customCards(cards, data.settings);
+  return customCards(cards, data.settings, Object.keys(data.tools));
 }
 
 // What compacting automatically really changes, per reply.
@@ -706,7 +732,11 @@ const HEX = { claude: '#f07a3a', codex: '#4a9df5', grok: '#1fc09a', antigravity:
 function drawPicture(data, tools) {
   const text = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
   const sum = u => u.input + u.output;
-  const list = tools.filter(([, t]) => sum(t.d7));
+  // One row for each AI, whatever the accounts are called.
+  const list = [...new Set(tools.map(([id]) => aiOf(id)))].map(ai => {
+    const own = tools.filter(([id]) => aiOf(id) === ai).map(([, t]) => t);
+    return [ai, { name: own[0].name.split(' · ')[0].replace(/ \d$/, ''), d7: addUp(own, t => t.d7), daily: own[0].daily.map((_, i) => addUp(own, t => t.daily[i])) }];
+  }).filter(([, t]) => sum(t.d7));
   const days = tools[0][1].daily.slice(-7).map((d, i) => ({ label: d.label, parts: list.map(([id, t]) => [id, sum(t.daily.slice(-7)[i])]) }));
   const top = Math.max(1, ...days.map(d => d.parts.reduce((n, [, v]) => n + v, 0)));
   const all = list.reduce((n, [, t]) => n + sum(t.d7), 0);

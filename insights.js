@@ -286,14 +286,14 @@ const roomIn = t => {
 // Buddy's tank holds what is left in the AI that would last you the longest. He only sleeps when every AI is used up.
 // "Plenty" and "enough" are about hours of your work, never about a percentage, which means little without the plan.
 function mood(tools, warnAt = 80) {
-  const known = tools.map(t => ({ name: t.name, room: roomIn(t), lasts: t.lasts || null, early: t.limits.some(l => l.short && !l.expired && l.forecast && l.forecast.over) })).filter(x => x.room !== null);
+  const known = tools.filter(t => !t.sameAs).map(t => ({ name: t.name, ai: t.ai, room: roomIn(t), lasts: t.lasts || null, early: t.limits.some(l => l.short && !l.expired && l.forecast && l.forecast.over) })).filter(x => x.room !== null);
   if (!known.length) return { level: 100, mood: 'happy', text: 'No limits in use' };
   const hours = x => (!x.room ? -2 : x.lasts ? x.lasts.hours : -1);
   const best = known.reduce((a, b) => ((hours(b) - hours(a) || b.room - a.room) > 0 ? b : a));
   const worst = known.reduce((a, b) => (b.room < a.room ? b : a));
   if (!best.room) return { level: 0, mood: 'asleep', text: 'All limits used up' };
   const say = (text, feeling = 'happy') => ({ level: best.room, mood: feeling, text });
-  if (worst.room <= 100 - warnAt) return say(worst.room ? `${worst.name} is running low: ${worst.room}% left` : `${worst.name} is used up. ${best.name} has ${best.room}% left`, 'worried');
+  if (worst.room <= 100 - warnAt) return say(worst.room ? `${worst.name} is running low: ${worst.room}% left` : `${worst.name} is used up${worst.ai && worst.ai === best.ai ? '' : `. ${best.name} has ${best.room}% left`}`, 'worried');
   const early = known.filter(x => x.early).map(x => x.name);
   if (early.length) return say(`${early.length > 2 ? `${early.length} AIs` : early.join(' and ')} may run out early`);
   if (!best.lasts) return say(`${known.length > 1 ? `${best.name} has ` : ''}${best.room}% left`);

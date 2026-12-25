@@ -120,8 +120,10 @@ const PLANTED = new RegExp(word, 'i');
 const u = n => ({ input: n, cached: n * 9, output: n / 10 });
 let nothingYet;
 const empty = () => copy(nothingYet = nothingYet || collectIn(path.join(root, 'empty'), { env: { QUOTABOO_SILENT: '1' } }));
-function reading() {
-  const d = empty();
+let twice;
+// The same with a second account for each AI that can have one, which has a name of its own.
+const both = () => copy(twice = twice || (put(path.join(root, 'both', 'data', 'config.json'), JSON.stringify({ accounts: [{ key: 'claude', name: word }, ...['claude', 'codex', 'grok'].map(ai => ({ key: `${ai}-2`, name: `${word}Work`, home: path.join(root, 'both', `${ai}-${word}`) }))] })), collectIn(path.join(root, 'both'), { env: { QUOTABOO_SILENT: '1' } })));
+function reading(d = empty()) {
   const t0 = Date.now();
   const home = `/home/${word}`;
   const ids = Object.keys(d.tools);
@@ -151,6 +153,11 @@ function reading() {
   d.closed = { here: [closed('one'), closed('two', { tool: 'codex' }), closed('three', { problem: 'Folder not found' })],
     windows: [{ key: '1-0000000a.json', at: t0 - DAY, name: `${word}Zoo`, place: `${home}/zoo`, chats: [closed('four'), closed('five')] }, { key: '1-0000000b.json', at: t0 - DAY, name: 'No project', place: null, chats: [closed('six')] }] };
   d.warnsBeforeClose = false;
+  if (ids.length > 4) {
+    d.accounts = ids.filter(id => id !== 'antigravity').map(key => ({ key, ai: d.tools[key].ai, first: key === d.tools[key].ai, name: d.tools[key].name, home: `~/${word}` }));
+    d.foundAccounts = [{ ai: 'grok', name: 'Grok', home: `~/${word}` }];
+    d.tips = [{ id: 'compact-claude-2', tool: 'claude-2', save: 9, title: 'Turn on auto-compact', text: `Auto-compact ${d.tools['claude-2'].name} chats at 200K tokens.`, action: 'compact', value: 200, unit: 'K' }];
+  }
   d.newField = { [word]: word };
   return d;
 }
@@ -170,6 +177,15 @@ test('privacy: no planted name leaves, whatever field it is in', () => {
   d.settings.privacy = false;
   assert.strictEqual(display(d, []).sessions[0].name, `${word} chat 0`);
   assert.strictEqual(display(null, []), null);
+});
+
+test('privacy: accounts are only numbered', () => {
+  const d = inPrivate(reading(both()));
+  const shown = display(d, []);
+  assert.doesNotMatch(JSON.stringify(shown), PLANTED);
+  assert.deepStrictEqual(Object.values(shown.tools).map(t => t.name), ['Claude', 'Claude 2', 'Codex', 'Codex 2', 'Grok', 'Grok 2', 'Antigravity']);
+  assert.strictEqual(shown.tips[0].text, 'Auto-compact Claude 2 chats at 200K tokens.');
+  assert.deepStrictEqual(shown.accounts[1], { key: 'claude-2', ai: 'claude', name: 'Claude 2', first: false });
 });
 
 test('privacy: nor from the real collector, in a home whose path has the name', () => {
@@ -247,8 +263,8 @@ function pages() {
 
 test('pages: every one is drawn, full and empty, without a stray value', () => {
   const page = pages();
-  const none = () => { const d = empty(); for (const t of Object.values(d.tools)) t.installed = true; return d; };
-  for (const [data, what] of [[reading(), 'full'], [inPrivate(reading()), 'private'], [none(), 'empty'], [inPrivate(none()), 'empty and private']]) for (const view of TABS) {
+  const none = (d = empty()) => { for (const t of Object.values(d.tools)) t.installed = true; return d; };
+  for (const [data, what] of [[reading(), 'full'], [inPrivate(reading()), 'private'], [none(), 'empty'], [inPrivate(none()), 'empty and private'], [reading(both()), 'two accounts'], [inPrivate(reading(both())), 'two private accounts'], [none(both()), 'two empty accounts']]) for (const view of TABS) {
     const text = page.show(data, view);
     assert.ok(text.length > 100, `${what} ${view}`);
     assert.doesNotMatch(text, /\b(undefined|NaN|null|Infinity|true|false)\b|\[object/, `${what} ${view}`);
@@ -413,4 +429,52 @@ test('Buddy: every mood has its own face, at any level', () => {
     assert.strictEqual(new Set(faces).size, 6);
     for (const svg of faces) assert.doesNotMatch(svg, /undefined|NaN/);
   }
+});
+
+test('accounts: the settings show them, and each has its own card, budget and switch', () => {
+  const page = pages();
+  const d = reading(both());
+  const text = page.show(d, 'settings');
+  assert.match(text, /Accounts Claude · Planted\b/);
+  page.sent();
+  for (const name of ['Rename', 'Remove', 'New chat']) for (const b of page.find(name)) b.onclick();
+  const ids = ['claude', 'claude-2', 'codex', 'codex-2', 'grok', 'grok-2'];
+  assert.deepStrictEqual(page.sent(), [...ids.map(renameAccount => ({ renameAccount })), ...ids.filter(k => /2/.test(k)).map(removeAccount => ({ removeAccount })), ...ids.map(newChat => ({ newChat }))]);
+  page.click('Add as an account');
+  page.click('Add account…');
+  assert.deepStrictEqual(page.sent(), [{ addFound: 'grok' }, 'addAccount']);
+  // With one account for each AI there is only the button.
+  assert.deepStrictEqual([page.show(reading(), 'settings') && page.find('Rename').length, page.find('Add account…').length], [0, 1]);
+  assert.strictEqual(page.show(inPrivate(d), 'settings') && page.find('Rename').length, 0);
+
+  d.settings.privacy = false;
+  Object.assign(d.tools['claude-2'], { signedOut: true, limits: [] });
+  d.tools['codex-2'].sameAs = 'Codex';
+  const overview = page.show(d, 'overview');
+  assert.match(overview, /Same account as Codex, so its limits are shown there/);
+  page.sent();
+  page.click('Sign in');
+  assert.deepStrictEqual(page.sent(), [{ signIn: 'claude-2' }]);
+  d.settings['showClaude-2'] = false;
+  assert.ok(!page.show(d, 'usage').includes('Claude · PlantedWork') && page.app.text.includes('Codex · PlantedWork'));
+});
+
+test('accounts: the weekly picture and an outage are about the AI, not about each account', () => {
+  const page = pages();
+  const d = reading(both());
+  for (const t of Object.values(d.tools)) if (t.ai === 'claude') t.service = { ok: false, down: true, text: 'down' };
+  assert.strictEqual(page.show(d, 'overview').match(/Claude is down\./g).length, 1);
+  page.show(d, 'usage');
+  page.click('Weekly picture');
+  assert.doesNotMatch(page.pictures.at(-1), PLANTED);
+  assert.strictEqual(page.pictures.at(-1).match(/>Claude</g).length, 1);
+});
+
+test('planner: of two accounts of one AI, only the one you used last is planned', () => {
+  const two = [['claude', { ...ai('Claude', [week(20)])[1], ai: 'claude', own: 'Claude' }], ['claude-2', { ...ai('Claude · Work', [week(10)])[1], ai: 'claude', own: 'Claude-2' }], ai('Codex', [week(50)])];
+  const p = plan(two, { used: { claude: now - HOUR, 'claude-2': now - DAY }, settings: { reserveClaude: 10, 'reserveClaude-2': 50 }, hours: 8 });
+  assert.ok(!p.blocks.some(b => b.id === 'claude-2'));
+  assert.deepStrictEqual([p.best.id, p.best.reserve, p.aside], ['claude', 10, [{ id: 'claude-2', name: 'Claude · Work' }]]);
+  assert.strictEqual(plan(two, { used: { 'claude-2': now } }).best.id, 'claude-2');
+  assert.deepStrictEqual(plan(two).aside.map(a => a.id), ['claude-2']); // never used: the first
 });

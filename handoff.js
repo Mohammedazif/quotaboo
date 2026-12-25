@@ -347,10 +347,13 @@ function resume({ tool, bin, id, copy }) {
   return [inAccount(tool, callOf(bin)), ...(codex ? [copy ? 'fork' : 'resume'] : ['--resume']), quote(id), ...(copy && !codex ? ['--fork-session'] : [])].join(' ');
 }
 
+// A new, empty chat.
+const newChat = (tool, bin) => (tool === 'antigravity' ? withSize(callOf(bin)) : inAccount(tool, callOf(bin)));
+
 // The command of an AI's own sign-in. QuotaBoo doesn't see what is typed there.
 const login = (tool, bin) => `${inAccount(tool, callOf(bin || (tool === 'antigravity' ? 'agy' : aiOf(tool))))} ${aiOf(tool) === 'claude' ? 'auth login' : 'login'}`;
 
-module.exports = { draft, writeDraft, openInWindow, codexTerminals, findLog, readChat, writeNotes, resume, compact, ancestors, handoff, models, command, hide, cut, notes, findModel, findBin, start, login, TOOLS, DIR, WINDOWS };
+module.exports = { draft, writeDraft, openInWindow, codexTerminals, findLog, readChat, writeNotes, resume, compact, ancestors, handoff, models, command, hide, cut, notes, findModel, findBin, start, login, newChat, TOOLS, DIR, WINDOWS };
 if (require.main === module) {
   const a = JSON.parse(process.argv[2] || '{}');
   Promise.resolve().then(() => (a.models ? models(a.models) : a.start ? start(a.start) : a.compact ? compact(a.compact) : a.draft ? draft(a.draft) : handoff(a))).then(r => process.stdout.write(JSON.stringify(r)), e => { console.error(e.message); process.exitCode = 1; });

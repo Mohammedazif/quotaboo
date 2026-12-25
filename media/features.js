@@ -47,13 +47,13 @@ const daysUntil = date => Math.round((Date.parse(`${date}T12:00:00`) - new Date(
 let workload = 'normal', durationHours = 4;
 function plannerPage(data, tools) {
   const s = data.settings;
-  const { best, covered, blocks, resting, unknown, calendar } = planWork(tools, s, workload, durationHours, Object.fromEntries(tools.map(([id]) => [id, lastUse(data, id)])));
+  const { best, covered, blocks, resting, unknown, aside, calendar } = planWork(tools, s, workload, durationHours, Object.fromEntries(tools.map(([id]) => [id, lastUse(data, id)])));
   const none = resting.length && !unknown.length;
   const end = Date.now() + durationHours * 3600e3;
   const choose = lineOf(...[['quick', 'Quick fix'], ['normal', 'Coding'], ['heavy', 'Large refactor']].map(([id, name]) => toggle(name, workload === id, () => { workload = id; })));
   const target = lineOf(...[4, 8].map(h => toggle(`${h} hours`, durationHours === h, () => { durationHours = h; })));
-  const others = [...resting.map(r => `${r.name}: ${r.why}${Number.isFinite(r.at) ? `, resets ${soonLabel(r.at)}` : ''}${!r.known && r.at < end ? ', no estimate after that' : ''}.`), ...unknown.map(u => `${u.name}: ${u.why}.`)];
-  const priced = tools.filter(([, t]) => Number.isFinite(s[`price${t.name}`]));
+  const others = [...resting.map(r => `${r.name}: ${r.why}${Number.isFinite(r.at) ? `, resets ${soonLabel(r.at)}` : ''}${!r.known && r.at < end ? ', no estimate after that' : ''}.`), ...unknown.map(u => `${u.name}: ${u.why}.`), ...(aside.length ? [`Left out: ${aside.map(a => a.name).join(', ')}. Only the account you used last is planned.`] : [])];
+  const priced = tools.filter(([, t]) => Number.isFinite(s[`price${t.own}`]));
   return [
     el('div', { className: 'flow' },
       section('Best AI to use now', choose,
@@ -70,16 +70,16 @@ function plannerPage(data, tools) {
       section('Quota calendar', null, calendar.length ? table(['Reset', 'AI', 'Limit', 'Left'], calendar.map(c => [dateLabel(c.at), who(c.id), c.name.replace(/ limit$/i, ''), `${Math.round(c.left)}%`]), 3) : hintText('No upcoming resets reported.')),
       section('Reserve quota', null,
         el('div', { className: 'settings' }, ...tools.map(([id, t]) => lineOf(el('span', { className: 'name' }, who(id)),
-          settingField(s, `reserve${t.name}`, `${t.name} reserve percentage`, { max: 99 }), '%',
-          tickBox(s, `block${t.name}`, 'Block new prompts'), s[`block${t.name}`] && !data.setup[id] ? action('Add-on needed', () => go('setup')) : null))),
+          settingField(s, `reserve${t.own}`, `${t.name} reserve percentage`, { max: 99 }), '%',
+          tickBox(s, `block${t.own}`, 'Block new prompts'), s[`block${t.own}`] && !data.setup[id] ? action('Add-on needed', () => go('setup')) : null))),
         hintText('Applies to each main limit. Set 0 to turn it off. Blocking needs the add-on and a recent reading. Turn blocking off to spend your reserve.')),
-      section('Subscriptions', priced.length ? el('b', {}, `${s.currency} ${priced.reduce((sum, [, t]) => sum + s[`price${t.name}`], 0).toFixed(2)} / month`) : null,
+      section('Subscriptions', priced.length ? el('b', {}, `${s.currency} ${priced.reduce((sum, [, t]) => sum + s[`price${t.own}`], 0).toFixed(2)} / month`) : null,
         el('div', { className: 'settings' }, lineOf(el('span', { className: 'name' }, 'Currency'), settingField(s, 'currency', 'Three-letter currency code', { type: 'text', maxlength: 3, size: 4 })),
           ...tools.map(([id, t]) => {
-            const renewal = s[`renew${t.name}`];
+            const renewal = s[`renew${t.own}`];
             const limits = t.limits.filter(l => l.short && !l.expired).map(l => `${l.name} ${Math.round(l.percent)}%`);
-            return el('div', { className: 'sub' }, lineOf(el('span', { className: 'name' }, who(id)), 'Monthly price', settingField(s, `price${t.name}`, `${t.name} monthly price`, { max: 1e7, step: '0.01', placeholder: t.free ? 'Free' : '–' })),
-              lineOf('Next renewal', settingField(s, `renew${t.name}`, `${t.name} renewal date`, { type: 'date' }),
+            return el('div', { className: 'sub' }, lineOf(el('span', { className: 'name' }, who(id)), 'Monthly price', settingField(s, `price${t.own}`, `${t.name} monthly price`, { max: 1e7, step: '0.01', placeholder: t.free ? 'Free' : '–' })),
+              lineOf('Next renewal', settingField(s, `renew${t.own}`, `${t.name} renewal date`, { type: 'date' }),
               renewal ? mutedText(daysText(daysUntil(renewal))) : t.planEnds ? mutedText(`Plan ends ${t.planEndsLabel}, ${daysText(t.planDaysLeft)}`) : null),
               limits.length ? mutedText(`${limits.join(' · ')} used`) : null);
           })),
@@ -110,7 +110,7 @@ setInterval(() => {
 }, 1000);
 
 // QuotaBoo types /compact in the chat's terminal. Codex can't take it that way, and a short chat gains nothing.
-const canCompact = s => Boolean(s.pid && s.tool !== 'codex' && s.context >= 50e3);
+const canCompact = s => Boolean(s.pid && !/^codex/.test(s.tool) && s.context >= 50e3);
 const conflictsFor = (data, sessions) => data.analysis.conflicts.filter(c => c.sessions.every(id => sessions.some(s => s.id === id)));
 function liveSessions(data, sessions) {
   const conflicts = conflictsFor(data, sessions);
@@ -176,10 +176,12 @@ function projectPage(data, sessions, folders) {
 // The Overview's cards in the order you chose. A card that isn't there at the moment, because its AI is filtered out or
 // has nothing to say, keeps its place in the saved order.
 let arranging = false;
-const CARDS = ['limits', 'attention', 'claude', 'codex', 'grok', 'antigravity', 'coach', 'working'];
-function customCards(cards, settings) {
+function customCards(cards, settings, ids) {
+  const CARDS = ['limits', 'attention', ...ids, 'coach', 'working'];
   const list = text => text.split(',').filter(k => CARDS.includes(k));
-  const order = [...new Set([...list(settings.cardOrder), ...CARDS])];
+  const order = [...new Set(list(settings.cardOrder))];
+  // One that isn't in the saved order yet goes after the one before it here.
+  CARDS.forEach((k, i) => { if (!order.includes(k)) order.splice(order.indexOf(CARDS[i - 1]) + 1, 0, k); });
   const shown = order.filter(k => cards.has(k));
   const closed = new Set(list(settings.closedCards));
   const arrow = (sign, k, step, title) => {

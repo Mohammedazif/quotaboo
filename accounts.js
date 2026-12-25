@@ -22,6 +22,9 @@ const aiOf = key => (EXTRA.test(key) ? key.slice(0, -2) : key);
 // What its settings end with: "Claude", or "Claude-2".
 const ownOf = key => (AIS[aiOf(key)] ? AIS[aiOf(key)].name + key.slice(aiOf(key).length) : key);
 
+// A name that gives nothing away, for Privacy mode: "Claude 2".
+const plainName = key => ownOf(key).replace('-', ' ');
+
 const real = dir => { try { return fs.realpathSync(dir); } catch { return path.resolve(dir); } };
 const sameFolder = (a, b) => real(a) === real(b);
 const cleanName = v => (typeof v === 'string' ? v.replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, 30) : '');
@@ -48,7 +51,7 @@ function list(config = savedConfig()) {
   const extras = extrasOf(config).sort((a, b) => (a.key < b.key ? -1 : 1));
   return Object.entries(AIS).flatMap(([ai, { name }]) => [{ key: ai, home: firstHome(ai, config), label: cleanName((saved.find(a => a.key === ai) || {}).name) },
     ...extras.filter(a => aiOf(a.key) === ai).map(a => ({ key: a.key, home: a.home, label: cleanName(a.name) || a.key.slice(-1) }))]
-    .map(a => ({ ...a, ai, first: a.key === ai, own: ownOf(a.key), name: a.label ? `${name} · ${a.label}` : name })));
+    .map(a => ({ ...a, ai, first: a.key === ai, own: ownOf(a.key), name: config.privacy === true ? plainName(a.key) : a.label ? `${name} · ${a.label}` : name })));
 }
 const find = (key, config) => list(config).find(a => a.key === key) || null;
 const homeOf = (key, config) => (find(key, config) || {}).home;
@@ -134,4 +137,4 @@ const unlisted = (config = savedConfig(), env = process.env) => Object.entries(A
   return variable && env[variable] && firstHome(ai, config, env) === env[variable] && !sameFolder(env[variable], usual) && files.some(f => fs.existsSync(path.join(usual, f)));
 }).map(([ai, { variable }]) => ({ ai, home: env[variable] }));
 
-module.exports = { AIS, EXTRA, aiOf, ownOf, list, find, homeOf, nameOf, accountsOf, change, envOf, inAccount, current, wrongName, wrongFolder, suggestHome, add, rename, remove, unlisted };
+module.exports = { AIS, EXTRA, aiOf, ownOf, plainName, list, find, homeOf, nameOf, accountsOf, change, envOf, inAccount, current, wrongName, wrongFolder, suggestHome, add, rename, remove, unlisted };

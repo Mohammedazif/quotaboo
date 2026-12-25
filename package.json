@@ -52,6 +52,14 @@
         "title": "QuotaBoo: Continue a Chat in Another Tool or Model"
       },
       {
+        "command": "quotaboo.newChat",
+        "title": "QuotaBoo: Start a New Chat"
+      },
+      {
+        "command": "quotaboo.addAccount",
+        "title": "QuotaBoo: Add an Account"
+      },
+      {
         "command": "quotaboo.reopenChats",
         "title": "QuotaBoo: Reopen Closed Chats"
       },

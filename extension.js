@@ -10,7 +10,9 @@ const { display } = require('./display.js');
 const { preview } = require('./preview.js');
 const journal = require('./journal.js');
 const notices = require('./notifications.js');
-const { command: chatCommand, codexTerminals, openInWindow, writeDraft, resume, compact, ancestors, findLog, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
+const accounts = require('./accounts.js');
+const { aiOf, nameOf } = accounts;
+const { command: chatCommand, codexTerminals, openInWindow, writeDraft, resume, compact, ancestors, findLog, login, newChat, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
 const { WIN, findBin, socketOf, callOf, idle } = require('./platform.js');
 const { KEPT } = require('./search.js');
 const net = require('net');
@@ -64,6 +66,11 @@ function activate(context) {
     return true;
   }
 
+  const tidy = dir => (dir.startsWith(os.homedir() + path.sep) ? `~${dir.slice(os.homedir().length)}` : dir);
+  const accountList = () => ({
+    accounts: accounts.list().filter(a => accounts.AIS[a.ai].variable).map(({ key, ai, first, name, home }) => ({ key, ai, first, name, home: tidy(home) })),
+    foundAccounts: accounts.unlisted().map(({ ai, home }) => ({ ai, name: accounts.AIS[ai].name, home: tidy(home) })),
+  });
   function pageData() {
     const folders = vscode.workspace.workspaceFolders;
     const current = vscode.window.activeTextEditor?.document?.uri;
@@ -73,7 +80,7 @@ function activate(context) {
     const latest = APP && data ? data.folders.reduce((a, f) => (f.last > (a ? a.last : 0) ? f : a), null) : null;
     if (latest) roots.push(latest.path);
     const warns = APP ? undefined : vscode.workspace.getConfiguration('terminal.integrated').get('confirmOnExit') !== 'never';
-    return display(data && { ...data, backup: backup.info(), closed: closedChats, warnsBeforeClose: warns }, roots);
+    return display(data && { ...data, ...accountList(), backup: backup.info(), closed: closedChats, warnsBeforeClose: warns }, roots);
   }
   const publish = more => { const shown = pageData(); for (const w of webviews) w.postMessage({ data: shown, error: shownError(), old: stale, ...more }); };
 
@@ -231,7 +238,7 @@ function activate(context) {
     fs.mkdirSync(path.dirname(mark), { recursive: true, mode: 0o700 });
     try { fs.closeSync(fs.openSync(mark, 'wx')); } catch { return; }
     const button = `Continue in ${m.name}`;
-    const text = `${NAMES[m.from]}: ${m.percent}% of your ${m.limit} is used. ${m.name} has ${m.left}% left${m.lasts ? `, ${m.lasts}` : ''}. Chat notes will be sent to ${data.company[m.to]}.`;
+    const text = `${nameOf(m.from)}: ${m.percent}% of your ${m.limit} is used. ${m.name} has ${m.left}% left${m.lasts ? `, ${m.lasts}` : ''}. Chat notes will be sent to ${data.company[m.to]}.`;
     if (await vscode.window.showWarningMessage(text, button) === button) moveChat(m);
   }
   function moveChat(m) {
@@ -276,7 +283,7 @@ function activate(context) {
     }
     return out;
   }
-  const tabName = c => `${NAMES[c.tool]}: ${c.name}`.slice(0, 60);
+  const tabName = c => `${nameOf(c.tool)}: ${c.name}`.slice(0, 60);
 
   // here: the chats in this window's terminals. open: all that are open anywhere.
   async function lookAtChats() {
@@ -287,9 +294,9 @@ function activate(context) {
     const open = new Set();
     for (const s of sessions) {
       if (s.pid && !lineage.has(s.pid)) lineage.set(s.pid, ancestors(s.pid));
-      const pids = s.pid ? lineage.get(s.pid) : s.tool === 'codex' ? codexTerminals(s.path) : [];
+      const pids = s.pid ? lineage.get(s.pid) : aiOf(s.tool) === 'codex' ? codexTerminals(s.path) : [];
       // Codex can keep a chat in its background program after the terminal is gone. That one isn't open.
-      if (s.pid || pids.length || s.tool !== 'codex') open.add(openChats.keyOf(s));
+      if (s.pid || pids.length || aiOf(s.tool) !== 'codex') open.add(openChats.keyOf(s));
       const t = pids.map(p => terminals.get(p)).find(Boolean);
       if (!t || !s.path) continue;
       if (!chatsOf.has(t)) chatsOf.set(t, new Set());
@@ -350,7 +357,7 @@ function activate(context) {
     if (chosen.length) reopenChats(chosen);
   }
   async function chooseChats(chats) {
-    const picked = await vscode.window.showQuickPick(chats.map(c => ({ label: c.name, description: `${NAMES[c.tool]}, ${path.basename(c.path)}`, picked: true, c })), { title: 'Select chats to reopen', canPickMany: true, matchOnDescription: true });
+    const picked = await vscode.window.showQuickPick(chats.map(c => ({ label: c.name, description: `${nameOf(c.tool)}, ${path.basename(c.path)}`, picked: true, c })), { title: 'Select chats to reopen', canPickMany: true, matchOnDescription: true });
     return (picked || []).map(p => p.c);
   }
 
@@ -367,11 +374,11 @@ function activate(context) {
     const tabs = await emptyTabs(wanted);
     for (const c of wanted) {
       const { bin } = data.tools[c.tool] || {};
-      const problem = bin ? cantOpen(c)?.toLowerCase() : `${NAMES[c.tool] || c.tool} was not found on this computer`;
+      const problem = bin ? cantOpen(c)?.toLowerCase() : `${nameOf(c.tool)} was not found on this computer`;
       if (problem) { failed.push(problem); continue; }
       try {
         const line = resume({ tool: c.tool, bin, id: c.id });
-        const t = tabs.get(c) || terminal(hidden() ? NAMES[c.tool] : tabName(c), c.path, line, opened > 0);
+        const t = tabs.get(c) || terminal(hidden() ? nameOf(c.tool) : tabName(c), c.path, line, opened > 0);
         if (tabs.has(c)) { restored.delete(t); if (!opened) t.show(); t.sendText(line); }
         chatsOf.set(t, new Set([openChats.keyOf(c)]));
         mine.opening(c);
@@ -438,9 +445,9 @@ function activate(context) {
     if (!c) return;
     if (c.notes) { vscode.window.showTextDocument(vscode.Uri.file(c.file)); return; }
     const { bin } = data.tools[c.tool];
-    if (!bin) { vscode.window.showWarningMessage(`QuotaBoo: ${NAMES[c.tool]} was not found on this computer.`); return; }
+    if (!bin) { vscode.window.showWarningMessage(`QuotaBoo: ${nameOf(c.tool)} was not found on this computer.`); return; }
     if (!fs.existsSync(c.path)) { vscode.window.showWarningMessage(`QuotaBoo: folder not found: ${c.path}`); return; }
-    try { terminal(`${NAMES[c.tool]}: ${c.name}`, c.path, resume({ tool: c.tool, bin, id: c.id, copy })); }
+    try { terminal(`${nameOf(c.tool)}: ${c.name}`, c.path, resume({ tool: c.tool, bin, id: c.id, copy })); }
     catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${e.message}`); }
   }
 
@@ -475,14 +482,14 @@ function activate(context) {
   // Adds QuotaBoo's hooks to one of the tools, or takes them out. The scripts are copied to the data folder first,
   // because this extension's own folder changes with every update.
   async function setUp(tool, on) {
-    if (!NAMES[tool]) return;
+    if (!accounts.find(tool)) return;
     if (on && !findBin('node')) { vscode.window.showWarningMessage('QuotaBoo: Node.js is required. Install it from nodejs.org.'); publish({ saved: true }); return; }
     try {
       fs.mkdirSync(addOns, { recursive: true, mode: 0o700 });
       copyScripts();
       await run('claude-code/setup.js', [`--only=${tool}`, ...(on ? [] : ['--remove'])]);
-      vscode.window.showInformationMessage(!on ? `Removed from ${NAMES[tool]}.` : tool === 'codex' ? 'Added to Codex. Approve the hooks when Codex next starts.' : `Added to ${tool === 'claude' ? 'Claude Code' : NAMES[tool]}. Applies to new chats.`);
-    } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${NAMES[tool]} settings not changed: ${e.message}`); }
+      vscode.window.showInformationMessage(!on ? `Removed from ${nameOf(tool)}.` : aiOf(tool) === 'codex' ? `Added to ${nameOf(tool)}. Approve the hooks when Codex next starts.` : `Added to ${nameOf(tool) === 'Claude' ? 'Claude Code' : nameOf(tool)}. Applies to new chats.`);
+    } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${nameOf(tool)} settings not changed: ${e.message}`); }
     saveConfig(() => {});
   }
 
@@ -592,7 +599,7 @@ function activate(context) {
       const many = p.folders.length > 1;
       let chats = [];
       if (p.chats.length) {
-        const row = c => ({ label: c.name || 'Unnamed chat', description: `${NAMES[c.tool]}, ${c.label}, ${sized(c.bytes)}`, picked: !only || c.id === only, c });
+        const row = c => ({ label: c.name || 'Unnamed chat', description: `${nameOf(c.tool)}, ${c.label}, ${sized(c.bytes)}`, picked: !only || c.id === only, c });
         const items = many ? p.folders.flatMap((f, i) => {
           const own = p.chats.filter(c => c.project === i);
           return own.length ? [{ label: path.basename(f), kind: vscode.QuickPickItemKind.Separator }, ...own.map(row)] : [];
@@ -660,7 +667,7 @@ function activate(context) {
         if (dir) vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(dir.path), { forceNewWindow: true });
       }
       if (next !== 'Open a chat') return;
-      const pick = r.chats.length === 1 ? { c: r.chats[0] } : await vscode.window.showQuickPick(r.chats.map(c => ({ label: c.name, description: `${one ? '' : `${c.folder}, `}${NAMES[c.tool]}, ${c.label}`, c })), { title: 'Select a chat to open', matchOnDescription: true });
+      const pick = r.chats.length === 1 ? { c: r.chats[0] } : await vscode.window.showQuickPick(r.chats.map(c => ({ label: c.name, description: `${one ? '' : `${c.folder}, `}${nameOf(c.tool)}, ${c.label}`, c })), { title: 'Select a chat to open', matchOnDescription: true });
       if (!pick) return;
       if (!found.includes(pick.c)) found.unshift(pick.c);
       if (!pick.c.native) { continueChat(pick.c); return; }
@@ -723,6 +730,76 @@ function activate(context) {
     publish({ saved: true });
   }
 
+  // ---- Accounts, see accounts.js. Signing in happens in the AI's own program, in a terminal, so nothing of it passes here.
+  const signingIn = new Set();
+  function signIn(key) {
+    const { bin } = (data && data.tools[key]) || {};
+    if (!bin) { vscode.window.showWarningMessage(`QuotaBoo: ${nameOf(key)} was not found on this computer.`); return; }
+    // The terminal closes when it worked. Then the limits are read at once.
+    signingIn.add(terminal(`${nameOf(key)}: sign in`, os.homedir(), `${login(key, bin)}${WIN ? '; if ($?) { exit }' : ' && exit'}`));
+  }
+  if (!APP) context.subscriptions.push(vscode.window.onDidCloseTerminal(t => { if (signingIn.delete(t)) refresh(true); }));
+
+  const savedNow = () => { try { return JSON.parse(fs.readFileSync(configFile, 'utf8')) || {}; } catch { return {}; } };
+  const askName = (ai, title, value, key) => vscode.window.showInputBox({ title, value, placeHolder: 'Work', validateInput: v => (key === ai && !v.trim() ? null : accounts.wrongName(savedNow(), ai, v, key)) });
+  // ai and home are already known for a folder that this window was started with.
+  async function addAccount(ai, home) {
+    if (isPrivate()) { vscode.window.showInformationMessage('Turn off Privacy to change accounts.'); return; }
+    if (!ai) {
+      const can = Object.entries(accounts.AIS).filter(([k, a]) => a.variable && findBin(k));
+      if (!can.length) { vscode.window.showWarningMessage('QuotaBoo: No supported AI was found on this computer.'); return; }
+      ai = (await vscode.window.showQuickPick(can.map(([k, a]) => ({ label: a.name, ai: k })), { title: 'Add an account of' }) || {}).ai;
+      if (!ai) return;
+    }
+    const about = accounts.AIS[ai];
+    const name = await askName(ai, `Name for this ${about.name} account`);
+    if (name === undefined) return;
+    if (!home) {
+      const fresh = accounts.suggestHome(ai, name);
+      const pick = await vscode.window.showQuickPick([{ label: 'Sign in to another account', detail: `Kept in ${tidy(fresh)}, with ${about.name}'s usual settings`, home: fresh },
+        { label: 'Use a folder I already have…', detail: `One you already use with ${about.variable}` }], { title: `${about.name} · ${name.trim()}` });
+      if (!pick) return;
+      home = pick.home || ((await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, openLabel: 'Use this folder', defaultUri: vscode.Uri.file(os.homedir()) }) || [])[0] || {}).fsPath;
+      if (!home) return;
+    }
+    let key;
+    try {
+      changeConfig(c => { key = accounts.add(c, ai, name, home); });
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${e.message}.`); publish({ saved: true }); return; }
+    await saveConfig(() => {});
+    const out = (data && data.tools[key] || {}).signedOut;
+    if (await vscode.window.showInformationMessage(`${nameOf(key)} was added.${out ? ' Sign in to see its limits.' : ''}`, ...(out ? ['Sign in'] : [])) === 'Sign in') signIn(key);
+  }
+  async function renameAccount(key) {
+    const a = accounts.find(key);
+    if (!a || isPrivate()) return;
+    const name = await askName(a.ai, `New name for ${a.name}${a.first ? '. Leave empty for none' : ''}`, a.label, key);
+    if (name === undefined) return;
+    try { changeConfig(c => accounts.rename(c, key, name)); } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${e.message}.`); }
+    saveConfig(() => {});
+  }
+  async function removeAccount(key) {
+    const a = accounts.find(key);
+    if (!a || a.first || isPrivate()) return;
+    if (await vscode.window.showWarningMessage(`Remove ${a.name} from QuotaBoo?`, { modal: true, detail: `Its sign-in, settings and chats stay in ${tidy(a.home)}. Add that folder again to get its totals back.` }, 'Remove') !== 'Remove') return;
+    // The add-on in it would go on as if it were the first account's.
+    if (data && data.setup[key]) try { await run('claude-code/setup.js', [`--only=${key}`, '--remove']); } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: the add-on is still in ${a.name}: ${e.message}`); return; }
+    changeConfig(c => accounts.remove(c, key));
+    saveConfig(() => {});
+  }
+  async function openNew(key) {
+    if (!data) return;
+    const able = Object.entries(data.tools).filter(([, t]) => t.bin);
+    if (!key) key = (await vscode.window.showQuickPick(able.map(([id, t]) => ({ label: t.name, description: t.signedOut ? 'Signed out' : t.room, id })), { title: 'Start a new chat in' }) || {}).id;
+    const t = key && data.tools[key];
+    if (!t || !t.bin) return;
+    if (t.signedOut) { signIn(key); return; }
+    const editor = vscode.window.activeTextEditor?.document?.uri;
+    const folder = ((editor && vscode.workspace.getWorkspaceFolder(editor)) || (vscode.workspace.workspaceFolders || [])[0])?.uri?.fsPath || await pickFolder('Start here');
+    if (folder) terminal(t.name, folder, newChat(key, t.bin));
+  }
+
   function hideTip(id) {
     if (data && data.tips.some(t => t.id === id)) saveConfig(c => { c.hiddenTips = [...new Set([...(c.hiddenTips || []), id])]; });
   }
@@ -740,7 +817,7 @@ function activate(context) {
   async function addFolderLimit() {
     if (!data) return;
     const free = data.folders.flatMap(f => Object.entries(f.by).filter(([, own]) => own.weekShare !== undefined && !own.limit)
-      .map(([id, own]) => ({ label: f.name, description: `${NAMES[id]} · ${f.parent}`, detail: `${own.weekShare}% of your ${NAMES[id]} ${data.tools[id].period}ly limit used`, share: own.weekShare, path: f.path, tool: id })));
+      .map(([id, own]) => ({ label: f.name, description: `${nameOf(id)} · ${f.parent}`, detail: `${own.weekShare}% of your ${nameOf(id)} ${data.tools[id].period}ly limit used`, share: own.weekShare, path: f.path, tool: id })));
     if (!free.length) { vscode.window.showInformationMessage('No folder can have a limit yet.'); return; }
     const pick = await vscode.window.showQuickPick(free.sort((a, b) => b.share - a.share), { title: 'Select a folder and AI', matchOnDescription: true });
     if (pick) folderLimit(pick.path, pick.tool);
@@ -755,7 +832,7 @@ function activate(context) {
     return t;
   }
   function openChat({ to, bin, model, file, cwd, name, from }) {
-    terminal(`${NAMES[to]}: ${name}`, cwd, chatCommand({ tool: to, bin, model, file, from }));
+    terminal(`${nameOf(to)}: ${name}`, cwd, chatCommand({ tool: to, bin, model, file, from }));
   }
 
   // The terminal in this window that one of these programs runs in.
@@ -766,7 +843,7 @@ function activate(context) {
   async function jump(s) {
     try {
       // Codex can keep a chat in a shared background program. Its terminal is then found by its folder.
-      const pids = s.pid ? ancestors(s.pid) : s.tool === 'codex' ? codexTerminals(s.path) : [];
+      const pids = s.pid ? ancestors(s.pid) : aiOf(s.tool) === 'codex' ? codexTerminals(s.path) : [];
       const t = await terminalOf(pids);
       if (t) { t.show(); return; }
       if (pids.includes(process.pid)) { vscode.window.showInformationMessage(APP ? 'This chat is in a terminal window of its own.' : 'This chat is in a side panel of this window.'); return; }
@@ -843,7 +920,7 @@ function activate(context) {
     if (isPrivate()) { vscode.window.showInformationMessage('Turn off Privacy to review chat notes.'); return; }
     let s = typeof id === 'object' && id ? id : data.sessions.find(x => x.id === id) || found.find(x => x.id === id);
     if (!s) {
-      const pick = await vscode.window.showQuickPick(data.sessions.filter(x => !from || x.tool === from).map(x => ({ label: x.name, description: `${NAMES[x.tool]}, ${x.folder}`, detail: `${x.long ? '$(warning) Long chat, ' : ''}${x.busy ? 'working now' : `last active ${x.lastLabel}`}`, s: x })), { title: 'Select a chat to continue', matchOnDescription: true });
+      const pick = await vscode.window.showQuickPick(data.sessions.filter(x => !from || x.tool === from).map(x => ({ label: x.name, description: `${nameOf(x.tool)}, ${x.folder}`, detail: `${x.long ? '$(warning) Long chat, ' : ''}${x.busy ? 'working now' : `last active ${x.lastLabel}`}`, s: x })), { title: 'Select a chat to continue', matchOnDescription: true });
       if (!pick) return;
       s = pick.s;
     }
@@ -853,7 +930,7 @@ function activate(context) {
     let other = null; // another folder to carry on in
     let to;
     do {
-      to = chosen ? { label: chosen[1].name, tool: into, bin: chosen[1].bin } : await vscode.window.showQuickPick([...(s.pid && s.tool !== 'codex' && !other ? [{ label: '$(fold) Compact this chat', detail: 'Shorten it with a summary', compact: true }] : []), ...tools.map(([tool, t]) => ({ label: t.name, description: t.room, detail: tool === s.tool ? 'New chat, same tool' : `Notes are sent to ${data.company[tool]}`, tool, bin: t.bin })),
+      to = chosen ? { label: chosen[1].name, tool: into, bin: chosen[1].bin } : await vscode.window.showQuickPick([...(s.pid && aiOf(s.tool) !== 'codex' && !other ? [{ label: '$(fold) Compact this chat', detail: 'Shorten it with a summary', compact: true }] : []), ...tools.map(([tool, t]) => ({ label: t.name, description: t.room, detail: tool === s.tool ? 'New chat, same tool' : t.signedOut ? 'Signed out' : `Notes are sent to ${data.company[tool]}`, tool, bin: t.bin })),
         { label: '$(folder) Change folder…', detail: `Folder: ${other || s.path || 'same as before'}`, change: true }],
       { title: `Continue "${s.name}" in`, placeHolder: s.busy ? 'This chat is still running. Let it finish first.' : 'The current chat is kept' });
       if (to && to.change) other = await pickFolder('Continue here', other || s.path) || other;
@@ -862,11 +939,8 @@ function activate(context) {
     if (to.compact) { compactChat(s); return; }
 
     const offer = JSON.parse(await run('handoff.js', [JSON.stringify({ models: to.tool })]).catch(() => '{"models":[]}'));
-    if (offer.signedOut) {
-      if (await vscode.window.showWarningMessage(`Sign in to ${to.label} first.`, 'Sign in') !== 'Sign in') return;
-      const t = vscode.window.createTerminal({ name: `${to.label} sign in`, ...(WIN ? { shellPath: 'powershell.exe' } : {}) });
-      t.show();
-      t.sendText(`${callOf(to.bin)} login`);
+    if (offer.signedOut || (data.tools[to.tool] || {}).signedOut) {
+      if (await vscode.window.showWarningMessage(`Sign in to ${to.label} first.`, 'Sign in') === 'Sign in') signIn(to.tool);
       return;
     }
     const OTHER = 'Another model…';
@@ -905,11 +979,11 @@ function activate(context) {
     const list = Object.keys(data.tools).map(id => ({ id, limit: data.folderLimits.find(l => l.path === folder && l.tool === id), share: ((f && f.by[id]) || {}).weekShare })).filter(x => x.limit || x.share !== undefined);
     let own = list.find(x => x.id === tool) || (list.length === 1 && list[0]);
     if (!own && list.length) {
-      const pick = await vscode.window.showQuickPick(list.map(x => ({ label: NAMES[x.id], description: x.limit ? `Limit ${x.limit.percent}%` : '', detail: `${x.share || 0}% of your ${data.tools[x.id].period}ly limit used here`, x })), { title: `Limit for ${title}` });
+      const pick = await vscode.window.showQuickPick(list.map(x => ({ label: nameOf(x.id), description: x.limit ? `Limit ${x.limit.percent}%` : '', detail: `${x.share || 0}% of your ${data.tools[x.id].period}ly limit used here`, x })), { title: `Limit for ${title}` });
       own = pick && pick.x;
     }
     if (!own) return;
-    const name = NAMES[own.id];
+    const name = nameOf(own.id);
     const { period } = data.tools[own.id];
     const value = await vscode.window.showInputBox({
       title: `${name} limit for ${title}`, value: own.limit ? String(own.limit.percent) : '',
@@ -938,7 +1012,7 @@ function activate(context) {
   function updateStatus() {
     if (!data) { status.text = '$(warning) QuotaBoo'; status.tooltip = shownError(); return; }
     const chosen = data.settings.barLimits;
-    const tools = Object.entries(data.tools).filter(([, t]) => t.installed && !t.dormant && data.settings[`show${t.name}`] !== false);
+    const tools = Object.entries(data.tools).filter(([, t]) => t.installed && !t.dormant && data.settings[`show${t.own}`] !== false && !t.sameAs);
     const parts = tools.map(([, t]) => {
       const all = !chosen || chosen === 'both' || !t.limits.some(l => l.short === chosen); // Grok has no 5-hour limit
       const main = t.limits.filter(l => l.short && !l.expired && (all || chosen === l.short));
@@ -988,10 +1062,17 @@ function activate(context) {
       if (m === 'move' && data && data.move) moveChat(data.move);
       if (m && m.hideTip) hideTip(m.hideTip);
       if (m === 'showTips') saveConfig(c => { delete c.hiddenTips; });
-      const effort = m && { claude: '/effort high', grok: '/effort high', codex: '/model' }[m.copyEffort];
-      if (effort) vscode.env.clipboard.writeText(effort).then(() => vscode.window.showInformationMessage(`Copied. Paste it in a ${NAMES[m.copyEffort]} chat.`));
+      const effort = m && { claude: '/effort high', grok: '/effort high', codex: '/model' }[aiOf(String(m.copyEffort))];
+      if (effort) vscode.env.clipboard.writeText(effort).then(() => vscode.window.showInformationMessage(`Copied. Paste it in a ${nameOf(m.copyEffort)} chat.`));
       if (m && typeof m.picture === 'string') savePicture(m.picture);
       if (m && m.setUp) setUp(m.setUp, Boolean(m.on));
+      if (m === 'addAccount') addAccount();
+      const place = m?.addFound && accounts.unlisted().find(f => f.ai === m.addFound);
+      if (place) addAccount(place.ai, place.home);
+      if (m?.signIn) signIn(m.signIn);
+      if (m?.newChat) openNew(m.newChat);
+      if (m?.renameAccount) renameAccount(m.renameAccount);
+      if (m?.removeAccount) removeAccount(m.removeAccount);
       if (m === 'setupDone') saveConfig(c => { c.setupDone = true; });
       if (m && m.openFolder) openFolder(m.openFolder);
       if (m === 'exportChats') exportChats();
@@ -1007,7 +1088,7 @@ function activate(context) {
       if (m && m.folderLimit) folderLimit(m.folderLimit, m.tool);
       if (m && typeof m.continueChat === 'string') continueChat(m.continueChat); // only a name for it, never a file to read
       const long = m && m.compact && data && data.sessions.find(s => s.id === m.compact && s.pid);
-      if (long && long.tool !== 'codex') compactChat(long);
+      if (long && aiOf(long.tool) !== 'codex') compactChat(long);
       if (m && m.set) setOption(m.set, m.value);
       if (m && m.autoCompact) {
         try { setCompact(m.autoCompact, m.value); } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${e.message}.`); }
@@ -1093,6 +1174,8 @@ function activate(context) {
     vscode.commands.registerCommand('quotaboo.refresh', () => refresh(true)),
     vscode.commands.registerCommand('quotaboo.exportCsv', exportCsv),
     vscode.commands.registerCommand('quotaboo.continueChat', () => continueChat()),
+    vscode.commands.registerCommand('quotaboo.newChat', () => openNew()),
+    vscode.commands.registerCommand('quotaboo.addAccount', () => addAccount()),
     vscode.commands.registerCommand('quotaboo.settings', () => show('settings')),
     vscode.commands.registerCommand('quotaboo.export', () => exportChats()),
     vscode.commands.registerCommand('quotaboo.import', () => importChats()),
@@ -1129,8 +1212,13 @@ function activate(context) {
   reconnect();
 }
 
-const NAMES = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' };
 const COLORS = { claude: '#e76624', codex: '#338ced', grok: '#00a888', antigravity: '#9b6cf0' };
+// Other accounts of an AI have a lighter shade of its colour.
+function colorOf(id) {
+  const n = Number(id.split('-')[1] || 1) - 1;
+  const part = [0, 0.45, 0.7, 0.25, 0.58, 0.15, 0.8, 0.35, 0.65][n] || 0;
+  return `#${[1, 3, 5].map(i => Math.round(parseInt(COLORS[aiOf(id)].slice(i, i + 2), 16) * (1 - part) + 235 * part).toString(16).padStart(2, '0')).join('')}`;
+}
 const escape = s => String(s).replace(/[&<>"|\\`*_[\]$]/g, c => `&#${c.charCodeAt(0)};`);
 const image = (svg, width, height) => `<img src="data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${svg}</svg>`).toString('base64')}" width="${width}" height="${height}">`;
 
@@ -1151,13 +1239,13 @@ function hoverCard(tools, { updatedLabel, folders, left, settings }, error) {
   const blocks = tools.map(([id, t]) => {
     const rows = t.limits.filter(l => !l.expired).map(l => {
       const p = Math.round(l.percent);
-      const color = l.level === 'urgent' ? '#dc3c3d' : l.level ? '#fbb315' : COLORS[id];
+      const color = l.level === 'urgent' ? '#dc3c3d' : l.level ? '#fbb315' : colorOf(id);
       return `<tr><td>${escape(l.short === '5h' ? '5h' : l.name || l.label)}&nbsp;&nbsp;</td><td>${bar(p, color)}</td><td align="right">&nbsp;&nbsp;<b>${p}%</b>&nbsp;&nbsp;</td><td>${muted(l.idle ? 'not started' : !l.resetShort ? '' : `${compact ? '' : 'resets '}${escape(l.resetShort)}`)}</td></tr>`;
     });
     const notes = [...(t.service && !t.service.ok ? [`$(warning) ${escape(t.name)} is ${escape(t.service.text)}`] : []),
       ...t.limits.filter(l => l.budget && (l.budget.over || !compact)).map(l => `${l.budget.over ? '$(warning) ' : ''}${escape(l.budget.text)}`),
       ...t.limits.filter(l => l.forecast && l.forecast.over).map(l => `$(warning) ${escape(l.short === '5h' ? '5h' : l.name || l.label)} ${escape(l.forecast.short)}`)];
-    const dot = image(`<rect width="10" height="10" rx="3" fill="${COLORS[id]}"/>`, 10, 10);
+    const dot = image(`<rect width="10" height="10" rx="3" fill="${colorOf(id)}"/>`, 10, 10);
     const plan = t.plan && !compact ? `&nbsp;&nbsp;${muted(escape(`${t.plan[0].toUpperCase()}${t.plan.slice(1)}${t.planEndsLabel ? `, until ${t.planEndsLabel}` : ''}`))}` : '';
     return [`${dot}&nbsp;&nbsp;<b>${t.name}</b>${plan}`, rows.length ? `<table>${rows.join('')}</table>` : muted('No current limit data'), notes.join('<br>')].filter(Boolean).join('\n\n');
   });
@@ -1170,7 +1258,7 @@ function hoverCard(tools, { updatedLabel, folders, left, settings }, error) {
   if (active.length && !compact) {
     const working = f => f.working.filter(id => ids.includes(id)).length > 0;
     active.sort((a, b) => working(b) - working(a));
-    const names = active.slice(0, 4).map(f => `${escape(f.name)} ${muted(`(${f.activeTools.map(id => NAMES[id]).join(', ')}${working(f) ? '' : `, ${f.agoLabel}`})`)}`);
+    const names = active.slice(0, 4).map(f => `${escape(f.name)} ${muted(`(${f.activeTools.map(id => nameOf(id)).join(', ')}${working(f) ? '' : `, ${f.agoLabel}`})`)}`);
     if (active.length > 4) names.push(muted(`and ${active.length - 4} more`));
     blocks.push(`$(folder) <b>${active.some(working) ? 'Working now' : 'Used recently'}</b><br>${names.join('<br>')}`);
   }

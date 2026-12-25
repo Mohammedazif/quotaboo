@@ -4,6 +4,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { plainName } = require('./accounts.js');
 
 const inside = (dir, file) => {
   const rel = path.relative(dir, file);
@@ -27,7 +28,7 @@ function projectsAt(root, projects) {
 // All that leaves in Privacy mode. A value that isn't named here stays out, so one that is added to the reading later
 // can't show a name by accident. Folders, chats and Buddy have their own lists.
 const PLAIN = ['app', 'build', 'hiddenTips', 'generatedAt', 'updatedLabel', 'limitWeeks', 'left', 'company', 'party', 'tips', 'setup', 'settings', 'storage', 'autoCompact', 'warnsBeforeClose'];
-const TOOL = ['name', 'installed', 'dormant', 'plan', 'free', 'period', 'limits', 'limitsAt', 'limitsAtLabel', 'extras', 'reserve', 'lasts', 'room', 'fit', 'service', 'planEnds', 'planEndsManual', 'planEndsLabel', 'planDaysLeft',
+const TOOL = ['name', 'ai', 'own', 'signedOut', 'sameAs', 'installed', 'dormant', 'plan', 'free', 'period', 'limits', 'limitsAt', 'limitsAtLabel', 'extras', 'reserve', 'lasts', 'room', 'fit', 'service', 'planEnds', 'planEndsManual', 'planEndsLabel', 'planDaysLeft',
   'daily', 'today', 'd7', 'prev7', 'd30', 'all', 'models', 'sources', 'hours'];
 const USE = ['models', 'daily', 'today', 'd7', 'd30', 'last', 'lastLabel', 'agoLabel', 'weekShare', 'limit'];
 const FOLDER = [...USE, 'tools', 'activeTools', 'working'];
@@ -47,6 +48,14 @@ function sources(by) {
   return out;
 }
 
+// The names you gave to accounts are in many texts, such as tips. Each becomes "Claude 2".
+function withoutAccountNames(shown, accounts) {
+  const names = [...accounts].map(([key, name]) => [name, plainName(key)]).filter(([name, plain]) => name !== plain).sort(([a], [b]) => b.length - a.length);
+  if (!names.length) return shown;
+  const inside = s => JSON.stringify(s).slice(1, -1);
+  return JSON.parse(names.reduce((text, [name, plain]) => text.split(inside(name)).join(inside(plain)), JSON.stringify(shown)));
+}
+
 function hideNames(data, focus, windows) {
   const project = p => { const i = data.folders.findIndex(f => f.path === p); return i < 0 ? 'Private' : `Project ${i + 1}`; };
   const chat = i => `Chat ${i + 1}`;
@@ -56,6 +65,7 @@ function hideNames(data, focus, windows) {
     folders: data.folders.map(f => ({ ...only(f, FOLDER), by: each(f.by, x => only(x, USE)), path: project(f.path), name: project(f.path), parent: '' })),
     sessions: data.sessions.map((s, i) => ({ ...only(s, CHAT), id: chat(i), name: chat(i), folder: project(s.at), path: '', at: '' })),
     tools: each(data.tools, t => ({ ...only(t, TOOL), bin: Boolean(t.bin), limitsError: t.limitsError && 'Check unavailable', why: { size: {}, effort: {}, ...only(t.why, ['size', 'effort']), source: sources(t.why?.source), branch: {} } })),
+    accounts: data.accounts && data.accounts.map(a => only(a, ['key', 'ai', 'name', 'first'])), foundAccounts: [],
     backup: data.backup && { ...only(data.backup, ['locked', 'count', 'last', 'next', 'running', 'due']), failed: data.backup.failed && { at: data.backup.failed.at } }, // no folder, and a reason can name one
     sync: data.sync && { error: data.sync.error && 'Folder unavailable', computers: data.sync.computers.map((c, i) => ({ ...only(c, ['at', 'label', 'tools']), name: `Computer ${i + 2}` })) },
     folderLimits: [], costs: {}, notifications: [], timeline: [], recovery: [], analysis: { models: data.analysis.models, chats: [], conflicts: [] },
@@ -68,6 +78,7 @@ function display(data, roots) {
   const open = new Set(roots.flatMap(root => projectsAt(root, [...projects])));
   const focus = data.folders.map(f => f.path).filter(p => open.has(p));
   const windows = data.sessions.filter(s => open.has(s.at) || roots.some(root => s.path && inside(root, s.path))).map(s => s.id);
-  return data.settings.privacy ? hideNames(data, focus, windows) : { ...data, focus, windows };
+  if (!data.settings.privacy) return { ...data, focus, windows };
+  return withoutAccountNames(hideNames(data, focus, windows), new Map([...Object.entries(data.tools).map(([k, t]) => [k, t.name]), ...(data.accounts || []).map(a => [a.key, a.name])]));
 }
 module.exports = { display };

@@ -75,7 +75,7 @@ function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], n
   process.env.PATH = PATH;
   Object.assign(process.env, envOf(dir));
   for (const f of Object.keys(require.cache)) if ([SOURCE, code].includes(path.dirname(f))) delete require.cache[f]; // they remember their folders
-  const w = { asked: [], ran: [], docs: [], panels: [], monitors: [], commands: {}, bar: { show() {}, dispose() {} }, terminals: terminals.map(pid => newTerminal({ processId: Promise.resolve(pid) })) };
+  const w = { heard: [], asked: [], ran: [], docs: [], panels: [], monitors: [], commands: {}, bar: { show() {}, dispose() {} }, terminals: terminals.map(pid => newTerminal({ processId: Promise.resolve(pid) })) };
   const ask = kind => async (first, ...rest) => {
     const [text, items] = Array.isArray(first) ? [rest[0].title, first] : [first?.title || first, rest];
     w.asked.push({ kind, text, items });
@@ -88,7 +88,7 @@ function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], n
       Uri: { joinPath: (u, ...a) => ({ fsPath: path.join(u.fsPath, ...a) }), file: f => ({ fsPath: f }) }, env: some({ appName: 'Visual Studio Code' }),
       window: some({
         terminals: w.terminals, state: { focused: true }, activeTextEditor: undefined, tabGroups: { all: [], close() {}, onDidChangeTabs: nothing },
-        createStatusBarItem: () => w.bar, onDidCloseTerminal: f => { w.closeTerminal = (t, reason) => { w.terminals.splice(w.terminals.indexOf(t), 1); f(Object.assign(t, { exitStatus: { reason } })); }; return { dispose() {} }; },
+        createStatusBarItem: () => w.bar, onDidCloseTerminal: f => { w.heard.push(f); return { dispose() {} }; },
         createTerminal: o => { const t = newTerminal({ ...o, processId: Promise.resolve(undefined) }); w.terminals.push(t); return t; },
         createWebviewPanel: type => { const p = newPanel(type); w.panels.push(p); return p; },
         showInformationMessage: ask('info'), showWarningMessage: ask('warning'), showErrorMessage: ask('error'),
@@ -103,6 +103,7 @@ function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], n
   };
   const context = { subscriptions: [], extensionPath: code, extensionUri: { fsPath: code }, globalState: { get: () => true, update() {} }, environmentVariableCollection: { get() {}, replace() {}, delete() {} } };
   require(path.join(code, 'extension.js')).activate(context);
+  w.closeTerminal = (t, reason) => { w.terminals.splice(w.terminals.indexOf(t), 1); for (const f of w.heard) f(Object.assign(t, { exitStatus: { reason } })); };
   w.said = text => w.asked.some(a => a.text === text || (text instanceof RegExp && text.test(a.text)));
   w.open = async () => {
     w.commands['quotaboo.open']();
@@ -916,4 +917,69 @@ test('reopen: a chat goes back into its restored tab, but never into one that is
     assert.deepStrictEqual([own.shown, own.sent.length, w.terminals.length], [1, 1, 6]);
     assert.match(own.sent[0], /--resume/);
   } finally { for (const p of programs) { try { for (const c of fs.readFileSync(`/proc/${p.pid}/task/${p.pid}/children`, 'utf8').trim().split(' ').filter(Boolean)) process.kill(Number(c)); } catch { /* ended */ } p.kill(); } }
+});
+
+// ---- Several accounts
+
+// Claude as it answers in a folder: signed in once there is a file named "in".
+const signedInWhen = dir => { put(`${dir}/bin/claude`, '#!/bin/sh\n[ "$1" = auth ] || exit 1\n[ -e "$CLAUDE_CONFIG_DIR/in" ] && echo "{\\"loggedIn\\":true,\\"email\\":\\"zebra@example.com\\"}" || echo "{\\"loggedIn\\":false}"\n'); fs.chmodSync(`${dir}/bin/claude`, 0o755); };
+const quoted = s => `'${s}'`;
+
+test('accounts: add one, sign in, open a chat in it, rename and remove it', { skip: WIN }, async () => {
+  const { dir, project } = home('accounts');
+  signedInWhen(dir);
+  const work = path.join(dir, '.claude-zebra-zoo');
+  const answers = { 'Add an account of': i => i.find(x => x.label === 'Claude'), 'Name for this Claude account': () => 'Zebra Zoo', 'Claude · Zebra Zoo': i => i[0], 'Claude · Zebra Zoo was added. Sign in to see its limits.': () => 'Sign in',
+    'New name for Claude · Zebra Zoo': () => 'Zebra Office', 'Remove Claude · Zebra Office from QuotaBoo?': () => 'Remove' };
+  const w = start(dir, { folders: [project], choose: (kind, text, items) => answers[text]?.(items) });
+  const page = await w.open();
+  assert.deepStrictEqual(page.data().accounts.map(a => a.key), ['claude', 'codex', 'grok']);
+  page.send('addAccount');
+  const terminal = await until(() => w.terminals[0], 'the sign-in');
+  assert.deepStrictEqual(terminal.sent, [`env CLAUDE_CONFIG_DIR=${quoted(work)} ${quoted(`${dir}/bin/claude`)} auth login && exit`]);
+  assert.strictEqual(fs.statSync(work).mode & 0o777, 0o700); // a sign-in will be in it
+  assert.deepStrictEqual(readJson(`${dir}/data/config.json`).accounts, [{ key: 'claude-2', name: 'Zebra Zoo', home: work }]);
+  assert.strictEqual(page.data().tools['claude-2'].signedOut, true);
+  assert.deepStrictEqual(page.data().accounts.find(a => a.key === 'claude-2'), { key: 'claude-2', ai: 'claude', first: false, name: 'Claude · Zebra Zoo', home: '~/.claude-zebra-zoo' });
+
+  // You sign in, and the terminal closes. The limits are asked again, although that was a moment ago.
+  put(`${work}/in`, '');
+  put(`${dir}/data/claude-2-limits.json`, JSON.stringify({ ...readJson(`${dir}/data/claude-2-limits.json`), tried: Date.now() - 20e3 }));
+  w.closeTerminal(terminal, 0);
+  await until(() => page.data().tools['claude-2'].signedOut === undefined, 'the signed-in account');
+  assert.doesNotMatch(fs.readFileSync(`${dir}/data/latest-3.json`, 'utf8') + fs.readFileSync(`${dir}/data/claude-2-limits.json`, 'utf8') + fs.readFileSync(`${dir}/data/config.json`, 'utf8'), /example\.com/);
+
+  page.send({ newChat: 'claude-2' });
+  const chat = await until(() => w.terminals[0], 'the new chat');
+  assert.deepStrictEqual([chat.name, chat.cwd, chat.sent], ['Claude · Zebra Zoo', project, [`env CLAUDE_CONFIG_DIR=${quoted(work)} ${quoted(`${dir}/bin/claude`)}`]]);
+  page.send({ newChat: 'claude' }); // the test's own first account isn't in the usual folder
+  assert.deepStrictEqual((await until(() => w.terminals[1], 'the other chat')).sent, [`env CLAUDE_CONFIG_DIR=${quoted(`${dir}/claude`)} ${quoted(`${dir}/bin/claude`)}`]);
+
+  page.send({ renameAccount: 'claude-2' });
+  await until(() => page.data().tools['claude-2'].name === 'Claude · Zebra Office', 'the new name');
+  page.send({ removeAccount: 'claude' }); // the first one stays
+  page.send({ removeAccount: 'claude-2' });
+  await until(() => !page.data().tools['claude-2'], 'it to go');
+  assert.ok(fs.existsSync(`${work}/in`));
+  assert.ok(!w.asked.some(a => a.kind === 'error'), JSON.stringify(w.asked));
+});
+
+test('accounts: a chat is continued in the account that was chosen', { skip: WIN }, async () => {
+  const { dir, project, handoffs } = home('accounts-continue');
+  signedInWhen(dir);
+  const work = `${dir}/work`;
+  put(`${work}/in`, '');
+  put(`${work}/projects/p/${CODEX_ID}.jsonl`, lines([{ type: 'user', timestamp: new Date().toISOString(), cwd: project, message: { role: 'user', content: 'Feed the zebra' } }]));
+  put(`${dir}/data/config.json`, JSON.stringify({ setupDone: true, accounts: [{ key: 'claude-2', name: 'Work', home: work }] }));
+  const w = start(dir, { choose: (kind, title, items) => (kind === 'pick' ? items.find(i => i.label === (/^Continue "/.test(title) ? 'Claude · Work' : 'Default model')) : undefined) });
+  const page = await w.open();
+  page.send({ continueChat: ID });
+  const review = loadPage(await w.review());
+  review.send.onclick();
+  const t = await until(() => w.terminals[0], 'the chat');
+  assert.strictEqual(t.name, 'Claude · Work: Zebra checkout');
+  assert.ok(t.sent[0].startsWith(`env CLAUDE_CONFIG_DIR=${quoted(work)} ${quoted(`${dir}/bin/claude`)} 'Read all of `), t.sent[0]);
+  assert.match(handoffs()[0], /^claude-/);
+  const pick = w.asked.find(a => /^Continue "/.test(a.text)).items;
+  assert.deepStrictEqual(pick.filter(i => i.tool).map(i => i.label).slice(0, 2), ['Claude', 'Claude · Work']);
 });

@@ -10,10 +10,12 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { pipeline, Readable } = require('stream');
-const { DIRS, STATE, projectOf, readJson, readLines, chatNames, dayTime } = require('./collector.js');
+const { DIRS, STATE, markOf, projectOf, readJson, readLines, chatNames, dayTime } = require('./collector.js');
 const { chatOf } = require('./insights.js');
 const antigravity = require('./antigravity.js');
 const grokFiles = require('./grok.js');
+const accounts = require('./accounts.js');
+const { aiOf } = accounts;
 const { allChats, IMPORTED } = require('./search.js');
 const { readChat, notes, hide, findLog, TOOLS } = require('./handoff.js');
 const { newLock, lock, lockOf, unlock } = require('./lock.js');
@@ -38,7 +40,7 @@ const inside = (dir, f) => { const [d, x] = [plain(dir), plain(f)]; return x ===
 
 // The folder a chat began in, from the first part of its log. '' for chats another chat started.
 function folderOf(c) {
-  if (c.tool === 'grok') return grokFiles.about(c.id).cwd;
+  if (aiOf(c.tool) === 'grok') return grokFiles.of(accounts.homeOf(c.tool)).about(c.id).cwd;
   if (c.tool === 'antigravity') { const a = antigravity.about()[c.id]; return a && !a.sub ? a.cwd : ''; }
   const fd = fs.openSync(c.file, 'r');
   try {
@@ -49,7 +51,7 @@ function folderOf(c) {
       if (!n) break;
       text += buf.toString('latin1', 0, n);
       at += n;
-      if (c.tool === 'codex' && /"source":\s*\{/.test(text)) return '';
+      if (aiOf(c.tool) === 'codex' && /"source":\s*\{/.test(text)) return '';
       const m = /"cwd":\s*"((?:[^"\\]|\\.)*)"/.exec(text);
       if (m) return JSON.parse(`"${Buffer.from(m[1], 'latin1').toString('utf8')}"`);
     }
@@ -68,8 +70,11 @@ function workedIn() {
 }
 // The home folder, or one above it, is no project: only chats that worked right there belong to it, and never its files.
 const isHome = folder => inside(folder, os.homedir());
-// The tools' own folders hold sign-ins, so their files are never exported either.
-const noFiles = folder => isHome(folder) || !fs.existsSync(folder) || Object.values(DIRS).some(d => inside(d, folder));
+// The tools' own folders hold sign-ins, so their files are never exported either. That goes for every account, also for one
+// that was removed, and for the real place of its folder.
+const realOf = d => { try { return fs.realpathSync(d); } catch { return d; } };
+const ownFolders = () => [...new Set([...Object.values(DIRS), ...['claude', 'codex', 'grok'].flatMap(ai => accounts.foldersOf(ai).filter(d => d !== DIRS[ai])).flatMap(d => [d, realOf(d)])])];
+const noFiles = folder => isHome(folder) || !fs.existsSync(folder) || ownFolders().some(d => inside(d, folder));
 const holds = (folder, dir) => (isHome(folder) ? plain(folder) === plain(dir) : inside(folder, dir));
 // A folder inside another chosen one goes with that one.
 const outermost = folders => [...new Set(folders)].filter(f => !folders.some(o => o !== f && !isHome(o) && inside(o, f)));
@@ -127,11 +132,12 @@ function chatsIn(folders) {
 // everything but what can be made again, and in both cases no Git history and no files with passwords or keys.
 function projectFiles(root, exact = false) {
   const files = [];
+  const own = ownFolders();
   const without = new Set();
   let left = 0;
   const add = rel => {
-    if (BACKUP.test(path.basename(rel)) || (!exact && PRIVATE.test(path.basename(rel)))) { left++; return; }
     const abs = path.join(root, rel);
+    if (BACKUP.test(path.basename(rel)) || (!exact && PRIVATE.test(path.basename(rel))) || own.some(d => inside(d, abs))) { left++; return; } // Git can list files in there too
     const s = fs.lstatSync(abs);
     const at = Math.floor(s.mtimeMs / 1000);
     if (s.isFile() && s.size <= BIGGEST) files.push({ rel, size: s.size, mode: s.mode, at });
@@ -167,7 +173,7 @@ function projectFiles(root, exact = false) {
       if (e.isDirectory()) {
         if (!exact && e.name === '.git') continue;
         // A branch may be called "build" or "bin", so nothing is left out inside .git.
-        if (Object.values(DIRS).some(d => plain(d) === plain(path.join(abs, e.name)))) { left++; continue; }
+        if (own.some(d => plain(d) === plain(path.join(abs, e.name)))) { left++; continue; }
         if (!git && madeAgain(e.name, path.join(abs, e.name), names)) {
           without.add(e.name);
           for (const f of tracked) if (f.startsWith(rel + path.sep)) try { add(f); } catch { /* deleted, but still tracked */ }
@@ -290,11 +296,16 @@ async function write({ target, folders: chosen, ids = [], full = false, files = 
   }
   const { chats } = about;
   const parts = []; // [name, { text } or { from }, size, mode]
-  for (const c of chatsIn(folders).filter(x => ids === 'all' || ids.includes(x.id))) {
+  const list = chatsIn(folders).filter(x => ids === 'all' || ids.includes(x.id));
+  for (const c of list) {
     let chat;
     try { chat = readChat(c.tool, c.file); } catch { continue; }
     if (!chat.turns.length) continue;
-    const key = `${c.tool}-${c.id}`;
+    // A chat goes by its AI, so that it can be imported anywhere, also by the version before. One that two accounts have
+    // goes by its account. Only the key of an account is ever written, not its name or folder.
+    const ai = aiOf(c.tool);
+    const tool = list.some(x => x !== c && x.id === c.id && aiOf(x.tool) === ai) ? c.tool : ai;
+    const key = `${tool}-${c.id}`;
     const name = (c.name || chat.turns[0].ask).replace(/\s+/g, ' ').slice(0, 80);
     chat.cwd = c.cwd;
     const text = Buffer.from(notes({ tool: c.tool, name, log: full ? `${key}.jsonl` : null, chat, size }));
@@ -305,8 +316,9 @@ async function write({ target, folders: chosen, ids = [], full = false, files = 
       fs.mkdirSync(temp, { recursive: true, mode: 0o700 });
       try { if (antigravity.copyChat({ root: rootOfChat(c.id), id: c.id }, db)) parts.push([`chats/${key}.db`, { from: db }, fs.statSync(db).size]); } catch { /* the notes and the log are still there */ }
     }
-    const model = c.tool === 'grok' ? readJson(path.join(path.dirname(c.file), 'summary.json'), {}).current_model_id : null;
-    chats.push({ tool: c.tool, id: c.id, name, at: c.at, project: c.project, ...(model ? { model } : {}) });
+    const model = ai === 'grok' ? readJson(path.join(path.dirname(c.file), 'summary.json'), {}).current_model_id : null;
+    chats.push({ tool, id: c.id, name, at: c.at, project: c.project, ...(model ? { model } : {}), ...(c.tool !== ai ? { account: c.tool } : {}) });
+    if (c.tool !== ai) about.computer = markOf('export'); // an account's key means something only on this computer
   }
   if (files !== 'none') {
     folders.forEach((folder, i) => {
@@ -370,7 +382,13 @@ async function write({ target, folders: chosen, ids = [], full = false, files = 
 }
 
 // What an export holds, without unpacking it. Of a locked one, only that it is locked until there is a password.
+// tool: the AI. account: the chat's own account, if that is on this computer. away: it was in another account than the
+// first on another computer, or in one that is gone.
 async function peek(file, password) {
+  const about = await open(file, password);
+  return about.locked ? about : { ...about, chats: about.chats.map(({ entry, ...c }) => c) };
+}
+async function open(file, password) {
   let about = null;
   try {
     if (!password && lockOf(file)) return { locked: true };
@@ -381,10 +399,15 @@ async function peek(file, password) {
   } catch (e) { if (e.locked) throw e; /* otherwise it is not a tar.gz */ }
   if (!about || ![1, 2].includes(about.quotaboo) || !Array.isArray(about.chats)) throw new Error('This is not a QuotaBoo export.');
   // Version 1 held one project, in a folder called "project".
+  const here = typeof about.computer === 'string' && about.computer === markOf('export');
+  const accountOf = c => {
+    if (!accounts.EXTRA.test(c.account) || aiOf(c.account) !== aiOf(c.tool)) return {};
+    return here && accounts.find(c.account) ? { account: c.account } : { away: true };
+  };
   const list = about.quotaboo === 1 ? [about] : Array.isArray(about.projects) ? about.projects : [];
   const projects = list.map((p, i) => ({ name: fileName(p && p.name, `project-${i + 1}`), dir: about.quotaboo === 1 ? 'project/' : `projects/${p && p.name}/`, root: String((p && p.root) || ''), files: Number(p && p.files) || 0, home: Boolean(p && p.home) }));
   return { projects, label: dayTime(Number(about.at) || 0), full: Boolean(about.full), exact: Boolean(about.exact), files: projects.reduce((n, p) => n + p.files, 0), bytes: Number(about.bytes) || 0,
-    chats: about.chats.filter(c => c && TOOLS[c.tool] && /^[\w-]{8,}$/.test(c.id) && projects[c.project || 0]).map(c => ({ tool: c.tool, id: c.id, name: String(c.name || '').slice(0, 80), at: Number(c.at) || 0, project: c.project || 0, ...(/^[\w.:/-]{1,80}$/.test(c.model || '') ? { model: c.model } : {}) })) };
+    chats: about.chats.filter(c => c && TOOLS[aiOf(c.tool)] && /^[\w-]{8,}$/.test(c.id) && projects[c.project || 0]).map(c => ({ entry: `${c.tool}-${c.id}`, tool: aiOf(c.tool), ...accountOf(c), id: c.id, name: String(c.name || '').slice(0, 80), at: Number(c.at) || 0, project: c.project || 0, ...(/^[\w.:/-]{1,80}$/.test(c.model || '') ? { model: c.model } : {}) })) };
 }
 
 // ---- Putting a full chat back into its own tool, so its resume list shows it
@@ -392,35 +415,39 @@ async function peek(file, password) {
 // Not worth carrying over: records of single requests, undo copies that stayed behind, costs, and the permissions
 // chosen elsewhere. The account a chat belongs to is left as it is, so the tool can still refuse another one.
 const LEAVE_OUT = /^(api-request|file-history-snapshot|cost-state|permission-mode)/;
+// tool: the account it goes into.
 function restore({ tool, id, log, db, folder, map, name, at, model }) {
-  if (tool === 'antigravity') {
+  const ai = aiOf(tool);
+  const home = accounts.homeOf(tool);
+  if (ai === 'antigravity') {
     const back = antigravity.restoreChat({ db, log, id, folder: fs.realpathSync(folder), map });
     if (back && name) back.counted.name = name;
     return back;
   }
-  if (!fs.existsSync(path.join(DIRS[tool], tool === 'claude' ? 'projects' : 'sessions'))) return null;
+  // An AI that was never used here has nothing to open it with. An account that you added may just be new.
+  if (!fs.existsSync(tool === ai ? path.join(home, ai === 'claude' ? 'projects' : 'sessions') : home)) return null;
   const real = fs.realpathSync(folder);
-  const to = findLog(tool, id) || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? crypto.randomUUID() : id;
+  const to = accounts.accountsOf(ai).some(a => findLog(a.key, id)) || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? crypto.randomUUID() : id;
   let target;
-  if (tool === 'claude') {
+  if (ai === 'claude') {
     const dir = real.replace(/[^a-zA-Z0-9]/g, '-');
     if (dir.length > 200) return null; // Claude Code shortens these in its own way
-    target = path.join(DIRS.claude, 'projects', dir, `${to}.jsonl`);
-  } else if (tool === 'grok') {
+    target = path.join(home, 'projects', dir, `${to}.jsonl`);
+  } else if (ai === 'grok') {
     // A chat of 2.x is in a database that only Grok can write, so its notes have to do.
     let first = null;
     try { readLines(log, 0, l => { first = JSON.parse(l.toString('utf8')); throw new Error('first line only'); }); } catch { /* read */ }
     if (!first || first.role) return null;
     const dir = encodeURIComponent(real).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
     if (dir.length > 200) return null; // Grok names long folders in its own way
-    target = path.join(DIRS.grok, 'sessions', dir, to, 'chat_history.jsonl');
+    target = path.join(home, 'sessions', dir, to, 'chat_history.jsonl');
   } else {
     let began = new Date();
     try { readLines(log, 0, l => { began = new Date(JSON.parse(l.toString('utf8')).timestamp); throw new Error('first line only'); }); } catch { /* read */ }
     if (Number.isNaN(+began)) began = new Date();
     const two = n => String(n).padStart(2, '0');
     const [y, m, d] = [began.getFullYear(), two(began.getMonth() + 1), two(began.getDate())];
-    target = path.join(DIRS.codex, 'sessions', String(y), m, d, `rollout-${y}-${m}-${d}T${two(began.getHours())}-${two(began.getMinutes())}-${two(began.getSeconds())}-${to}.jsonl`);
+    target = path.join(home, 'sessions', String(y), m, d, `rollout-${y}-${m}-${d}T${two(began.getHours())}-${two(began.getMinutes())}-${two(began.getSeconds())}-${to}.jsonl`);
   }
   // Only ids and the folder fields change. What was said stays exactly as it was.
   const swap = (o, depth = 0) => {
@@ -429,7 +456,7 @@ function restore({ tool, id, log, db, folder, map, name, at, model }) {
       if (/^(session_?id|thread_id|id)$/i.test(k) && o[k] === id) o[k] = to;
       else if (k === 'cwd' && typeof o[k] === 'string') o[k] = map(o[k], real);
       else if (k === 'runtime_workspace_roots' && Array.isArray(o[k])) o[k] = [real];
-      else if (tool === 'codex' && k !== 'item') swap(o[k], depth + 1);
+      else if (ai === 'codex' && k !== 'item') swap(o[k], depth + 1);
     }
   };
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
@@ -441,32 +468,35 @@ function restore({ tool, id, log, db, folder, map, name, at, model }) {
     readLines(log, 0, l => {
       let d;
       try { d = JSON.parse(l.toString('utf8')); } catch { return; }
-      if (!d || typeof d !== 'object' || (tool === 'claude' && LEAVE_OUT.test(d.type))) return;
+      if (!d || typeof d !== 'object' || (ai === 'claude' && LEAVE_OUT.test(d.type))) return;
       count++;
-      if (tool !== 'codex' ? d.type === 'assistant' || d.type === 'user' : d.type === 'session_meta') started = true;
-      if (tool !== 'grok') swap(d);
+      if (ai !== 'codex' ? d.type === 'assistant' || d.type === 'user' : d.type === 'session_meta') started = true;
+      if (ai !== 'grok') swap(d);
       offset += fs.writeSync(fd, `${JSON.stringify(d)}\n`);
     });
   } catch (e) { fs.closeSync(fd); fs.rmSync(target); throw e; }
   fs.closeSync(fd);
   if (!started) { fs.rmSync(target); return null; }
-  if (tool === 'grok') {
+  if (ai === 'grok') {
     // Grok finds a chat by this file, and writes the rest of the folder itself.
     const when = new Date(at || Date.now()).toISOString();
     fs.writeFileSync(path.join(path.dirname(target), 'summary.json'), JSON.stringify({ info: { id: to, cwd: real }, session_summary: name || '', generated_title: name || '', created_at: when, updated_at: when, num_messages: count, num_chat_messages: count, current_model_id: model || 'grok-4.5', chat_format_version: 1 }, null, 2), { mode: 0o600 });
     // What Grok shows on screen comes from a second file. Without it the chat would look empty, though Grok knows it.
-    const shown = readChat('grok', target).turns.flatMap((t, n) => [['user_message_chunk', t.ask, { _meta: { promptIndex: n } }], ['agent_message_chunk', t.reply, {}]]).filter(([, text]) => text);
+    const shown = readChat(tool, target).turns.flatMap((t, n) => [['user_message_chunk', t.ask, { _meta: { promptIndex: n } }], ['agent_message_chunk', t.reply, {}]]).filter(([, text]) => text);
     const ms = Date.parse(when);
     fs.writeFileSync(path.join(path.dirname(target), 'updates.jsonl'), shown.map(([kind, text, more], n) => `${JSON.stringify({ timestamp: Math.floor(ms / 1e3), timestamp_us: ms * 1e3, method: 'session/update', params: { sessionId: to, update: { sessionUpdate: kind, content: { type: 'text', text }, ...more }, _meta: { eventId: `${to}-${n + 1}`, agentTimestampMs: ms } } })}\n`).join(''), { mode: 0o600 });
     return { id: to, file: target, counted: null };
   }
-  return { id: to, file: target, counted: { offset, ...(name ? { name } : {}), ...(tool === 'codex' ? { cwd: real } : {}) } };
+  return { id: to, file: target, counted: { offset, ...(name ? { name } : {}), ...(ai === 'codex' ? { cwd: real } : {}) } };
 }
 
 // into: [{ project, folder }], where each chosen project goes. files: its files too, which needs a folder that doesn't exist yet.
-async function importFrom({ file, into, files: unpack = false, password }) {
-  const about = await peek(file, password);
+// accounts: which account an AI's chats go into, like { claude: 'claude-2' }. Without it each goes back into its own, or
+// into the first one when that isn't on this computer.
+async function importFrom({ file, into, files: unpack = false, password, accounts: chosen = {} }) {
+  const about = await open(file, password);
   if (about.locked) throw new Error('This file needs its password.');
+  for (const [ai, key] of Object.entries(chosen)) if (aiOf(key) !== ai || !accounts.find(key)) throw new Error('This account is gone.');
   const places = into.filter(p => about.projects[p.project]).map(p => ({ ...about.projects[p.project], ...p }));
   if (!places.length) throw new Error('There is nothing to import.');
   if (unpack) for (const p of places) if (p.files && fs.existsSync(p.folder)) throw new Error(`${p.folder} already exists.`);
@@ -493,7 +523,7 @@ async function importFrom({ file, into, files: unpack = false, password }) {
     for await (const e of entries(file, password)) {
       const chat = e.file && CHAT_FILE.exec(e.name);
       if (chat) {
-        const known = about.chats.find(c => `${c.tool}-${c.id}` === chat[1]);
+        const known = about.chats.find(c => c.entry === chat[1]);
         if (!known || !places.some(p => p.project === known.project)) continue;
         const to = path.join(chatsDir, path.basename(e.name));
         await save(e, to, 0o600);
@@ -534,9 +564,21 @@ async function importFrom({ file, into, files: unpack = false, password }) {
     };
     const chats = [];
     const logs = path.join(IMPORTED, 'logs.json');
-    for (const c of about.chats) {
-      const f = texts[`${c.tool}-${c.id}`];
+    // Those that go by their account come last, so the other copy keeps its id.
+    const plainName = c => c.entry === `${c.tool}-${c.id}`;
+    for (const { entry, account, ...c } of [...about.chats].sort((a, b) => plainName(b) - plainName(a))) {
+      let f = texts[entry];
       if (!f) continue;
+      const ai = c.tool;
+      c.tool = chosen[ai] || account || ai;
+      if (chosen[ai]) delete c.away; // you said where it goes
+      // Search finds notes by the account in their name.
+      if (entry !== `${c.tool}-${c.id}`) {
+        let to;
+        for (let n = 1; !to || fs.existsSync(to); n++) to = path.join(chatsDir, `${c.tool}-${c.id}${n > 1 ? `-${n}` : ''}.md`);
+        for (const end of ['md', 'jsonl', 'db']) if (fs.existsSync(f.replace(/md$/, end))) fs.renameSync(f.replace(/md$/, end), to.replace(/md$/, end));
+        f = to;
+      }
       const place = places.find(p => p.project === c.project);
       const { folder } = place;
       const root = rootOf(place);
@@ -553,7 +595,7 @@ async function importFrom({ file, into, files: unpack = false, password }) {
       const back = fs.existsSync(log) && restore({ ...c, log, db, folder, map: mapper(root) });
       fs.rmSync(db, { force: true });
       if (back) {
-        restored.push(...(back.made || [c.tool === 'grok' ? path.dirname(back.file) : back.file]));
+        restored.push(...(back.made || [ai === 'grok' ? path.dirname(back.file) : back.file]));
         if (c.at) fs.utimesSync(back.file, new Date(c.at), new Date(c.at));
         if (back.counted) fs.writeFileSync(logs, JSON.stringify({ ...readJson(logs, {}), [back.file]: back.counted }), { mode: 0o600 });
         fs.rmSync(log); // the tool has the chat itself now

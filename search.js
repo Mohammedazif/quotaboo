@@ -5,6 +5,8 @@
 const fs = require('fs');
 const path = require('path');
 const { DIRS, walk, readJson, dayTime, chatNames } = require('./collector.js');
+const accounts = require('./accounts.js');
+const { aiOf } = accounts;
 const antigravity = require('./antigravity.js');
 const grokFiles = require('./grok.js');
 const { readChat, writeNotes, hide } = require('./handoff.js');
@@ -15,15 +17,21 @@ const DELETE_DAYS = 30; // Claude Code's own default
 const KEEP_AFTER = 7; // days before that, when notes are made
 const time = f => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
 
-// Every main chat on this computer, latest first. The chats of subagents are left out.
+// Every main chat on this computer, latest first. The chats of subagents are left out. tool: the account it is in.
 function allChats() {
   const from = (tool, files, id) => files.map(file => ({ tool, file, id: id(file), at: time(file) }));
-  return [
-    ...from('claude', walk(path.join(DIRS.claude, 'projects'), n => n.endsWith('.jsonl')).filter(f => !f.split(path.sep).includes('subagents')), f => path.basename(f, '.jsonl')),
-    ...from('codex', ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(DIRS.codex, d), n => n.endsWith('.jsonl'))), f => path.basename(f, '.jsonl').slice(-36)),
-    ...from('grok', [...grokFiles.logs().values()].filter(f => !grokFiles.isSubagent(path.dirname(f))), grokFiles.idOf),
-    ...from('antigravity', antigravity.transcripts().map(c => c.file), antigravity.idOf),
-  ].sort((a, b) => b.at - a.at);
+  const isLog = n => n.endsWith('.jsonl');
+  const logs = {
+    claude: ({ key, home }) => from(key, walk(path.join(home, 'projects'), isLog).filter(f => !path.relative(home, f).split(path.sep).includes('subagents')), f => path.basename(f, '.jsonl')),
+    codex: ({ key, home }) => from(key, ['sessions', 'archived_sessions'].flatMap(d => walk(path.join(home, d), isLog)), f => path.basename(f, '.jsonl').slice(-36)),
+    grok: ({ key, home }) => from(key, [...grokFiles.of(home).logs().values()].filter(f => !grokFiles.isSubagent(path.dirname(f))), grokFiles.idOf),
+    antigravity: () => from('antigravity', antigravity.transcripts().map(c => c.file), antigravity.idOf),
+  };
+  const all = accounts.list();
+  // Accounts can share one folder of chats through a link. Those are the first account's.
+  const seen = new Set();
+  const once = c => { let at = c.file; try { at = fs.realpathSync(at); } catch { /* just deleted */ } return !seen.has(at) && seen.add(at); };
+  return all.flatMap(a => { const found = logs[a.ai](a); return all.filter(x => x.ai === a.ai).length > 1 ? found.filter(once) : found; }).sort((a, b) => b.at - a.at);
 }
 
 function snippet(text, words) {
@@ -63,7 +71,8 @@ function search(query, tool = null, max = 50, onFound = () => {}) {
   }
   // Notes of chats that are gone by now, or were imported.
   for (const f of [...walk(IMPORTED, n => n.endsWith('.md')), ...walk(KEPT, n => n.endsWith('.md'))]) {
-    const [, from, id] = /^(claude|codex|grok|antigravity)-(.+)\.md$/.exec(path.basename(f)) || [];
+    const [, was, id] = /^((?:claude|codex|grok)(?:-[2-9])?|antigravity)-(.+)\.md$/.exec(path.basename(f)) || [];
+    const from = !was || accounts.find(was) ? was : aiOf(was); // its account was removed
     if (!id || (tool && tool !== from) || seen.has(`${from}-${id}`)) continue;
     seen.add(`${from}-${id}`);
     const text = fs.readFileSync(f, 'utf8');
@@ -75,19 +84,22 @@ function search(query, tool = null, max = 50, onFound = () => {}) {
   return { total: found.length, items: best.sort((a, b) => b.at - a.at) };
 }
 
-// Notes for Claude chats that Claude Code will delete within a week, or sooner if you set it so there.
+// Notes for Claude chats that Claude Code will delete within a week, or sooner if you set it so there. Each account has its
+// own setting for it.
 function keepNotes(now = Date.now()) {
-  const days = readJson(path.join(DIRS.claude, 'settings.json'), {}).cleanupPeriodDays;
-  const limit = Number.isFinite(days) && days > 0 ? days : DELETE_DAYS;
+  const limits = Object.fromEntries(accounts.accountsOf('claude').map(({ key, home }) => {
+    const days = readJson(path.join(home, 'settings.json'), {}).cleanupPeriodDays;
+    return [key, Number.isFinite(days) && days > 0 ? days : DELETE_DAYS];
+  }));
   const names = chatNames();
   let made = 0;
   for (const c of allChats()) {
-    const target = path.join(KEPT, `claude-${c.id}.md`);
-    if (c.tool !== 'claude' || now - c.at < Math.max(0, limit - KEEP_AFTER) * 864e5 || time(target) + 1000 > c.at) /* some disks round the time */ continue;
+    const target = path.join(KEPT, `${c.tool}-${c.id}.md`);
+    if (aiOf(c.tool) !== 'claude' || now - c.at < Math.max(0, limits[c.tool] - KEEP_AFTER) * 864e5 || time(target) + 1000 > c.at) /* some disks round the time */ continue;
     try {
-      const chat = readChat('claude', c.file);
+      const chat = readChat(c.tool, c.file);
       if (!chat.turns.length) continue;
-      writeNotes(target, { tool: 'claude', name: names[c.id] || chat.turns[0].ask.slice(0, 60), log: null, chat, size: 'short' });
+      writeNotes(target, { tool: c.tool, name: names[c.id] || chat.turns[0].ask.slice(0, 60), log: null, chat, size: 'short' });
       fs.utimesSync(target, new Date(c.at), new Date(c.at));
       made++;
     } catch { /* unreadable */ }

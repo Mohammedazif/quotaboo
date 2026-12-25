@@ -8,14 +8,13 @@ const os = require('os');
 const path = require('path');
 const { changeConfig } = require('./settings.js');
 const antigravity = require('./antigravity.js');
+const accounts = require('./accounts.js');
+const { aiOf } = accounts;
 
 const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
 const CONFIG = path.join(DATA, 'config.json');
-const FILES = {
-  claude: path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json'),
-  codex: path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml'),
-  grok: path.join(process.env.GROK_HOME || path.join(os.homedir(), '.grok'), 'config.toml'),
-};
+// tool: the account, everywhere here. Each has its own settings file.
+const fileOf = tool => path.join(accounts.homeOf(tool), aiOf(tool) === 'claude' ? 'settings.json' : 'config.toml');
 const LIMITS = { claude: [100, 1000], codex: [50, 1000], grok: [20, 95], antigravity: [50, 1000] }; // thousands of tokens; Claude Code accepts no less than 100
 const KEY = 'autoCompactWindow';
 const LINE = /^\s*model_auto_compact_token_limit\s*=\s*([\d_]+)/;
@@ -50,42 +49,48 @@ const since = tool => (parse(read(CONFIG)).compactSince || {})[tool] || null;
 // { at: the size chosen here in thousands, or null; now: what the tool is set to, in words }
 function status() {
   const out = {};
-  if (fs.existsSync(path.dirname(FILES.claude))) {
-    const s = parse(read(FILES.claude));
-    const at = before('claude') && Number.isInteger(s[KEY]) ? s[KEY] / 1e3 : null;
-    const groups = new Map();
-    for (const [id, m] of Object.entries(s.modelSettings || {})) if (m && m[KEY] !== undefined && m[KEY] !== at * 1e3) groups.set(m[KEY], [...(groups.get(m[KEY]) || []), modelName(id)]);
-    const own = [...groups].map(([v, names]) => `${size(v)} for ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` and ${names.length - 2} more` : ''}`).join('; ');
-    out.claude = { at, since: since('claude'), now: at ? own && `Except ${own}` : `Now ${[own, s[KEY] ? `${size(s[KEY])} for the rest` : own ? 'about 400K for newer models not listed' : 'automatic, about 400K for newer models'].filter(Boolean).join('; ')}` };
-  }
-  if (fs.existsSync(path.dirname(FILES.codex))) {
-    const lines = (read(FILES.codex) || '').split('\n');
-    const i = topLine(lines);
-    const n = i < 0 ? null : Number(LINE.exec(lines[i])[1].replace(/_/g, ''));
-    out.codex = { at: before('codex') && n ? n / 1e3 : null, since: since('codex'), now: before('codex') && n ? '' : `Now ${n ? size(n) : 'automatic, set by the model'}` };
-  }
-  if (fs.existsSync(path.dirname(FILES.grok))) {
-    const lines = (read(FILES.grok) || '').split('\n');
-    const { at } = grokLines(lines);
-    const n = at < 0 ? null : Number(GROK_LINE.exec(lines[at])[1]);
-    out.grok = { unit: '%', at: before('grok') && n ? n : null, since: since('grok'), now: before('grok') && n ? '' : `Now ${n || 85}% of the model's maximum` };
+  for (const { key, ai, home } of accounts.list()) {
+    if (ai !== 'antigravity' && fs.existsSync(home)) out[key] = statusOf[ai](key);
   }
   if (antigravity.installed()) out.antigravity = { at: variable() ? parseInt(variable(), 10) : null, since: since('antigravity'), now: 'Only for agy in a terminal, not the side panel' };
   return out;
 }
+const statusOf = {
+  claude(tool) {
+    const s = parse(read(fileOf(tool)));
+    const at = before(tool) && Number.isInteger(s[KEY]) ? s[KEY] / 1e3 : null;
+    const groups = new Map();
+    for (const [id, m] of Object.entries(s.modelSettings || {})) if (m && m[KEY] !== undefined && m[KEY] !== at * 1e3) groups.set(m[KEY], [...(groups.get(m[KEY]) || []), modelName(id)]);
+    const own = [...groups].map(([v, names]) => `${size(v)} for ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` and ${names.length - 2} more` : ''}`).join('; ');
+    return { at, since: since(tool), now: at ? own && `Except ${own}` : `Now ${[own, s[KEY] ? `${size(s[KEY])} for the rest` : own ? 'about 400K for newer models not listed' : 'automatic, about 400K for newer models'].filter(Boolean).join('; ')}` };
+  },
+  codex(tool) {
+    const lines = (read(fileOf(tool)) || '').split('\n');
+    const i = topLine(lines);
+    const n = i < 0 ? null : Number(LINE.exec(lines[i])[1].replace(/_/g, ''));
+    return { at: before(tool) && n ? n / 1e3 : null, since: since(tool), now: before(tool) && n ? '' : `Now ${n ? size(n) : 'automatic, set by the model'}` };
+  },
+  grok(tool) {
+    const lines = (read(fileOf(tool)) || '').split('\n');
+    const { at } = grokLines(lines);
+    const n = at < 0 ? null : Number(GROK_LINE.exec(lines[at])[1]);
+    return { unit: '%', at: before(tool) && n ? n : null, since: since(tool), now: before(tool) && n ? '' : `Now ${n || 85}% of the model's maximum` };
+  },
+};
 
 function backup(tool) {
-  const text = read(FILES[tool]);
+  const text = read(fileOf(tool));
   if (text === null) return;
-  const name = path.basename(FILES[tool]).replace(/(\.\w+)$/, `-${new Date().toISOString().replace(/[:.]/g, '-')}$1`);
+  const name = path.basename(fileOf(tool)).replace(/(\.\w+)$/, `-${new Date().toISOString().replace(/[:.]/g, '-')}$1`);
   fs.mkdirSync(DATA, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(DATA, `${tool}-${name}`), text, { mode: 0o600 });
 }
 
 // Sets the size in thousands of tokens, or with null puts back what was there before.
 function setCompact(tool, value) {
-  if (!LIMITS[tool]) throw new Error('Unknown tool');
-  const [min, max] = LIMITS[tool];
+  const ai = aiOf(tool);
+  if (!Object.hasOwn(LIMITS, ai) || !accounts.find(tool)) throw new Error('Unknown tool');
+  const [min, max] = LIMITS[ai];
   if (value !== null && !(Number.isInteger(value) && value >= min && value <= max)) throw new Error(`Enter ${min} to ${max}`);
   if (tool === 'antigravity') {
     changeConfig(CONFIG, c => {
@@ -98,11 +103,12 @@ function setCompact(tool, value) {
   }
   const old = before(tool);
   if (value === null && !old) return;
-  const text = read(FILES[tool]);
+  const file = fileOf(tool);
+  const text = read(file);
   const n = value * 1e3;
   let save;
   let after;
-  if (tool === 'claude') {
+  if (ai === 'claude') {
     let s;
     try { s = JSON.parse(text || '{}'); } catch { throw new Error('Claude Code\'s settings file could not be read, left as it is'); }
     const models = s.modelSettings || {};
@@ -120,7 +126,7 @@ function setCompact(tool, value) {
       s[KEY] = n;
     }
     after = `${JSON.stringify(s, null, 2)}\n`;
-  } else if (tool === 'grok') {
+  } else if (ai === 'grok') {
     const lines = (text || '').split('\n');
     const { table, at } = grokLines(lines);
     if (value === null) {
@@ -147,7 +153,7 @@ function setCompact(tool, value) {
   if (!old) backup(tool);
   // What to put back is saved first, so it can't be lost.
   if (save) changeConfig(CONFIG, c => { c.compactBefore = { ...c.compactBefore, [tool]: save }; c.compactSince = { [tool]: Date.now(), ...c.compactSince }; });
-  fs.writeFileSync(FILES[tool], after);
+  fs.writeFileSync(file, after);
   if (value === null) changeConfig(CONFIG, c => { delete c.compactBefore[tool]; if (!Object.keys(c.compactBefore).length) delete c.compactBefore; if (c.compactSince) delete c.compactSince[tool]; if (c.compactSince && !Object.keys(c.compactSince).length) delete c.compactSince; });
 }
 

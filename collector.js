@@ -8,6 +8,9 @@ const path = require('path');
 const readline = require('readline');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
+const activity = require('./activity.js');
+const journal = require('./journal.js');
+const notices = require('./notifications.js');
 const insights = require('./insights.js');
 const { readSettings, folderLimits } = require('./settings.js');
 const compacting = require('./compact.js');
@@ -25,9 +28,11 @@ const DIRS = {
 };
 const APP = '0.1.0'; // keep in step with package.json
 // Tells apart copies of the same version, so one never shows results that another one worded or counted differently.
-const BUILD = require('crypto').createHash('sha256').update(['collector', 'insights', 'compact', 'storage', 'antigravity'].map(f => fs.readFileSync(path.join(__dirname, `${f}.js`), 'utf8')).join('')).digest('hex').slice(0, 12);
-const VERSION = 6;
-const STATE = 'state-6.json';
+const BUILD = require('crypto').createHash('sha256').update(['collector', 'insights', 'compact', 'storage', 'antigravity', 'activity', 'settings', 'journal', 'notifications'].map(f => fs.readFileSync(path.join(__dirname, `${f}.js`), 'utf8')).join('')).digest('hex').slice(0, 12);
+const VERSION = 7;
+// How far each log was read. An older version, still running in a window that wasn't reloaded, has a file of its own: it
+// would move this one on without counting what the chats did.
+const STATE = 'state-7.json';
 // The last result, which the add-ons read too. Its name gets a new number when older versions, still running in windows
 // that weren't reloaded, would write something else there.
 const LATEST = path.join(DIRS.data, 'latest-2.json');
@@ -113,14 +118,34 @@ function add(st, ts, source, model, folder, input, cached, output) {
 }
 const parse = line => { try { return JSON.parse(line.toString('utf8')); } catch { return null; } };
 
-function claudeLine(st, line) {
+// Pictures are most of a log's size, and nothing here looks at them. Without them a first reading takes half as long.
+function slim(line) {
+  const kept = [];
+  let from = 0;
+  for (let p = 4096; p < line.length; p += 4096) {
+    if (!/^[\w+/]{64}$/.test(line.toString('latin1', p, p + 64))) continue;
+    const [start, end] = [line.lastIndexOf(34, p) + 1, line.indexOf(34, p)];
+    // Text of that length has a space or a backslash somewhere. That also means that both quotes are real ones.
+    if (end < 0 || line.subarray(start, end).includes(32) || line.subarray(start, end).includes(92)) continue;
+    kept.push(line.subarray(from, start));
+    from = p = end;
+  }
+  return from ? Buffer.concat([...kept, line.subarray(from)]) : line;
+}
+
+// lately: whether the log changed in the last 30 days. What happened in a chat before that is no longer shown.
+function claudeLine(st, line, state, lately = true) {
+  const head = line.toString('latin1', 0, 200);
   // The chat's name, which Claude Code writes itself and may update.
   if (line.length < 2000 && line.includes('"aiTitle"')) {
     const d = parse(line);
     if (d && d.type === 'ai-title') { st.name = String(d.aiTitle).slice(0, 120); return; }
   }
-  if (!line.includes('"usage"') || !line.includes('"assistant"')) return;
-  const d = parse(line);
+  if (/^\{"type":"(?!user|assistant|system)/.test(head)) return; // its own notes between the messages
+  const step = lately && !head.includes('"isSidechain":true') && (line.includes('"type":"user"') || line.includes('"turn_duration"'));
+  if (!step && !line.includes('"usage"')) return;
+  const d = parse(slim(line));
+  if (d && !d.isSidechain && lately) activity.event(st, 'claude', d);
   const m = d && d.type === 'assistant' && d.message;
   if (!m || !m.usage || m.model === '<synthetic>') return;
   // One reply is logged once per content block, with the same id and usage each time.
@@ -129,7 +154,7 @@ function claudeLine(st, line) {
   if (st.ids.length > 40) st.ids.shift();
   const u = m.usage;
   const size = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
-  if (!d.isSidechain) st.ctx = size;
+  if (!d.isSidechain) { st.ctx = size; activity.sample(st, size); }
   const weight = insights.weigh(u.input_tokens || 0, u.cache_creation_input_tokens || 0, u.cache_read_input_tokens || 0, u.output_tokens || 0);
   if (!d.isSidechain) insights.noteOwn(st, d.timestamp, weight);
   insights.noteCoach(st, d.timestamp, { tool: 'claude', weight, size, output: u.output_tokens || 0, effort: d.effort, rewritten: d.isSidechain ? 0 : u.cache_creation_input_tokens || 0 });
@@ -152,15 +177,19 @@ function addPeak(state, tool, end, percent) {
   weeks[key] = Math.max(weeks[key] || 0, percent);
 }
 
-function codexLine(st, line, state) {
-  const head = line.subarray(0, 250);
+// What tells how a chat goes. The rest of these logs is long and says nothing about it.
+const CODEX_STEPS = /"type":"(?:task_started|task_complete|turn_aborted|user_message|UserMessage|CommandExecution|FileChange|function_call(?:_output)?|custom_tool_call(?:_output)?)"/;
+function codexLine(st, line, state, lately = true) {
+  const head = line.toString('latin1', 0, 400);
   // Whether a turn is running, for the open sessions list.
   if (head.includes('"task_started"')) st.busy = true;
   else if (head.includes('"task_complete"') || head.includes('"turn_aborted"')) st.busy = false;
-  if (!head.includes('"token_count"') && !head.includes('"turn_context"') && !head.includes('"session_meta"')) return;
-  const d = parse(line);
+  const step = lately && !st.sub && CODEX_STEPS.test(head);
+  if (!step && !/"(?:token_count|turn_context|session_meta)"/.test(head)) return;
+  const d = parse(slim(line));
   const p = d && d.payload;
   if (!p) return;
+  if (step) activity.event(st, 'codex', d);
   if (p.cwd && (d.type === 'turn_context' || !st.cwd)) st.cwd = p.cwd;
   if (d.type === 'session_meta') {
     if (p.source && typeof p.source === 'object') st.sub = true;
@@ -183,6 +212,7 @@ function codexLine(st, line, state) {
     if (!i || i.total_token_usage.total_tokens === st.total) return;
     st.total = i.total_token_usage.total_tokens;
     const u = i.last_token_usage;
+    activity.sample(st, u.input_tokens);
     const cached = u.cached_input_tokens || 0;
     add(st, d.timestamp, st.source || 'cli', st.model, st.cwd, u.input_tokens - cached, cached, u.output_tokens);
     const weight = insights.weigh(u.input_tokens - cached, 0, cached, u.output_tokens);
@@ -202,13 +232,14 @@ async function scanLogs(state, tool, files, keyOf, onLine) {
   const imported = readJson(path.join(DIRS.data, 'imported', 'logs.json'), {});
   for (const file of files) {
     if (Date.now() - paused > 100) { await new Promise(r => setImmediate(r)); paused = Date.now(); }
-    let size;
-    try { size = fs.statSync(file).size; } catch { continue; }
+    let size, mtimeMs;
+    try { ({ size, mtimeMs } = fs.statSync(file)); } catch { continue; }
+    const lately = Date.now() - mtimeMs < 30 * 864e5;
     const key = `${tool}:${keyOf(file)}`;
     let st = state.files[key];
     if (!st || size < st.offset) st = { offset: 0, rows: {}, ids: [], ...(imported[file] && size >= imported[file].offset ? imported[file] : {}) };
     if (size > st.offset) {
-      try { st.offset = readLines(file, st.offset, l => onLine(st, l, state)); } catch { continue; }
+      try { st.offset = readLines(file, st.offset, l => onLine(st, l, state, lately)); } catch { continue; }
     }
     insights.prune(st);
     state.files[key] = st;
@@ -217,15 +248,16 @@ async function scanLogs(state, tool, files, keyOf, onLine) {
 
 // One line per step. Replies carry their own tokens, with cached input counted apart.
 function antigravityLine(st, line, source) {
-  if (!line.includes('"output_tokens"')) return;
   const d = parse(line);
-  if (!d || d.source !== 'MODEL' || !(d.step_index > (st.step ?? -1))) return;
+  if (d && !st.sub && d.step_index > (st.step ?? -1)) activity.event(st, 'antigravity', d);
+  if (!d || !line.includes('"output_tokens"') || d.source !== 'MODEL' || !(d.step_index > (st.step ?? -1))) return;
   st.step = d.step_index;
   const [input, cached, output] = [d.input_tokens || 0, d.cache_read_tokens || 0, d.output_tokens || 0];
   const effort = (/-(low|medium|high|xhigh)$/.exec(d.model || '') || [])[1];
   const size = input + cached;
   const weight = insights.weigh(input, 0, cached, output);
   st.ctx = size;
+  activity.sample(st, size);
   if (!st.sub) insights.noteOwn(st, d.created_at, weight);
   // Its compacting size can only be set for chats in a terminal, so nothing could be saved in the others.
   insights.noteCoach(st, d.created_at, { tool: 'antigravity', weight, size: source === 'cli' ? size : 0, output, effort, rewritten: st.sub ? 0 : input });
@@ -241,13 +273,14 @@ function scanAntigravity(state) {
     const key = `antigravity:${c.id}`;
     const { name, cwd, sub } = about[c.id] || {};
     let st = state.files[key];
-    let size;
-    try { size = fs.statSync(c.file).size; } catch { continue; }
+    let size, mtimeMs;
+    try { ({ size, mtimeMs } = fs.statSync(c.file)); } catch { continue; }
     // The folder is written a little after the first reply, so such a chat is read again once it is known.
     if (!st || size < st.offset || (cwd && !st.cwd)) st = { offset: 0, rows: {}, ids: [], cwd: cwd || '', sub: Boolean(sub), ...(imported[c.file] && size >= imported[c.file].offset ? imported[c.file] : {}) };
     if (name) st.name = name;
     if (size > st.offset) {
       try { st.offset = readLines(c.file, st.offset, l => antigravityLine(st, l, c.root === 'antigravity-cli' ? 'cli' : 'extension')); } catch { continue; }
+      activity.written(st, mtimeMs);
     }
     insights.prune(st);
     state.files[key] = st;
@@ -260,10 +293,11 @@ function grokChat(d, dir, mtime) {
   const st = { mtime, rows: {}, detail: true };
   const about = readJson(path.join(dir, 'summary.json'), {});
   const { cwd } = about.info || {};
+  if (cwd) st.cwd = cwd;
   if (about.session_kind === 'subagent') st.sub = true;
   const max = about.context_window || readJson(path.join(dir, 'signals.json'), {}).contextWindowTokens;
   if (max) st.ctxMax = max;
-  let starts = null;
+  let turns = null;
   let before = 0; // the average size of the last turn
   for (const t of [...(d.turns || [])].sort((a, b) => Date.parse(a.endedAt) - Date.parse(b.endedAt))) {
     const at = t.endedAt || d.updatedAt;
@@ -277,12 +311,15 @@ function grokChat(d, dir, mtime) {
     }
     const replies = Math.max(1, t.modelCalls || 0);
     const size = (input + cached) / replies;
+    activity.sample(st, size);
     const weight = insights.weigh(input, 0, cached, output);
     const effort = about.reasoning_effort;
     // A turn can take hours itself, so only a gap before it began is a break.
     const gap = before > 50e3 && Date.parse(at) - st.at > 3600e3;
-    if (gap) starts = starts || grokStarts(dir);
-    const began = gap && starts.filter(s => s <= Date.parse(at)).pop();
+    if (gap || (!st.sub && Date.now() - Date.parse(at) < 30 * 864e5)) turns = turns || grokTurns(dir);
+    const turn = (turns || []).filter(x => x.start <= Date.parse(at)).pop();
+    const began = gap && turn && turn.start;
+    if (turn && turn.done && !st.sub) activity.duration(st, t.primaryModelId || (models[0] || [])[0], Date.parse(at), turn.start);
     if (!st.sub) insights.noteOwn(st, at, weight, replies);
     insights.noteCoach(st, at, { tool: 'grok', weight, size, output, effort, replies, rewritten: began ? Math.min(input, before) : 0, ...(began ? { began: new Date(began).toISOString() } : {}) });
     insights.note(st, at, cwd, weight, { size: insights.sizeOf(size), effort: effort || 'not recorded', source: st.sub ? 'Subagents' : 'Your chats',
@@ -292,21 +329,50 @@ function grokChat(d, dir, mtime) {
   insights.prune(st);
   return st;
 }
-function grokStarts(dir) {
+// When each turn began, and whether it was finished rather than stopped.
+function grokTurns(dir) {
   const out = [];
-  try { readLines(path.join(dir, 'events.jsonl'), 0, l => { if (l.includes('"turn_started"')) { const e = parse(l); if (e) out.push(Date.parse(e.ts)); } }); } catch { /* none kept */ }
-  return out.sort((a, b) => a - b);
+  try {
+    readLines(path.join(dir, 'events.jsonl'), 0, l => {
+      const e = l.includes('"turn_') && parse(l);
+      if (e && e.type === 'turn_started') out.push({ start: Date.parse(e.ts), done: false });
+      if (e && e.type === 'turn_ended' && out.length) out[out.length - 1].done = e.outcome === 'completed';
+    });
+  } catch { /* none kept */ }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+// Reads what was added to one of a chat's other logs. `st.read` holds how far each has been read.
+function follow(st, file, onLine) {
+  const read = st.read = st.read || {};
+  const name = path.basename(file);
+  try {
+    const { size, mtimeMs } = fs.statSync(file);
+    if (Date.now() - mtimeMs > 30 * 864e5) return;
+    if (size < read[name]) read[name] = size; // shortened by compacting or going back: what is left was read before
+    if (size > (read[name] || 0)) read[name] = readLines(file, read[name] || 0, onLine);
+  } catch { /* not every chat has it */ }
 }
 
 function scanGrok(state) {
-  for (const file of walk(path.join(DIRS.grok, 'sessions'), n => n === 'usage.json')) {
-    let mtime;
-    try { mtime = fs.statSync(file).mtimeMs; } catch { continue; }
-    const key = `grok:${path.basename(path.dirname(file))}`;
-    if (state.files[key] && state.files[key].mtime === mtime && state.files[key].detail) continue;
-    const d = readJson(file, null);
-    if (!d) continue;
-    state.files[key] = grokChat(d, path.dirname(file), mtime);
+  const chats = new Set(walk(path.join(DIRS.grok, 'sessions'), n => n === 'usage.json' || n === 'events.jsonl').map(f => path.dirname(f)));
+  for (const dir of chats) {
+    const file = path.join(dir, 'usage.json');
+    let mtime = 0; // a new chat has no usage until its first reply is done
+    try { mtime = fs.statSync(file).mtimeMs; } catch { /* not yet */ }
+    const key = `grok:${path.basename(dir)}`;
+    let st = state.files[key];
+    if (!st || !st.detail || (mtime && st.mtime !== mtime)) {
+      const d = mtime ? readJson(file, null) : {};
+      if (!d) continue;
+      const { activity: known, read, calls } = st || {};
+      st = state.files[key] = { ...grokChat(d, dir, mtime), activity: known, read, calls };
+    }
+    if (st.sub) continue;
+    st.cwd = st.cwd || Object.keys(st.last || {})[0];
+    // Nearly all events only say that the reply goes on. The history needs the times of the others, so it comes second.
+    follow(st, path.join(dir, 'events.jsonl'), l => { if (!l.includes('"phase_changed"')) activity.event(st, 'grok', parse(l)); });
+    follow(st, path.join(dir, 'chat_history.jsonl'), l => activity.history(st, parse(slim(l))));
   }
   // Grok writes its plan limit to its own log whenever it checks it.
   const log = path.join(DIRS.grok, 'logs', 'unified.jsonl');
@@ -708,7 +774,7 @@ function notifyOnce(id, title, body, urgency = 'critical') {
   try { fs.closeSync(fs.openSync(mark, 'wx')); } catch { return; } // already sent
   // The logo sits in media/ for VS Code and beside this file for the desktop add-ons.
   const logo = () => [path.join(__dirname, 'media', 'logo.png'), path.join(__dirname, 'icon.png')].find(f => fs.existsSync(f)) || 'appointment-soon';
-  notify(title, body, { urgency, logo: logo() }, err => {
+  notify(title, body, { id, urgency, logo: logo() }, err => {
     if (err) fs.rmSync(mark, { force: true }); // try again next time
   });
 }
@@ -862,17 +928,21 @@ function applyFolderLimits(folders, tools, state) {
 
 // Antigravity's add-on is never asked about approvals, because an answer would count as yours. Its own records tell instead.
 function alertWaiting(sessions) {
-  for (const s of sessions) if (s.waiting && settings.ask && Date.now() - s.waiting > 10e3) notifyOnce(`ask-${s.tool}-${s.id}-${s.waiting}`, `${NAMES[s.tool]} needs your input`, `${s.name} (${s.folder})`);
+  for (const s of sessions) if (s.tool === 'antigravity' && s.waiting && settings.ask && Date.now() - s.waiting > 10e3) notifyOnce(`ask-${s.tool}-${s.id}-${s.waiting}`, `${NAMES[s.tool]} needs your input`, `${s.name} (${s.folder})`);
 }
 
 // Buddy for every choice of AIs, like "claude+grok", because each display shows its own. The widget and panel load him from a file.
-function drawBuddy(tools) {
+function drawBuddy(tools, sessions = [], party = null) {
   const live = Object.keys(tools).filter(id => tools[id].installed && !tools[id].dormant);
   const dir = path.join(DIRS.data, 'buddy');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const used = new Set();
   const make = ids => {
     const m = insights.mood(ids.map(id => tools[id]), settings.warnAt);
+    const active = sessions.filter(s => ids.includes(s.tool));
+    if (party && ids.some(id => tools[id].name === party.name) && Date.now() - party.at < 600000) m.mood = 'celebrating';
+    else if (active.some(s => s.waiting)) m.mood = 'waiting';
+    else if (m.mood === 'happy' && active.some(s => s.busy)) m.mood = 'working';
     const svg = insights.buddySvg(m);
     // The name changes with the picture, because the desktop caches pictures by name.
     const file = path.join(dir, `${crypto.createHash('sha1').update(svg).digest('hex').slice(0, 12)}.svg`);
@@ -897,11 +967,13 @@ function aged(r, now = Date.now()) {
   }
   if (now - Date.parse(r.generatedAt) > ACTIVE_MS) {
     r.move = null;
-    for (const s of r.sessions) Object.assign(s, { busy: false, waiting: undefined });
+    for (const s of r.sessions) Object.assign(s, { busy: false, waiting: undefined, started: null, stall: undefined, action: 'Idle' });
+    for (const t of Object.values(r.tools)) for (const l of t.limits) delete l.unusual;
+    if (r.analysis) r.analysis.conflicts = [];
     for (const f of r.folders) for (const o of [f, ...Object.values(f.by)]) if (o.activeTools) o.activeTools = [];
     markWorking(r.folders, []);
   }
-  return Object.assign(r, { left: whatIsLeft(r.tools), buddy: drawBuddy(r.tools) });
+  return Object.assign(r, { left: whatIsLeft(r.tools), buddy: drawBuddy(r.tools, r.sessions, r.party) });
 }
 
 function limitWeeks(tools, fromLogs, seen) {
@@ -951,8 +1023,7 @@ function chatNames(state = readJson(path.join(DIRS.data, STATE), { files: {} }))
 }
 
 // The chats that took the largest part of this week's limit, and each open chat's own part.
-function costs(tools, sessions, state) {
-  const names = chatNames(state);
+function costs(tools, sessions, state, names) {
   const cache = new Map();
   const out = {};
   for (const [id, t] of Object.entries(tools)) {
@@ -998,33 +1069,62 @@ function openSessions(state, gemini = {}) {
   const out = [];
   // A chat can move on to another folder than the one it was started in: `at` is where it is now.
   const newest = st => Object.entries((st && st.last) || {}).reduce((a, b) => (b[1] > a[1] ? b : a), [null, 0])[0];
-  const push = (id, tool, name, cwd, busy, last, st, pid) => out.push({
-    id, tool, pid, name: name || 'Untitled', folder: path.basename(projectOf(cwd || HOME, cache)), path: cwd, at: projectOf(newest(st) || cwd || HOME, cache), busy: Boolean(busy), last: last || 0, lastLabel: last ? dayTime(last) : '',
-    context: (st && st.ctx) || 0, contextMax: (st && st.ctxMax) || 0,
-  });
+  // From the add-on: when you sent the last message, until its reply is done, and when the AI last asked you something.
+  const noted = id => {
+    const file = path.join(DIRS.data, 'turns', /^[\w-]+$/.test(id) ? id : 'none');
+    let [sent, asked] = [0, 0];
+    try { sent = Number(fs.readFileSync(file, 'utf8')); } catch { /* no add-on, or the reply is done */ }
+    try { asked = fs.statSync(`${file}-asked`).mtimeMs; } catch { /* nothing asked */ }
+    return { sent: Date.now() - sent < 6 * 3600e3 ? sent : 0, asked };
+  };
+  // state: what the tool itself says. That decides, because the add-on isn't told when you stop a reply.
+  //   running: a reply has begun and not ended. step: when something last happened in it. waiting: since when it needs you.
+  // After ten silent minutes a reply only counts as running when the add-on still expects its end too. `sure` skips that.
+  const push = (id, tool, name, cwd, { running, step = 0, waiting, sure }, last, st, pid) => {
+    const { sent, asked } = noted(id);
+    if (running && !waiting && asked > Math.max(sent, step)) waiting = asked;
+    out.push({
+      id, tool, pid, name: name || 'Untitled', folder: path.basename(projectOf(cwd || HOME, cache)), path: cwd, at: projectOf(newest(st) || cwd || HOME, cache), last: last || 0, lastLabel: last ? dayTime(last) : '',
+      busy: Boolean(running && !waiting && (sure || sent || Date.now() - Math.max(step, last || 0) < ACTIVE_MS)), started: sent || undefined, waiting: waiting || undefined,
+      context: (st && st.ctx) || 0, contextMax: (st && st.ctxMax) || 0,
+    });
+  };
   const find = (tool, end) => { const k = Object.keys(state.files).find(x => x.startsWith(`${tool}:`) && x.endsWith(end)); return k && state.files[k]; };
   const latest = st => Math.max(0, ...Object.values((st && st.last) || {}));
+  const stepOf = st => (st && st.activity && st.activity.at) || latest(st);
 
   const dir = path.join(DIRS.claude, 'sessions');
   for (const f of walk(dir, n => /^\d+\.json$/.test(n))) {
     const s = readJson(f, null);
     if (!s || !alive(s.pid, s.procStart)) continue;
     const st = find('claude', `/${s.sessionId}.jsonl`);
-    push(s.sessionId, 'claude', s.name, s.cwd, s.status === 'busy', latest(st) || s.updatedAt, st, s.pid);
+    const since = s.statusUpdatedAt || s.updatedAt || 0;
+    push(s.sessionId, 'claude', s.name, s.cwd, { running: s.status === 'busy', step: Math.max(stepOf(st), since), waiting: s.status === 'waiting' && (since || Date.now()), sure: true }, latest(st) || s.updatedAt, st, s.pid);
   }
 
   // Codex keeps a lock on every session it has open. Only Linux shows those, so elsewhere recent use has to do.
-  let held = new Set();
-  try { held = new Set(fs.readFileSync('/proc/locks', 'utf8').split('\n').map(l => (l.trim().split(/\s+/)[5] || '').split(':')[2])); } catch { /* not Linux */ }
+  let held = new Map();
+  try {
+    for (const line of fs.readFileSync('/proc/locks', 'utf8').split('\n')) {
+      const parts = line.trim().split(/\s+/);
+      if (parts[5]) held.set(parts[5].split(':')[2], Number(parts[4]));
+    }
+  } catch { /* not Linux */ }
   const locks = walk(path.join(DIRS.codex, 'thread-writer-locks'), n => /^[0-9a-f].*\.lock$/.test(n)).filter(f => { try { return held.has(String(fs.statSync(f).ino)); } catch { return false; } });
   const open = process.platform === 'linux' ? locks.map(f => path.basename(f, '.lock'))
-    : Object.entries(state.files).filter(([k, st]) => k.startsWith('codex:') && !st.sub && Date.now() - latest(st) < 30 * 60e3).map(([k]) => insights.chatOf(k));
+    : Object.entries(state.files).filter(([k, st]) => k.startsWith('codex:') && !st.sub && Date.now() - Math.max(latest(st), stepOf(st)) < 30 * 60e3).map(([k]) => insights.chatOf(k));
   if (open.length) {
     const names = codexNames();
     for (const id of open) {
       const st = find('codex', `${id}.jsonl`);
       if (!st || st.sub) continue;
-      push(id, 'codex', names[id], st.cwd, st.busy && Date.now() - latest(st) < ACTIVE_MS, latest(st), st);
+      const lock = locks.find(file => path.basename(file, '.lock') === id);
+      let pid;
+      try {
+        const owner = lock && held.get(String(fs.statSync(lock).ino));
+        if (owner > 0 && fs.readlinkSync('/proc/' + owner + '/fd/0').startsWith('/dev/pts/')) pid = owner;
+      } catch { /* a panel has no terminal */ }
+      push(id, 'codex', names[id], st.cwd, { running: st.busy, step: stepOf(st) }, latest(st), st, pid);
     }
   }
 
@@ -1037,8 +1137,10 @@ function openSessions(state, gemini = {}) {
     const about = summary ? readJson(summary, {}) : {};
     const size = summary ? readJson(path.join(path.dirname(summary), 'signals.json'), {}) : {};
     const seen = summary ? lastEvent(path.join(path.dirname(summary), 'events.jsonl')) : null;
-    const busy = Boolean(seen) && !/^turn_ended$/.test(seen.type) && Date.now() - Date.parse(seen.ts) < ACTIVE_MS;
-    push(s.session_id, 'grok', about.generated_title || about.session_summary, s.cwd, busy, latest(st) || Date.parse(s.opened_at),
+    const running = st && st.activity ? Boolean(st.activity.start) : Boolean(seen) && seen.type !== 'turn_ended';
+    const asks = running && seen && (seen.type === 'permission_requested' || (seen.type === 'tool_started' && /^ask_?user/i.test(seen.tool_name)));
+    const step = seen ? Date.parse(seen.ts) : 0;
+    push(s.session_id, 'grok', about.generated_title || about.session_summary, s.cwd, { running, step, waiting: asks && step }, latest(st) || Date.parse(s.opened_at),
       { ctx: size.contextTokensUsed, ctxMax: size.contextWindowTokens, last: st && st.last }, s.pid);
   }
 
@@ -1049,8 +1151,7 @@ function openSessions(state, gemini = {}) {
     const pid = antigravity.held(c.root, c.id);
     if (!st || st.sub || age > 864e5 || !(process.platform === 'linux' ? pid : age < 30 * 60e3)) continue;
     const { busy, waiting } = gemini[c.id] || {};
-    push(c.id, 'antigravity', st.name, st.cwd, busy && !waiting && age < ACTIVE_MS, latest(st), st, antigravity.inTerminal(pid) ? pid : undefined);
-    if (waiting) out[out.length - 1].waiting = waiting;
+    push(c.id, 'antigravity', st.name, st.cwd, { running: busy, step: stepOf(st), waiting }, latest(st), st, antigravity.inTerminal(pid) ? pid : undefined);
   }
   return out.sort((a, b) => Boolean(b.waiting) - Boolean(a.waiting) || b.busy - a.busy || b.last - a.last);
 }
@@ -1079,6 +1180,7 @@ function finish(tools, state) {
   const worth = history.worth = history.worth || {};
   const due = [];
   for (const t of Object.values(tools)) {
+    t.reserve = settings['reserve' + t.name];
     t.free = /^free/i.test(t.plan || '');
     for (const l of t.limits) l.name = limitName(l), l.short = !l.main ? null : KINDS[l.label] ? KINDS[l.label][0] : l.label;
     t.period = t.limits.some(l => l.short === 'mo') && !t.limits.some(l => l.short === 'wk') ? 'month' : 'week';
@@ -1087,22 +1189,40 @@ function finish(tools, state) {
     t.extras = t.extras.filter(x => !x.key || !isDismissed(x.key));
     for (const x of t.extras) if (x.key) remind(t.name, x);
     const at = Date.parse(t.limitsAt);
+    const local = t.all.input + t.all.cached + t.all.output;
+    const replying = Object.entries(state.files).some(([k, st]) => k.startsWith(`${id}:`) && st.activity && st.activity.start && Date.now() - st.activity.at < 30 * 60e3);
     // How serious each limit is. Every display uses this, so they always agree.
     for (const l of t.limits) l.level = l.expired ? null : l.percent >= settings.urgentAt ? 'urgent' : l.percent >= settings.warnAt ? 'high' : null;
     announceBack(id, t, history);
     for (const l of t.limits) {
       l.resetLabel = l.resetsAt ? dayTime(l.resetsAt) : l.resetText || null;
       l.resetShort = l.resetsAt ? shortTime(l.resetsAt) : l.resetLabel;
-      if (l.expired) continue;
       const plan = `${id}|${(t.plan || '').toLowerCase()}|${l.label}`; // another plan, another size
       const seen = l.short && (worth[plan] = worth[plan] || {});
+      if (l.expired) { // full again, but not read since: only its pace is still known
+        if (l.short) insights.lasting(l, null, {}, pace(id), seen);
+        continue;
+      }
       if (l.idle || !l.resetsAt || !l.minutes) {
         if (l.short && !l.percent) l.lasts = insights.lasting(l, null, {}, pace(id), seen);
         continue;
       }
       const key = `${id}:${l.label}`;
       const before = history[key] && { ...history[key] };
+      const unusual = l.short && settings.unusual && activity.anomaly(before, l, at, local, plan, replying);
       const h = track(history, key, l, at);
+      // Only with a new reading: tokens used since the last one belong to the next.
+      if (h.at === at && (!before || before.at !== at)) {
+        if (h.plan !== plan || h.from === at) delete h.surge;
+        Object.assign(h, { local, plan });
+      }
+      if (unusual) {
+        h.surge = { at, text: unusual };
+        notifyOnce('surge-' + id + '-' + at, t.name + ' usage changed quickly', unusual, 'normal');
+      }
+      if (settings.unusual && h.surge && Date.now() - h.surge.at < 30 * 60000) l.unusual = h.surge.text;
+      if (l.short && t.reserve && (l.exact ?? l.percent) >= 100 - t.reserve)
+        notifyOnce('reserve-' + id + '-' + h.resetsAt + '-' + h.from + '-' + t.reserve, t.name + ' reserve reached', 'You set aside ' + t.reserve + '% of your ' + l.name.toLowerCase() + '.', 'normal');
       l.forecast = forecast(l, at, h);
       if (l.short) l.lasts = insights.lasting(l, h, hours[id] || {}, pace(id), seen);
       if (isLong(l)) {
@@ -1142,7 +1262,7 @@ async function collect({ force = false, showProgress = false } = {}) {
   let state = readJson(stateFile, null);
   if (!state || state.version !== VERSION) state = null;
   // Older versions kept less detail. Logs are read again; totals from logs deleted since then are carried over.
-  const old = state ? null : ['state-5.json', 'state-4.json', 'state-3.json', 'state-2.json', 'state.json'].map(f => readJson(path.join(DIRS.data, f), null)).find(Boolean);
+  const old = state ? null : ['state-6.json', 'state-5.json', 'state-4.json', 'state-3.json', 'state-2.json', 'state.json'].map(f => readJson(path.join(DIRS.data, f), null)).find(Boolean);
   state = state || { version: VERSION, files: {} };
   const claudePending = fs.existsSync(DIRS.claude) ? cachedCheck('claude', force, checkClaude) : null;
   // Only for tools that are in use.
@@ -1167,7 +1287,9 @@ async function collect({ force = false, showProgress = false } = {}) {
   if (old && old.files) {
     for (const [k, st] of Object.entries(old.files)) if (!state.files[k]) state.files[k] = st;
     for (const k of ['codexLimits', 'grokLimits']) if (!state[k] && old[k]) state[k] = old[k];
+    for (const [tool, weeks] of Object.entries(old.peaks || {})) for (const [end, percent] of Object.entries(weeks)) addPeak(state, tool, Number(end), percent);
   }
+  for (const st of Object.values(state.files)) activity.prune(st);
   writeJson(stateFile, state);
 
   const tools = {};
@@ -1237,7 +1359,15 @@ async function collect({ force = false, showProgress = false } = {}) {
   markWorking(folders, sessions);
   markLongChats(sessions);
   alertWaiting(sessions);
-  const weeks = costs(tools, sessions, state);
+  const names = chatNames(state);
+  const weeks = costs(tools, sessions, state, names);
+  const { origins, ...analysis } = activity.report(state.files, sessions, names, settings);
+  if (settings.sessionAlerts) {
+    for (const c of analysis.conflicts) notifyOnce('overlap-' + c.key + '-' + Math.floor(now / 3600e3), 'Possible edit conflict', 'Two active chats recently edited ' + c.file + '.', 'normal');
+    for (const s of sessions) if (s.stall) notifyOnce('stall-' + s.tool + '-' + s.id.replace(/[^\w-]/g, '') + '-' + (s.started || dayOf(now)), s.stall, NAMES[s.tool] + ' · ' + s.name, 'normal');
+  }
+  const timeline = journal.timeline(origins);
+  const recovery = journal.checkpoints(sessions, settings.recovery);
   const tipList = insights.tips(state.files, tools, autoCompact).filter(t => !(config.hiddenTips || []).includes(t.id));
   weeklyTip(tipList);
   for (const [id, t] of Object.entries(tools)) {
@@ -1251,7 +1381,8 @@ async function collect({ force = false, showProgress = false } = {}) {
   const hooks = { claude: hooked('claude'), codex: hooked('codex'), grok: hooked('grok'), antigravity: hooked('antigravity') };
   const result = {
     app: APP, build: BUILD, hiddenTips: (config.hiddenTips || []).length, generatedAt: new Date().toISOString(), updatedLabel: dayTime(now), tools, folders, limitWeeks,
-    left: whatIsLeft(tools), sessions, company: { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI', antigravity: 'Google' }, party: settings.party ? party : null, buddy: drawBuddy(tools),
+    left: whatIsLeft(tools), sessions, company: { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI', antigravity: 'Google' }, party: settings.party ? party : null, buddy: drawBuddy(tools, sessions, settings.party && party),
+    timeline, recovery, analysis, notifications: notices.history(),
     costs: weeks, tips: tipList, move, setup: { done: Boolean(config.setupDone || hooks.claude || hooks.codex || hooks.grok || hooks.antigravity), ...hooks },
     settings, storage: first ? null : storage(Object.fromEntries(Object.entries(tools).map(([id, t]) => [id, t.bin])), force), autoCompact, folderLimits: Object.entries(folderLimits(config)).flatMap(([p, by]) => Object.entries(by).filter(([id]) => tools[id]).map(([id, l]) => {
       const f = folders.find(x => x.path === p);
@@ -1262,7 +1393,7 @@ async function collect({ force = false, showProgress = false } = {}) {
   return result;
 }
 
-module.exports = { STATE, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv, claudeWindow, limitName, markWorking, aged, scanLogs };
+module.exports = { slim, STATE, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv, claudeWindow, limitName, markWorking, aged, scanLogs };
 if (require.main === module) {
   const has = f => process.argv.includes(f);
   const kept = readJson(LATEST, null);

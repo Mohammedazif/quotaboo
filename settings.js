@@ -7,6 +7,15 @@ const on = { value: true };
 const number = (value, min, max) => ({ value, min, max });
 const perDay = { ...number(null, 1, 100), optional: true }; // percent of the week, or null for automatic
 const SETTINGS = {
+  ...Object.fromEntries(['cardOrder', 'closedCards'].map(key => [key, { value: '', valid: v => typeof v === 'string' && v.length <= 140 && (!v || v.split(',').every(id => ['limits', 'attention', 'claude', 'codex', 'grok', 'antigravity', 'coach', 'working'].includes(id))) }])),
+  privacy: { value: false }, recovery: { value: false }, unusual: { value: false }, sessionAlerts: on, stallMinutes: number(20, 2, 240),
+  quiet: { value: false }, quietStart: number(22, 0, 23), quietEnd: number(8, 0, 23), snoozeUntil: number(0, 0, Number.MAX_SAFE_INTEGER),
+  currency: { value: 'USD', valid: v => typeof v === 'string' && /^[A-Z]{3}$/.test(v), hint: 'Use a three-letter currency code, like USD' },
+  ...Object.fromEntries(['Claude', 'Codex', 'Grok', 'Antigravity'].flatMap(name => [
+    ['reserve' + name, number(0, 0, 99)], ['block' + name, { value: false }],
+    ['price' + name, { ...number(null, 0, 1e7), valid: v => v === null || (Number.isFinite(v) && v >= 0 && v <= 1e7) }],
+    ['renew' + name, { value: '', valid: v => v === '' || (typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v) && Number.isFinite(Date.parse(v)) && new Date(v).toISOString().startsWith(v)), hint: 'Enter a date, like 2027-01-28' }],
+  ])),
   limits: on, warnAt: number(80, 1, 99), urgentAt: number(95, 2, 100),
   budget: on, budgetClaude: perDay, budgetCodex: perDay, budgetGrok: perDay, budgetAntigravity: perDay,
   longChat: on, longChatAt: number(200, 20, 2000), // thousands of tokens
@@ -21,7 +30,8 @@ const SETTINGS = {
 
 function valid(key, v) {
   const s = SETTINGS[key];
-  if (!s) return false;
+  if (!Object.hasOwn(SETTINGS, key)) return false;
+  if (s.valid) return s.valid(v);
   if (s.options) return s.options.includes(v);
   if (typeof s.value === 'boolean') return typeof v === 'boolean';
   return (v === null && Boolean(s.optional)) || (Number.isInteger(v) && v >= s.min && v <= s.max);
@@ -40,8 +50,8 @@ const folderLimits = config => Object.fromEntries(Object.entries((config && conf
 // Why a new value can't be saved, or null when it can.
 function problem(config, key, v) {
   const s = SETTINGS[key];
-  if (!s) return 'Unknown setting';
-  if (!valid(key, v)) return s.min !== undefined ? `Enter ${s.min} to ${s.max}` : 'That choice is not available';
+  if (!Object.hasOwn(SETTINGS, key)) return 'Unknown setting';
+  if (!valid(key, v)) return s.hint || (s.min !== undefined ? `Enter ${s.min} to ${s.max}` : 'That choice is not available');
   const now = { ...readSettings(config), [key]: v };
   if ((key === 'warnAt' || key === 'urgentAt') && now.urgentAt <= now.warnAt) return 'The second alert must be higher than the first';
   return null;

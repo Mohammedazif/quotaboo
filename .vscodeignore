@@ -2,6 +2,7 @@ applet/**
 desklet/**
 test/**
 install.sh
+PLAN.md
 *.vsix
 logo-options/**
 .github/**

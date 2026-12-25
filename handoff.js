@@ -20,9 +20,13 @@ const TOOLS = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'An
 const parse = l => { try { return JSON.parse(l.toString('utf8')); } catch { return null; } };
 
 // Things that should never travel, in case one was pasted into the chat.
-const SECRETS = [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, /\b(sk|pk|rk)[-_](?:[a-z]+[-_])*[A-Za-z0-9_-]{16,}/g, /\b(gh[opsur]_|github_pat_|glpat-|xox[abprs]-|xai-|hf_|npm_)[A-Za-z0-9_-]{12,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g, /\bAIza[0-9A-Za-z_-]{30,}/g, /\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}/g, /\b(bearer\s+)[\w.~+/-]{16,}=*/gi, /((?:password|passwd|secret|api[-_ ]?key|access[-_ ]?token)["']?\s*[:=]\s*["']?)[^\s"'`,;]{6,}/gi];
-const hide = s => SECRETS.reduce((t, r) => t.replace(r, (m, a) => (/^(bearer|password|passwd|secret|api|access)/i.test(m) && typeof a === 'string' ? `${a}[removed]` : '[removed]')), s);
+const SECRETS = [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, /\b(?:sk|pk|rk)[-_](?:[a-z]+[-_])*[A-Za-z0-9_-]{16,}/g, /\b(?:gh[opsur]_|github_pat_|glpat-|xox[abprs]-|xai-|hf_|npm_)[A-Za-z0-9_-]{12,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g, /\bAIza[0-9A-Za-z_-]{30,}/g, /\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}/g, /\b(bearer\s+)[\w.~+/-]{16,}=*/gi, /((?:password|passwd|secret|api[-_ ]?key|private[-_ ]?key|(?:access|auth|refresh)[-_ ]?token)["']?\s*[:=]\s*["']?)[^\s"'`,;]{6,}/gi,
+  // Settings such as DB_PASS=… and AWS_SECRET_ACCESS_KEY=…, but not a value that only names another one, like $DB_PASS.
+  /\b((?:(?:[A-Z0-9]+_)*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)|(?:[A-Z0-9]+_)+(?:PASS|PWD|KEY))(?:_[A-Z0-9]+)*["']?\s*[:=]\s*["']?)(?![$<]|process\.|os\.)[^\s"'`,;]{6,}/g,
+  /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@"'`]*:)[^\s/@"'`]+(?=@)/gi]; // postgres://user:password@host
+// The first group of a pattern is its name, which stays.
+const hide = s => SECRETS.reduce((t, r) => t.replace(r, (m, name) => `${typeof name === 'string' ? name : ''}[removed]`), s);
 
 const clean = s => hide(String(s || '').replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').replace(/<\/?pasted_content[^>]*>/g, '')).replace(/\n{3,}/g, '\n\n').trim();
 // Keeps the start and the end of a long text.
@@ -52,7 +56,7 @@ function reader() {
 function readClaude(file, r) {
   let id = null;
   let said = '';
-  readLines(file, 0, line => {
+  readLines(file, r.offset, line => {
     const head = line.includes('"type":"user"') || line.includes('"type":"assistant"') || line.includes('"queued_command"');
     if (!head) return;
     const d = parse(line);
@@ -79,7 +83,7 @@ function readClaude(file, r) {
 }
 
 function readCodex(file, r) {
-  readLines(file, 0, line => {
+  readLines(file, r.offset, line => {
     const head = line.subarray(0, 400);
     const wanted = head.includes('"item_completed"') && (head.includes('"UserMessage"') || head.includes('"AgentMessage"') || head.includes('"FileChange"'));
     if (!wanted && !head.includes('"session_meta"') && !head.includes('"turn_context"')) return;
@@ -100,7 +104,7 @@ function readCodex(file, r) {
 function readGrok(file, r) {
   const { info } = readJson(path.join(path.dirname(file), 'summary.json'), {});
   r.chat.cwd = (info && info.cwd) || '';
-  readLines(file, 0, line => {
+  readLines(file, r.offset, line => {
     const d = parse(line);
     if (!d) return;
     if (d.type === 'user' && !d.synthetic_reason) {
@@ -120,7 +124,7 @@ function readGrok(file, r) {
 
 function readAntigravity(file, r) {
   r.chat.cwd = (antigravity.about()[antigravity.idOf(file)] || {}).cwd || '';
-  readLines(file, 0, line => {
+  readLines(file, r.offset, line => {
     const d = parse(line);
     if (!d) return;
     if (d.type === 'USER_INPUT') { const text = antigravity.asked(d.content); if (!antigravity.forQuotaBoo(text)) r.ask(text, d.created_at); }
@@ -179,8 +183,9 @@ function notes({ tool, name, log, chat, size, busy }) {
   return [...out, ...(recent.length ? ['## Before that', '', ...recent] : []), ...fileList, ...(earlier.length ? ['## Earlier requests, oldest first', '', ...earlier, ''] : []), ...summary].join('\n');
 }
 
-function readChat(tool, log) {
+function readChat(tool, log, offset = 0) {
   const r = reader();
+  r.offset = offset;
   ({ claude: readClaude, codex: readCodex, grok: readGrok, antigravity: readAntigravity })[tool](log, r);
   return r.chat;
 }
@@ -191,19 +196,31 @@ function writeNotes(file, { tool, name, log, chat, size, busy }) {
   return text;
 }
 
-function handoff({ tool, id, name, size, busy }) {
+function draft({ tool, id, name, size, busy }) {
   const log = TOOLS[tool] && findLog(tool, String(id));
   if (!log) throw new Error('The log of this chat was not found.');
   const r = { chat: readChat(tool, log) };
   if (!r.chat.turns.length) throw new Error('This chat has no messages yet.');
+  const text = hide(notes({ tool, name: clean(name).replace(/\s+/g, ' '), log, chat: r.chat, size, busy }));
+  return { text, cwd: r.chat.cwd, requests: r.chat.turns.length };
+}
+
+function writeDraft(tool, id, text) {
+  if (!Object.hasOwn(TOOLS, tool) || !text?.trim() || text.length > 500000) throw new Error('Use between 1 and 500,000 characters.');
   fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
   for (const n of fs.readdirSync(DIR)) {
+    if (!/^(claude|codex|grok|antigravity)-[\w-]+\.md$/.test(n)) continue;
     const f = path.join(DIR, n);
     try { if (Date.now() - fs.statSync(f).mtimeMs > 7 * 864e5) fs.rmSync(f); } catch { /* gone */ }
   }
-  const file = path.join(DIR, `${tool}-${String(id).slice(0, 13)}-${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}.md`);
-  const text = writeNotes(file, { tool, name, log, chat: r.chat, size, busy });
-  return { file, cwd: r.chat.cwd, tokens: Math.round(text.length / 4), requests: r.chat.turns.length };
+  const file = path.join(DIR, `${tool}-${String(id).replace(/[^\w-]/g, '').slice(0, 13)}-${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}-${require('crypto').randomBytes(5).toString('hex')}.md`);
+  fs.writeFileSync(file, text, { mode: 0o600, flag: 'wx' });
+  return { file, tokens: Math.ceil(text.length / 4) };
+}
+
+function handoff(source) {
+  const { text, ...rest } = draft(source);
+  return { ...rest, ...writeDraft(source.tool, source.id, text) };
 }
 
 // The models each tool offers on this computer. Names come from the tools, so new ones appear by themselves.
@@ -247,19 +264,20 @@ function findModel(list, word, to) {
 }
 
 // Each VS Code window with QuotaBoo listens here. The one this chat runs in opens the new chat beside it.
+// The answer is false, or true, or the window's name if it gave one.
 const WINDOWS = path.join(DIRS.data, 'windows');
 function askWindow(sock, request) {
   return new Promise(resolve => {
     let answer = '';
     const c = net.connect(socketOf(sock), () => c.write(`${JSON.stringify(request)}\n`));
     c.setTimeout(2000, () => c.destroy());
-    c.on('data', d => { answer += d; }).on('close', () => resolve(answer.trim() === 'opened'))
+    c.on('data', d => { answer += d; }).on('close', () => resolve(/^opened\b/.test(answer) && (answer.slice(7).trim() || true)))
       .on('error', e => { if (e.code === 'ECONNREFUSED' || (e.code === 'ENOENT' && socketOf(sock) !== sock)) fs.rmSync(sock, { force: true }); });
   });
 }
 async function openInWindow(request) {
   const socks = fs.existsSync(WINDOWS) ? fs.readdirSync(WINDOWS).filter(n => n.endsWith('.sock')) : [];
-  for (const n of socks) if (await askWindow(path.join(WINDOWS, n), request)) return true; // one at a time, so only one opens it
+  for (const n of socks) { const answer = await askWindow(path.join(WINDOWS, n), request); if (answer) return answer; } // one at a time, so only one opens it
   return false;
 }
 
@@ -285,6 +303,7 @@ async function start({ tool, id, name, busy, cwd, to, model }) {
   const folder = [cwd, made.cwd].find(d => d && fs.existsSync(d)) || os.homedir();
   const opened = await openInWindow({ pids: [...ancestors(), ...(tool === 'codex' ? codexTerminals(folder) : [])], to, model: chosen.id, file: made.file, cwd: folder, name });
   if (!opened) openTerminal(folder, command({ tool: to, bin, model: chosen.id, file: made.file }));
+  require('./journal.js').link({ tool, id, name, cwd: folder }, to, made.file, chosen.id);
   return { ...made, text: `Continuing in ${TOOLS[to]}${chosen.label ? ` (${chosen.label})` : ''} in a new ${opened ? 'VS Code terminal' : 'terminal window'}. This chat is kept.` };
 }
 
@@ -307,8 +326,8 @@ function resume({ tool, bin, id, copy }) {
   return [callOf(bin), ...(tool === 'codex' ? [copy ? 'fork' : 'resume'] : ['--resume']), quote(id), ...(copy && tool !== 'codex' ? ['--fork-session'] : [])].join(' ');
 }
 
-module.exports = { findLog, readChat, writeNotes, resume, compact, ancestors, handoff, models, command, hide, cut, notes, findModel, findBin, start, TOOLS, DIR, WINDOWS };
+module.exports = { draft, writeDraft, openInWindow, codexTerminals, findLog, readChat, writeNotes, resume, compact, ancestors, handoff, models, command, hide, cut, notes, findModel, findBin, start, TOOLS, DIR, WINDOWS };
 if (require.main === module) {
   const a = JSON.parse(process.argv[2] || '{}');
-  Promise.resolve().then(() => (a.models ? models(a.models) : a.start ? start(a.start) : a.compact ? compact(a.compact) : handoff(a))).then(r => process.stdout.write(JSON.stringify(r)), e => { console.error(e.message); process.exitCode = 1; });
+  Promise.resolve().then(() => (a.models ? models(a.models) : a.start ? start(a.start) : a.compact ? compact(a.compact) : a.draft ? draft(a.draft) : handoff(a))).then(r => process.stdout.write(JSON.stringify(r)), e => { console.error(e.message); process.exitCode = 1; });
 }

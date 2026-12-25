@@ -1,0 +1,627 @@
+'use strict';
+// What the extension does when you use it, with a stand-in for VS Code. No real window, terminal or chat is opened.
+const { test, afterEach } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const net = require('net');
+const path = require('path');
+const vm = require('vm');
+const Module = require('module');
+const { execFile, spawn } = require('child_process');
+const { SOURCE, root, linux, put, lines, readJson, envOf, sent } = require('./helpers.js');
+
+const WIN = process.platform === 'win32';
+const { PATH } = process.env;
+const ID = '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10';
+const CODEX_ID = '3b9d7e64-22c8-4a0f-8f51-c07e6a94d1b2';
+const names = dir => { try { return fs.readdirSync(dir).sort(); } catch { return []; } };
+
+async function until(look, what) {
+  for (const end = Date.now() + 30e3; Date.now() < end;) {
+    const r = look();
+    if (r) return r;
+    await new Promise(ok => setTimeout(ok, 20));
+  }
+  return assert.fail(`Waited too long for ${what}`);
+}
+const idle = () => until(() => !process.getActiveResourcesInfo().includes('ProcessWrap'), 'its programs to end');
+const moment = () => new Promise(ok => setTimeout(ok, 300)); // for things that should not happen
+
+// A home with one project and one Claude chat in it, which program `pid` has open. Every name in it has "zebra" in it.
+function home(name, { pid = process.ppid, config = {}, asked = 'Paint the zebra' } = {}) {
+  const dir = path.join(root, name);
+  const project = path.join(dir, 'zebra-shop');
+  const at = new Date().toISOString();
+  fs.mkdirSync(project, { recursive: true });
+  put(`${dir}/claude/sessions/1.json`, JSON.stringify({ pid, sessionId: ID, cwd: project, name: 'Zebra checkout', status: 'idle', updatedAt: Date.now() }));
+  put(`${dir}/claude/projects/p/${ID}.jsonl`, lines([
+    { type: 'user', timestamp: at, cwd: project, message: { role: 'user', content: asked } },
+    { type: 'assistant', timestamp: at, cwd: project, message: { id: 'm1', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'The zebra has stripes now.' }], usage: { input_tokens: 1000, output_tokens: 500 } } }]));
+  for (const tool of ['claude', 'codex', 'antigravity']) put(`${dir}/data/${tool}-limits.json`, JSON.stringify({ tried: Date.now() })); // so the real ones aren't asked
+  for (const tool of ['claude', 'codex']) { put(`${dir}/bin/${tool}${WIN ? '.cmd' : ''}`, WIN ? '@exit /b 1\r\n' : '#!/bin/sh\nexit 1\n'); fs.chmodSync(`${dir}/bin/${tool}${WIN ? '.cmd' : ''}`, 0o755); }
+  put(`${dir}/data/config.json`, JSON.stringify({ setupDone: true, ...config }));
+  return { dir, project, handoffs: () => names(`${dir}/data/handoffs`) };
+}
+
+// Anything of VS Code that isn't listed in start() can be called, read or constructed, and does nothing.
+const nothing = () => new Proxy(function () {}, { get: (_, k) => (k === 'then' ? undefined : k === Symbol.iterator ? [][Symbol.iterator].bind([]) : nothing()), apply: () => nothing(), construct: () => nothing() });
+const some = given => new Proxy(given, { get: (o, k) => (k in o ? o[k] : nothing()) });
+let standIns = {};
+const load = Module._load;
+Module._load = (name, ...rest) => (Object.hasOwn(standIns, name) ? standIns[name] : load(name, ...rest));
+
+function newPanel(type) {
+  const gone = [];
+  const p = {
+    type, posted: [], closed: false, reveal() {}, onDidDispose: f => { gone.push(f); },
+    webview: {
+      cspSource: 'x', asWebviewUri: u => ({ with: () => u.fsPath }), onDidReceiveMessage: f => { p.send = f; },
+      postMessage(m) { if (p.closed) throw new Error('Webview is disposed'); p.posted.push(JSON.parse(JSON.stringify(m))); if (p.hear) p.hear(m); },
+    },
+    dispose() { if (!p.closed) { p.closed = true; for (const f of gone) f(); } },
+    data: () => p.posted.findLast(m => m.data && !m.old)?.data,
+  };
+  return p;
+}
+const newTerminal = more => ({ sent: [], shown: 0, show() { this.shown++; }, sendText(t) { this.sent.push(t); }, ...more });
+
+let stop = null; // ends the extension of the test that is running
+afterEach(() => stop && stop());
+
+// Starts the extension and keeps everything it asks of VS Code.
+// choose: your answer to a message, a list or a question. terminals: the ones that are open, by the program they run.
+function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], name } = {}) {
+  process.env.PATH = PATH;
+  Object.assign(process.env, envOf(dir));
+  for (const f of Object.keys(require.cache)) if ([SOURCE, code].includes(path.dirname(f))) delete require.cache[f]; // they remember their folders
+  const w = { asked: [], ran: [], docs: [], panels: [], monitors: [], commands: {}, bar: { show() {}, dispose() {} }, terminals: terminals.map(pid => newTerminal({ processId: Promise.resolve(pid) })) };
+  const ask = kind => async (first, ...rest) => {
+    const [text, items] = Array.isArray(first) ? [rest[0].title, first] : [first?.title || first, rest];
+    w.asked.push({ kind, text, items });
+    return choose(kind, String(text), items);
+  };
+  standIns = {
+    vscode: some({
+      StatusBarAlignment: {}, ViewColumn: {}, ProgressLocation: {}, TabInputWebview: class {},
+      MarkdownString: class { constructor(v = '') { this.value = v; } appendMarkdown(v) { this.value += v; } },
+      Uri: { joinPath: (u, ...a) => ({ fsPath: path.join(u.fsPath, ...a) }), file: f => ({ fsPath: f }) },
+      window: some({
+        terminals: w.terminals, state: { focused: true }, activeTextEditor: undefined, tabGroups: { all: [], close() {}, onDidChangeTabs: nothing },
+        createStatusBarItem: () => w.bar,
+        createTerminal: o => { const t = newTerminal({ ...o, processId: Promise.resolve(undefined) }); w.terminals.push(t); return t; },
+        createWebviewPanel: type => { const p = newPanel(type); w.panels.push(p); return p; },
+        showInformationMessage: ask('info'), showWarningMessage: ask('warning'), showErrorMessage: ask('error'),
+        showQuickPick: ask('pick'), showInputBox: ask('input'), showSaveDialog: ask('save'), showOpenDialog: ask('open'),
+        showTextDocument: async d => { w.docs.push(d); }, withProgress: (o, f) => f(),
+      }),
+      workspace: some({ name, workspaceFolders: undefined, openTextDocument: async o => o }),
+      commands: { registerCommand: (k, f) => { w.commands[k] = f; return { dispose() {} }; }, executeCommand: async (k, ...a) => (w.commands[k] ? w.commands[k](...a) : void w.ran.push([k, ...a])) },
+    }),
+    './desktop.js': { launch(folder) { const m = { folder, open: true, dispose() { m.open = false; } }; w.monitors.push(m); return m; } },
+  };
+  const context = { subscriptions: [], extensionPath: code, extensionUri: { fsPath: code }, globalState: { get: () => true, update() {} }, environmentVariableCollection: { get() {}, replace() {}, delete() {} } };
+  require(path.join(code, 'extension.js')).activate(context);
+  w.said = text => w.asked.some(a => a.text === text || (text instanceof RegExp && text.test(a.text)));
+  w.open = async () => {
+    w.commands['quotaboo.open']();
+    const page = w.panels.at(-1);
+    page.send('ready');
+    await until(() => page.data()?.storage, 'the first reading');
+    return page;
+  };
+  w.review = () => until(() => w.panels.find(p => p.type === 'quotaboo.preview' && !p.closed), 'the preview');
+  stop = async () => {
+    stop = null;
+    for (const s of context.subscriptions) s.dispose();
+    await idle();
+  };
+  return w;
+}
+// Answers for "Continue in Codex, with its usual model".
+const toCodex = (kind, title, items) => (kind === 'pick' ? items.find(i => i.label === (/^Continue "/.test(title) ? 'Codex' : 'Default model')) : undefined);
+
+// Loads the preview's own page, as VS Code does when it opens and again each time its tab is moved.
+function loadPage(panel) {
+  const parts = {};
+  let listener;
+  const document = { querySelector: s => (parts[s] = parts[s] || { value: '', focus() {} }) };
+  const acquireVsCodeApi = () => ({ postMessage: m => panel.send(m), getState: () => panel.state, setState: s => { panel.state = s; } });
+  panel.hear = data => listener({ data });
+  vm.runInNewContext(/<script nonce="\w+">([\s\S]*)<\/script>/.exec(panel.webview.html)[1], { document, acquireVsCodeApi, addEventListener: (_, f) => { listener = f; } });
+  return { field: parts.textarea, send: parts['#send'], cancel: parts['#cancel'], info: () => parts.output.textContent, where: () => parts['#where'].textContent, type(text) { parts.textarea.value = text; parts.textarea.oninput(); } };
+}
+
+// Another VS Code window, which gives the same answer to every request.
+function otherWindow(dir, answer) {
+  const file = path.join(dir, 'data', 'windows', '1.sock');
+  const requests = [];
+  const server = net.createServer(c => c.on('error', () => {}).once('data', d => { requests.push(JSON.parse(d)); c.end(answer); }));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  server.listen(require('../platform.js').socketOf(file)).unref(); // a failed test must still end
+  if (WIN) fs.writeFileSync(file, '');
+  return { requests, close: async () => { await new Promise(ok => server.close(ok)); fs.rmSync(file, { force: true }); } };
+}
+
+// The extension as it is installed, in a folder of its own.
+function installIn(dir) {
+  const code = path.join(dir, 'ext');
+  for (const f of fs.readdirSync(SOURCE)) if (/\.js$|^(media|claude-code|desktop)$/.test(f)) fs.cpSync(path.join(SOURCE, f), path.join(code, f), { recursive: true });
+  return code;
+}
+
+// Every script that these ones load, from the names in their code.
+function loads(...from) {
+  const own = names(SOURCE).filter(n => n.endsWith('.js'));
+  const all = new Set();
+  const add = file => {
+    if (all.has(file)) return;
+    all.add(file);
+    for (const [, n] of fs.readFileSync(path.join(SOURCE, file), 'utf8').matchAll(/['"`](?:\.{1,2}\/)?([\w-]+\.js)['"`]/g)) if (own.includes(n)) add(n);
+  };
+  from.forEach(add);
+  return [...all];
+}
+
+test('add-ons: every script they load is copied, by the extension and by install.sh', async () => {
+  const { dir, project } = home('copy');
+  const scripts = names(path.join(SOURCE, 'claude-code')).map(n => `claude-code/${n}`);
+  const needed = [...loads(...scripts).map(f => path.basename(f)), 'logo.png'].sort();
+  assert.ok(['hook.js', 'handoff.js', 'journal.js', 'activity.js', 'notifications.js'].every(f => needed.includes(f))); // the search itself works
+  const script = fs.readFileSync(path.join(SOURCE, 'install.sh'), 'utf8');
+  const shared = /^shared="([^"]*)"/m.exec(script)[1].split(' ');
+  assert.match(script, /cp claude-code\/\*\.js \$shared media\/logo\.png "\$data\/claude-code\/"/);
+  assert.deepStrictEqual(needed.filter(f => ![...shared, 'logo.png', ...scripts.map(s => path.basename(s))].includes(f)), []);
+  // Everything that the extension uses is in its package too.
+  const left = fs.readFileSync(path.join(SOURCE, '.vscodeignore'), 'utf8').split(/\r?\n/).map(l => l.split('/')[0]);
+  assert.deepStrictEqual([...loads('extension.js', ...scripts), 'media', 'desktop'].filter(f => left.includes(f.split('/')[0])), []);
+
+  const w = start(dir);
+  const page = await w.open();
+  page.send({ setUp: 'claude', on: true });
+  await until(() => w.said(/^Added to Claude Code/), 'the add-on');
+  const copied = names(`${dir}/data/claude-code`);
+  assert.deepStrictEqual(needed.filter(f => !copied.includes(f)), []);
+
+  // The copy works by itself: an alert, and a chat that carries on in this window.
+  const fire = (event, more) => new Promise(resolve => {
+    const p = execFile(process.execPath, [`${dir}/data/claude-code/hook.js`], (e, out) => resolve(out ? JSON.parse(out) : null));
+    p.stdin.end(JSON.stringify({ hook_event_name: event, session_id: ID, cwd: project, ...more }));
+  });
+  assert.strictEqual(await fire('Notification', { notification_type: 'permission_prompt' }), null);
+  const [alert] = names(`${dir}/data/notifications`);
+  assert.match(fs.readFileSync(`${dir}/data/notifications/${alert}`, 'utf8'), /Claude needs your input.*Zebra checkout \(zebra-shop\)/);
+  if (linux) assert.match((await until(() => sent(dir)[0], 'the alert')), /^Claude needs your input Zebra checkout/);
+  const r = await fire('UserPromptSubmit', { prompt: '/continue-in codex' });
+  assert.match(r.reason, /Continuing in Codex in a new VS Code terminal/);
+  const [t] = w.terminals;
+  const [note] = names(`${dir}/data/handoffs`);
+  assert.ok(t.cwd === project && t.sent[0].includes(note));
+  assert.match(fs.readFileSync(`${dir}/data/handoffs/${note}`, 'utf8'), /Paint the zebra/);
+});
+
+test('add-ons: the copies are brought up to date when the extension starts, if there are any', async () => {
+  const { dir, project } = home('renew', { config: { privacy: true } });
+  const copies = `${dir}/data/claude-code`;
+  const settings = `${dir}/claude/settings.json`;
+  start(dir);
+  assert.ok(!fs.existsSync(copies) && !fs.existsSync(settings)); // no add-on, so nothing is made
+  await stop();
+
+  // One file is from an older version, one isn't there yet, and one is the same.
+  const source = f => fs.readFileSync(path.join(SOURCE, f));
+  const long = new Date('2026-01-01');
+  put(`${copies}/hook.js`, "'use strict';\n");
+  put(`${copies}/settings.js`, source('settings.js'));
+  fs.utimesSync(`${copies}/settings.js`, long, long);
+  put(settings, '{"model":"opus"}');
+  start(dir);
+  assert.ok(source('claude-code/hook.js').equals(fs.readFileSync(`${copies}/hook.js`)) && source('journal.js').equals(fs.readFileSync(`${copies}/journal.js`)));
+  assert.strictEqual(fs.statSync(`${copies}/settings.js`).mtimeMs, long.getTime());
+  assert.deepStrictEqual([names(copies).filter(n => /tmp/.test(n)), fs.readFileSync(settings, 'utf8')], [[], '{"model":"opus"}']); // which hooks run is up to you
+  // The new hook keeps to Privacy.
+  await new Promise(done => execFile(process.execPath, [`${copies}/hook.js`], done).stdin.end(JSON.stringify({ hook_event_name: 'Notification', notification_type: 'permission_prompt', session_id: ID, cwd: project })));
+  const alerts = names(`${dir}/data/notifications`).map(n => fs.readFileSync(`${dir}/data/notifications/${n}`, 'utf8'));
+  assert.ok(alerts.length === 1 && !/zebra/i.test(alerts[0]));
+  await stop();
+
+  const before = names(copies).map(n => fs.statSync(`${copies}/${n}`).ino);
+  start(dir);
+  assert.deepStrictEqual(names(copies).map(n => fs.statSync(`${copies}/${n}`).ino), before); // all the same, so none is replaced
+  await stop();
+
+  // A file that can't be replaced doesn't keep the extension from starting.
+  fs.rmSync(`${copies}/activity.js`);
+  put(`${copies}/activity.js/x`, '');
+  await start(dir).open();
+  assert.deepStrictEqual(names(copies).filter(n => /tmp/.test(n)), []);
+});
+
+test('an update is noticed in every file that a window uses', async () => {
+  const { dir } = home('update');
+  const code = installIn(dir);
+  const w = start(dir, { code });
+  const page = await w.open();
+  const shown = [...page.webview.html.matchAll(/(?:src|href)="([^"]+)"/g)].map(m => path.relative(code, m[1]).split(path.sep).join('/')).filter(f => f.startsWith('media/'));
+  assert.ok(['media/dashboard.js', 'media/features.js', 'media/planner.js', 'media/dashboard.css'].every(f => shown.includes(f)));
+  const unknown = 'QuotaBoo: Unknown setting.';
+  for (const f of [...loads('extension.js').filter(f => !f.includes('/')), ...shown]) {
+    const file = path.join(code, f);
+    const before = fs.readFileSync(file);
+    fs.appendFileSync(file, '\n');
+    w.asked.length = 0;
+    page.send({ set: 'nothing', value: 1 });
+    assert.deepStrictEqual(w.asked.map(a => a.text), ['QuotaBoo was updated. Reload this window to use it.'], f);
+    fs.writeFileSync(file, before);
+    w.asked.length = 0;
+    page.send({ set: 'nothing', value: 1 });
+    assert.deepStrictEqual(w.asked.map(a => a.text), [unknown], f);
+  }
+});
+
+test('continue a chat: you see the notes first, and only what you leave in them is written and passed on', async () => {
+  const html = '</textarea><script>alert(1)</script><img src=x onerror=alert(1)>';
+  const { dir, project, handoffs } = home('edit', { asked: `Paint the zebra ${html} and call 555-0100` });
+  const w = start(dir, { choose: toCodex });
+  const page = await w.open();
+  const nothingSent = () => assert.deepStrictEqual([w.terminals.length, handoffs().length, names(`${dir}/data/timeline`).length], [0, 0, 0]);
+
+  page.send({ continueChat: ID });
+  let review = await w.review();
+  let form = loadPage(review);
+  assert.ok(form.field.value.includes(html) && form.where() === 'These notes will go to Codex (OpenAI).' && /^About \d+ tokens$/.test(form.info()));
+  assert.ok(!review.webview.html.includes('alert(1)') && !review.webview.html.includes('zebra')); // the text never becomes part of the page
+  form.cancel.onclick();
+  await until(() => review.closed, 'the preview to close');
+  await moment();
+  nothingSent();
+
+  page.send({ continueChat: ID });
+  review = await w.review();
+  form = loadPage(review);
+  // The page and the extension both refuse a text that is empty or too long.
+  for (const text of ['', ' \n ', 'x'.repeat(500001)]) {
+    form.type(text);
+    assert.strictEqual(form.send.disabled, true);
+    review.send({ send: text });
+  }
+  assert.match(form.info(), /^Too long/);
+  review.send({ send: { trim: 1 } });
+  review.send(null);
+  await moment();
+  assert.strictEqual(review.closed, false);
+  nothingSent();
+
+  const edited = `Only this: stripes.\n${html}\n'; echo "$(id)" \`id\``;
+  form.type(edited);
+  form = loadPage(review); // its tab is moved
+  assert.strictEqual(form.field.value, edited);
+  assert.strictEqual(form.send.disabled, false);
+  form.send.onclick();
+  await until(() => w.said(/^Continued in Codex/), 'the new chat');
+  const [note, ...more] = handoffs();
+  const file = path.join(dir, 'data', 'handoffs', note);
+  assert.deepStrictEqual([more, fs.readFileSync(file, 'utf8'), w.terminals.length, w.terminals[0].cwd], [[], edited, 1, project]);
+  if (!WIN) assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+  assert.ok(w.terminals[0].sent.length === 1 && w.terminals[0].sent[0].includes(file) && !w.terminals[0].sent[0].includes('stripes'));
+  const [link] = names(`${dir}/data/timeline`);
+  assert.strictEqual(readJson(`${dir}/data/timeline/${link}`).notes, note);
+});
+
+test('privacy: an open preview closes, and nothing is sent', async () => {
+  const { dir, handoffs } = home('close');
+  const w = start(dir, { choose: toCodex });
+  const page = await w.open();
+  const setPrivacy = value => require('../settings.js').changeConfig(`${dir}/data/config.json`, c => { c.privacy = value; }); // as another window does it
+
+  page.send({ continueChat: ID });
+  const first = await w.review();
+  setPrivacy(true);
+  await until(() => first.closed, 'the preview to close by itself');
+
+  setPrivacy(false);
+  await until(() => page.posted.at(-1).data?.settings.privacy === false, 'names to come back');
+  page.send({ continueChat: ID });
+  const second = await w.review();
+  setPrivacy(true);
+  second.send({ send: 'Sent before this window noticed' });
+  await until(() => second.closed, 'the preview to close');
+  await moment();
+  assert.deepStrictEqual([w.terminals.length, handoffs()], [0, []]);
+  page.send({ continueChat: ID });
+  await until(() => w.said('Turn off Privacy to review chat notes.'), 'the reason');
+});
+
+test('privacy: no name, path or chat text reaches the page, the status bar or a search', async () => {
+  const { dir, project } = home('hide', { config: { recovery: true } });
+  const at = Date.now();
+  require('../settings.js').changeConfig(`${dir}/data/config.json`, c => { c.projects = { [project]: { claude: { percent: 50 } } }; });
+  put(`${dir}/data/notifications/${at}-0a1b2c3d.json`, JSON.stringify({ at, title: 'Claude is done', body: 'Zebra checkout (zebra-shop)' }));
+  put(`${dir}/data/timeline/0a1b2c3d.json`, JSON.stringify({ at, tool: 'claude', id: ID, name: 'Zebra checkout', cwd: project, to: 'codex', model: 'zebra', notes: 'zebra.md' }));
+  const pasted = path.join(dir, 'tmp', 'codex-clipboard-1.png');
+  put(pasted, require('crypto').randomBytes(2 << 20)); // something to clean up
+  const w = start(dir, { choose: toCodex });
+  const page = await w.open();
+  const own = JSON.stringify(root).slice(1, -1).replace(/\\/g, '\\\\');
+  const seen = m => (new RegExp(`.{0,60}(zebra|${own}).{0,30}`, 'i').exec(JSON.stringify(m)) || [''])[0]; // with some text around it
+  const { sessions, folders, notifications, timeline, recovery, folderLimits } = page.data();
+  assert.ok([sessions, folders, notifications, timeline, recovery, folderLimits].every(a => a.length && seen(a)) && seen(w.bar.tooltip)); // there is something to hide
+
+  const cleanups = () => page.posted.filter(m => m.cleanup);
+  page.send('cleanup');
+  await until(() => cleanups().length, 'the clean-up list');
+  if (linux) assert.ok(seen(cleanups())); // other systems may not tell how much room a file takes
+
+  // One search and one clean-up list are still being made when privacy is turned on, and more is asked for after it.
+  page.send({ search: 'zebra' });
+  page.send('cleanup');
+  const before = page.posted.length;
+  await w.commands['quotaboo.privacy']();
+  page.send({ search: 'zebra' });
+  for (const m of ['cleanup', 'ready', { jump: ID }, { reopen: ID }, { reveal: pasted }, { cleanup: [pasted] }, { projectNotes: project }, { continueChat: ID }, { recover: ID, tool: 'claude' }]) page.send(m);
+  await idle(); // every search, list and reading is done
+  await moment();
+  const after = page.posted.slice(before);
+  assert.deepStrictEqual(after.map(seen).filter(Boolean), []);
+  assert.ok(after.at(-1).data.settings.privacy && !seen(w.bar.tooltip) && !seen(w.bar.text));
+  assert.deepStrictEqual([w.docs, w.ran, w.terminals.length, w.panels.length], [[], [], 0, 1]);
+
+  // The command turns it off as well.
+  await w.commands['quotaboo.privacy']();
+  await until(() => seen(page.posted.at(-1)), 'names to come back');
+});
+
+test('search: finds a chat, and other messages from the page neither start one nor stop it', async () => {
+  const { dir } = home('search');
+  const w = start(dir);
+  const page = await w.open();
+  const searches = () => page.posted.filter(m => m.search).map(m => m.search);
+  await idle();
+  await moment();
+  assert.deepStrictEqual(searches(), []); // opening the page alone looks for nothing
+  page.send({ search: 'zebra' });
+  page.send('refresh');
+  await until(() => searches().some(s => s.items?.length && !s.searching), 'the chat to be found');
+  await idle();
+  await moment();
+  assert.deepStrictEqual(searches().map(s => [s.query, s.items.map(c => c.id)]).filter(([q, ids]) => q !== 'zebra' || ids.join() !== ID), []);
+});
+
+test('privacy: the reason why a reading failed can name a folder, so it is left out', async () => {
+  const { dir } = home('broken', { config: { privacy: true } });
+  fs.mkdirSync(path.join(dir, 'data', require('../collector.js').STATE, 'x'), { recursive: true }); // so nothing can be saved
+  const w = start(dir);
+  await until(() => w.bar.tooltip, 'the first reading');
+  w.commands['quotaboo.open']();
+  const [page] = w.panels;
+  page.send('ready');
+  assert.deepStrictEqual([w.bar.tooltip, page.posted.at(-1).data, page.posted.at(-1).error], ['details hidden', null, 'details hidden']);
+});
+
+test('what you do during a reading shows as soon as that one is done', async () => {
+  const { dir } = home('during');
+  put(`${dir}/data/notifications/${Date.now()}-0a1b2c3d.json`, JSON.stringify({ at: Date.now(), title: 'Claude is done', body: '' }));
+  // Once `hold` is there, a reading says that it is ready and waits until `hold` is gone.
+  const code = installIn(dir);
+  const file = path.join(code, 'collector.js');
+  const [hold, ready] = ['hold', 'ready'].map(n => JSON.stringify(path.join(dir, n)));
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace("'use strict';", `'use strict';
+    if (require.main === module) {
+      const [fs, write] = [require('fs'), process.stdout.write.bind(process.stdout)];
+      process.stdout.write = text => { if (fs.existsSync(${hold})) fs.writeFileSync(${ready}, ''); const t = setInterval(() => { if (!fs.existsSync(${hold})) { clearInterval(t); write(text); } }, 20); };
+    }`));
+  const w = start(dir, { code, choose: toCodex });
+  const page = await w.open();
+  assert.strictEqual(page.data().notifications.length, 1);
+  const during = async act => {
+    await idle();
+    put(JSON.parse(hold), '');
+    fs.rmSync(JSON.parse(ready), { force: true });
+    page.send('refresh');
+    await until(() => fs.existsSync(JSON.parse(ready)), 'the reading');
+    await act();
+    fs.rmSync(JSON.parse(hold));
+  };
+  await during(() => page.send('clearNotifications'));
+  await until(() => !page.data().notifications.length, 'the alerts to go');
+  await during(async () => {
+    page.send({ continueChat: ID });
+    (await w.review()).send({ send: 'Stripes' });
+    await until(() => w.said(/^Continued in Codex/), 'the new chat');
+  });
+  await until(() => page.data().timeline.length, 'the new chat in the timeline');
+});
+
+test('commands: privacy works before the first reading, and the monitor closes with the window', async () => {
+  const { dir } = home('early');
+  const w = start(dir);
+  w.commands['quotaboo.privacy']();
+  assert.strictEqual(readJson(`${dir}/data/config.json`).privacy, true);
+  const page = await w.open();
+  assert.ok(page.posted.filter(m => m.data).every(m => m.data.settings.privacy && !JSON.stringify(m).includes('ebra')));
+  w.commands['quotaboo.desktop']();
+  page.send('desktop');
+  assert.deepStrictEqual(w.monitors.map(m => [path.resolve(m.folder), m.open]), Array(2).fill([path.join(dir, 'data'), true]));
+  await stop();
+  assert.ok(w.monitors.every(m => !m.open));
+});
+
+test('jump: in this window, in a side panel, in another window and with no terminal', async () => {
+  const { dir, project } = home('jump');
+  let open = 'Open project';
+  const w = start(dir, { terminals: [1, process.ppid], choose: kind => (kind === 'info' ? open : undefined), name: 'Zoo' });
+  const page = await w.open();
+  const jump = async () => { w.asked.length = 0; page.send({ jump: ID }); };
+  await jump();
+  await until(() => w.terminals[1].shown, 'the terminal');
+  assert.deepStrictEqual([w.terminals[0].shown, w.asked], [0, []]);
+
+  // Another window asks this one, which says its name.
+  const { openInWindow } = require('../handoff.js');
+  assert.strictEqual(await openInWindow({ pids: [process.ppid], jump: true }), 'Zoo');
+  assert.deepStrictEqual([w.terminals[1].shown, w.ran], [2, [['workbench.action.terminal.focus']]]);
+  assert.strictEqual(await openInWindow({ pids: [process.pid], jump: true }), 'Zoo'); // a side panel
+  assert.strictEqual(await openInWindow({ pids: [2], jump: true }), false);
+
+  // This window asks another one. It can't be raised from here, so a message says where the chat is.
+  w.terminals.length = 0;
+  w.ran.length = 0;
+  for (const [answer, text] of [['opened Farm', 'This chat is open in the VS Code window "Farm".'], ['opened', 'This chat is open in another VS Code window.']]) {
+    const other = otherWindow(dir, answer);
+    await jump();
+    await until(() => w.said(text), text);
+    assert.ok(other.requests.length === 1 && other.requests[0].jump && other.requests[0].pids.includes(process.ppid));
+    await other.close();
+  }
+
+  await jump();
+  await until(() => w.ran.length, 'the project to open');
+  assert.deepStrictEqual([w.asked[0].text, w.ran], ['No matching terminal. Open the project in VS Code?', [['vscode.openFolder', { fsPath: project }, { forceNewWindow: true }]]]);
+  open = undefined;
+  await jump();
+  await until(() => w.asked.length, 'the question');
+  await moment();
+  assert.strictEqual(w.ran.length, 1);
+  fs.rmSync(project, { recursive: true });
+  await jump();
+  await until(() => w.said('No matching terminal or folder found.'), 'the message');
+
+  // The Claude panel runs its chats in the same program as this extension.
+  put(`${dir}/claude/sessions/1.json`, JSON.stringify({ ...readJson(`${dir}/claude/sessions/1.json`), pid: process.pid }));
+  page.send('refresh');
+  await until(() => page.data().sessions[0].pid === process.pid, 'the new reading');
+  await jump();
+  await until(() => w.said('This chat is in a side panel of this window.'), 'the message');
+});
+
+// Codex can keep its chats in a background program, which has no terminal. Only Linux shows the folders of programs.
+test('jump: a Codex chat without a program of its own is found by its folder', { skip: !linux && 'other systems don\'t show the folders of running programs' }, async () => {
+  const { dir, project } = home('codex');
+  const at = new Date().toISOString();
+  put(`${dir}/codex/sessions/2026/rollout-${CODEX_ID}.jsonl`, lines([{ timestamp: at, type: 'session_meta', payload: { id: CODEX_ID, cwd: project } }, { timestamp: at, type: 'turn_context', payload: { cwd: project, model: 'g' } },
+    { timestamp: at, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 13 }, last_token_usage: { input_tokens: 10, cached_input_tokens: 8, output_tokens: 3 } } } }]));
+  const lock = `${dir}/codex/thread-writer-locks/${CODEX_ID}.lock`;
+  put(lock, '');
+  const holder = spawn('flock', [lock, 'sleep', '60'], { stdio: 'ignore', detached: true });
+  // bash under the name codex, in a terminal of its own that isn't a child of this test.
+  fs.mkdirSync(`${dir}/tty`);
+  fs.symlinkSync('/bin/bash', `${dir}/tty/codex`);
+  put(`${dir}/tty/run`, `cd '${project}' && exec script -qfc "'${dir}/tty/codex' -c 'sleep 60; :'" /dev/null\n`);
+  const shell = spawn('bash', ['-c', `bash '${dir}/tty/run' >/dev/null 2>&1 </dev/null & echo $!`], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+  const pid = Number(await new Promise(ok => shell.stdout.once('data', ok)));
+  const w = start(dir, { terminals: [pid] });
+  try {
+    const page = await w.open();
+    const chat = page.data().sessions.find(s => s.id === CODEX_ID);
+    assert.ok(chat && !chat.pid);
+    await until(() => require('../handoff.js').codexTerminals(project).includes(pid), 'its terminal');
+    page.send({ jump: CODEX_ID });
+    await until(() => w.terminals[0].shown, 'the terminal');
+    assert.deepStrictEqual(w.asked, []);
+    w.terminals.length = 0;
+    const other = otherWindow(dir, 'opened Farm');
+    page.send({ jump: CODEX_ID });
+    await until(() => w.said(/"Farm"/), 'the other window');
+    await other.close();
+  } finally {
+    for (const p of [pid, -holder.pid]) try { process.kill(p); } catch { /* ended */ }
+  }
+});
+
+test('recovery: a saved point opens for review and becomes a new chat, also when its log is gone', async () => {
+  const { dir, project, handoffs } = home('point', { config: { recovery: true } });
+  const w = start(dir, { choose: toCodex });
+  const page = await w.open();
+  assert.deepStrictEqual(page.data().recovery.map(p => [p.id, p.tool, 'text' in p, 'file' in p]), [[ID, 'claude', false, false]]); // the page gets no chat text
+  fs.rmSync(`${dir}/claude`, { recursive: true });
+  page.send({ recover: ID, tool: 'claude' });
+  const review = await w.review();
+  const form = loadPage(review);
+  assert.match(form.field.value, /Paint the zebra[\s\S]*The zebra has stripes now\./);
+  form.type(form.field.value.replace('Paint the zebra', 'Paint it'));
+  form.send.onclick();
+  await until(() => w.said(/^Continued in Codex/), 'the new chat');
+  const [note] = handoffs();
+  assert.ok(/^claude-/.test(note) && w.terminals[0].cwd === project && w.terminals[0].sent[0].includes(note));
+  const text = fs.readFileSync(`${dir}/data/handoffs/${note}`, 'utf8');
+  assert.ok(text.includes('Paint it') && !text.includes('Paint the zebra'));
+
+  // A point that is gone gives a message, and one can't be opened after recovery is turned off.
+  fs.rmSync(`${dir}/data/checkpoints`, { recursive: true });
+  page.send({ recover: ID, tool: 'claude' });
+  await until(() => w.said(/couldn't continue this chat/), 'the message');
+  page.send({ set: 'recovery', value: false });
+  await until(() => page.data().settings.recovery === false, 'the setting');
+  w.asked.length = 0;
+  page.send({ recover: ID, tool: 'claude' });
+  await moment();
+  assert.deepStrictEqual([w.asked, w.panels.length], [[], 2]);
+});
+
+test('project notes: an inventory without private names, secrets or code that runs', () => {
+  const { projectNotes } = require('../project.js');
+  const at = path.join(root, 'notes', 'shop');
+  const marker = path.join(root, 'notes', 'ran');
+  const run = `require('fs').writeFileSync(${JSON.stringify(marker)}, '');\n`;
+  for (const f of ['.env', '.env.local', '.git/config', '.ssh/id_rsa', 'server.key', 'server.pem', 'credentials.json', 'my-secret.js', 'api-keys.md', 'passwords.md', 'private/plan.md',
+    'src/.hidden.js', 'src/secret.js', 'src/db-credentials.ts', 'src/private/a.js', 'src/keys/a.js', 'src/key.py', 'src/.env', 'secrets/a.js', 'node_modules/x/index.js', 'dist/a.js']) put(path.join(at, f), 'LEAK=1');
+  for (const f of ['src/app.js', 'src/keyboard.js', 'src/ui/a.js', 'index.js', 'eslint.config.js', 'Makefile', 'CONTRIBUTING.md']) put(path.join(at, f), run);
+  put(path.join(at, 'package.json'), `\uFEFF${JSON.stringify({ main: './index.js', scripts: { build: `node -e "${run}"`, preinstall: 'exit 1' } })}`);
+  put(path.join(at, 'README.md'), ['# Shop', '## Password: hunter2hunter2', '```sh', '# not a heading', '```', '~~~~', '~~~', '# nor this', '~~~~', `## Token ${'sk-'}abcdefghij0123456789`, `### ${'long '.repeat(9000)}`, '#### too deep'].join('\n'));
+  put(path.join(at, '.editorconfig'), '[*]\nindent_size = 2\nsecret = LEAK\n');
+  const text = projectNotes(at);
+  assert.deepStrictEqual(text.split('\n').filter(l => /leak|not a heading|nor this|too deep|hunter2|abcdefghij|exit 1|writeFile/i.test(l)), []);
+  assert.doesNotMatch(text, /\.env|\.git|\.ssh|id_rsa|server|credential|my-secret|api-keys|passwords|private|hidden|secret\.js|secrets|key\.py|- keys|, keys|node_modules|dist/);
+  assert.match(text, /^# shop\n[\s\S]*## Architecture\n- Shop\n- Password: \[removed\]\n- Token \[removed\]\n- long [\s\S]*## Folders\n- src\/ — app\.js, keyboard\.js, ui\n[\s\S]*## Key files\n- index\.js\n[\s\S]*## Project scripts\n- build\n- preinstall\n[\s\S]*- indent_size = 2\n- See CONTRIBUTING\.md\n[\s\S]*## Decisions and open work\n$/);
+  assert.strictEqual(text.match(/^- index\.js$/gm).length, 1);
+  assert.ok(text.length < 18000 && !fs.existsSync(marker));
+
+  // Odd, private and outside values for the main file, and files that are too large.
+  for (const main of [7, { a: 1 }, 'config/secret.js', '../other/a.js', '.env']) {
+    put(path.join(at, 'package.json'), JSON.stringify({ main }));
+    assert.doesNotMatch(projectNotes(at), /secret|\.\.|\.env|object|- 7$/m);
+  }
+  put(path.join(at, 'README.md'), `# Shop\n${'x'.repeat(200 * 1024)}`);
+  put(path.join(at, 'package.json'), '{ broken');
+  assert.match(projectNotes(at), /^# shop\n[\s\S]*## Folders/);
+});
+
+test('project notes: files that can\'t be read are left out', { skip: (WIN || process.getuid() === 0) && 'every file can be read here' }, () => {
+  const { projectNotes } = require('../project.js');
+  const at = path.join(root, 'locked', 'shop');
+  for (const f of ['README.md', 'package.json', '.editorconfig', 'src/a.js', 'main.go']) put(path.join(at, f), '# x');
+  for (const f of ['README.md', 'package.json', '.editorconfig', 'src']) fs.chmodSync(path.join(at, f), 0);
+  const text = projectNotes(at);
+  fs.chmodSync(path.join(at, 'src'), 0o700); // so it can be deleted afterwards
+  assert.match(text, /## Folders\n- src\/\n[\s\S]*- main\.go/);
+});
+
+test('messages from the page: unknown ids and values do nothing', async () => {
+  const { dir, project } = home('odd');
+  put(path.join(project, 'README.md'), '# Zebra shop');
+  put(`${dir}/outside.md`, 'not for the page');
+  const w = start(dir, { choose: (kind, title, items) => (kind === 'pick' && !/^Select a chat/.test(title) ? items[0] : undefined) });
+  const page = await w.open();
+  const settled = readJson(`${dir}/data/config.json`);
+  w.asked.length = 0;
+  const outside = `${dir}/outside.md`;
+  const odd = [null, 7, '', [], {}, 'nothing', { jump: 'x' }, { jump: { id: ID } }, { projectNotes: dir }, { projectNotes: `${project}/..` }, { recover: ID, tool: 'claude' }, { recover: '../../config', tool: 'claude' }, { cleanup: [outside] }, { reveal: outside },
+    { reopen: 'x' }, { hideTip: 'x' }, { copyEffort: 'x' }, { setUp: 'x', on: true }, { openFolder: dir }, { exportFolder: dir }, { exportChat: 'x' }, { folderLimit: dir, tool: 'claude' }, { compact: 'x' },
+    { continueChat: { id: ID, tool: 'claude', name: 'x', notes: true, file: outside } }, { resetUsed: '../x' }, { setPlanDate: '__proto__' }];
+  for (const m of odd) page.send(m);
+  await moment();
+  assert.deepStrictEqual([w.asked, w.panels.length, w.terminals.length, w.docs, w.ran], [[], 1, 0, [], []]);
+  page.send({ continueChat: 'x' }); // offers the list instead
+  page.send({ set: 'nothing', value: 1 });
+  page.send({ set: '__proto__', value: { privacy: true } });
+  page.send({ autoCompact: 'nope', value: 200 });
+  await until(() => w.asked.length === 4, 'the answers');
+  assert.deepStrictEqual(w.asked.map(a => a.text), ['Select a chat to continue', 'QuotaBoo: Unknown setting.', 'QuotaBoo: Unknown setting.', 'QuotaBoo: Unknown tool.']);
+  await moment();
+  assert.ok(fs.existsSync(outside) && w.panels.length === 1);
+  assert.deepStrictEqual(readJson(`${dir}/data/config.json`), settled);
+
+  // A known one still works: the inventory opens as a new document.
+  page.send({ projectNotes: project });
+  await until(() => w.docs.length, 'the project notes');
+  assert.match(w.docs[0].content, /^# zebra-shop\n[\s\S]*- Zebra shop/);
+});

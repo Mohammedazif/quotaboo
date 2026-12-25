@@ -7,11 +7,13 @@ QuotaBoo shows your Claude Code, Codex, Grok and Google Antigravity (Gemini) lim
 - [Install](#install)
 - [Where you see it](#where-you-see-it)
 - [Dashboard](#dashboard)
+- [Plan your work](#plan-your-work)
 - [Alerts](#alerts)
 - [Use fewer tokens](#use-fewer-tokens)
 - [Continue a chat](#continue-a-chat)
 - [Export and import](#export-and-import)
 - [Clean up](#clean-up)
+- [Desktop monitor](#desktop-monitor)
 - [Add-ons](#add-ons)
 - [Data and privacy](#data-and-privacy)
 - [Development](#development)
@@ -51,7 +53,8 @@ Later, the last numbers show at once and refresh in the background.
 ## Where you see it
 
 - **VS Code:** the status bar, the QuotaBoo icon in the activity bar, and the dashboard.
-- **Desktop:** the widget and the panel icon. Right-click either one > **Configure** to choose what it shows.
+- **Widget and panel icon (Cinnamon):** right-click either one > **Configure** to choose what it shows.
+- **[Desktop monitor](#desktop-monitor):** a small window with what's left in each AI.
 
 Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all commands:
 
@@ -59,6 +62,8 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 |---|---|
 | Open Dashboard | Opens the full view |
 | Refresh | Reads the latest numbers |
+| Open Desktop Monitor | Opens the small window |
+| Toggle Privacy Mode | Hides or shows names, for example before you share your screen |
 | Continue a Chat in Another Tool or Model | Starts a new chat from notes |
 | Search Old Chats | Finds saved chats |
 | Export Chats or Project | Saves chats and projects to one file |
@@ -72,17 +77,33 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 | Tab | What's in it |
 |---|---|
 | **Overview** | Limits left and how long they last, reset times, forecast, warnings, saving tips and current work |
-| **Chats** | Open chats, usage by chat, search, export and import |
+| **Planner** | The best AI to use now, all resets, reserves and subscriptions |
+| **Sessions** | Open chats as they work, edit conflicts, handoffs between AIs, and recovery |
+| **Focus** | Only the project that is open in this window, also if you opened one of its subfolders |
+| **Chats** | Open chats, usage by chat, chat efficiency, search, export and import |
 | **Folders** | Tokens, models and limit for each folder |
 | **Usage** | Tokens per day, usage breakdown, auto-compact savings, busy hours, weekly peaks, models, CSV and weekly picture |
 | **Storage** | Disk space used by each AI, cloud storage rules and **Clean up** |
+| **Alerts** | Earlier alerts, snooze and quiet hours |
 | **Settings** | Alerts, budgets, folder limits, which AIs to show, and long chats |
 
-The buttons at the top show one AI or all of them.
+The buttons at the top show one AI or all of them. **Arrange** moves and hides the cards on the Overview. **Privacy** hides names, see [Privacy mode](#privacy-mode).
 
 **How much is left:** plans differ. Some have a 5-hour limit, some a weekly or monthly one, some both, and QuotaBoo shows the ones yours has. A percentage alone says little, because 90% of a small plan can be less than 30% of a big one. So QuotaBoo also estimates how long the rest lasts at your usual pace, such as *about 4 h of work*. It measures this from your own use, for each AI and plan. *No estimate yet* means it needs a little more use.
 
 **Working now:** folders where an AI is replying at this moment, and those used in the last 10 minutes.
+
+## Plan your work
+
+The **Planner** tab helps you pick an AI and make your limits last.
+
+- **Best AI to use now:** choose *Quick fix*, *Coding* or *Large refactor*. A quick fix favours free plans and limits that reset soon. Longer work favours the AI that lasts longest.
+- **Work planner:** whether what's left is likely enough for 4 or 8 hours, and when to change to another AI.
+- **Quota calendar:** the next resets of all AIs, in order.
+- **Reserve quota:** sets a part of an AI's limits aside, such as 20% of Claude. You get an alert when only the reserve is left, and new prompts can be blocked from then on. Blocking needs the [add-on](#add-ons) and a reading less than an hour old.
+- **Subscriptions:** adds up the prices you enter, and counts the days to the next renewal.
+
+These are estimates from your usual pace. An AI at its limit or reserve counts again after its reset. One with less than 15 minutes left isn't suggested. A reading counts for an hour, or until you use that AI again; without one, the AI is listed as unknown.
 
 ## Alerts
 
@@ -99,10 +120,16 @@ Change or turn off any of these under **Settings > Alerts**.
 | Reply finished | Replies over 1 minute |
 | An AI needs your input | On |
 | Long chat | From 200K tokens |
+| Possible edit conflict: two working chats changed the same file | On |
+| Stalled reply: it runs for over 20 minutes, or calls keep failing (a silent reply of over 10 minutes needs the [add-on](#add-ons), except in Claude Code) | On |
+| Unexpected usage: a fast jump, or use without activity on this computer | Off |
+| Reserve reached | When you set a reserve |
 | Service outage | On |
 | Weekly summary, saving tips and monthly plan check | On |
 
 VS Code or the widget must be running. Reply alerts also need the [add-ons](#add-ons), and so do input alerts, except for Antigravity.
+
+The **Alerts** tab lists the last 100 alerts from the last 30 days. You can also snooze alerts there, or set quiet hours. Muted alerts only go to the list and aren't shown later. The same start and end hour mutes the whole day.
 
 ## Use fewer tokens
 
@@ -111,6 +138,8 @@ VS Code or the widget must be running. Reply alerts also need the [add-ons](#add
 - **Daily budget:** splits the remaining weekly or monthly limit across the days left, or uses your own percentage.
 - **Folder limits:** warn, or block new prompts, when a folder uses too much of an AI's weekly or monthly limit. Each AI has its own.
 - **Saving tips:** suggestions based on your last 14 days.
+- **Chat efficiency:** the **Chats** tab scores each chat and names what wastes tokens: files read again within 5 minutes, very long results, failed calls and fast-growing chats. A score needs at least 10 tool calls. Antigravity shortens long results in its log, so those aren't counted.
+- **Project notes:** **Folders**, a folder, then **Create project notes** writes a short overview of a project: folders, main files, scripts and README headings. Give it to a new chat, so the AI doesn't have to look around first. Files that look private are left out.
 
 Compacting replaces older messages with a summary, so some detail is lost.
 
@@ -118,11 +147,15 @@ Compacting replaces older messages with a summary, so some detail is lost.
 
 Start a new chat in Claude, Codex, Grok or Antigravity, with any model, from notes about the old one. The old chat doesn't change.
 
-- **Dashboard:** click **Continue in…** beside a chat. **Change folder…** starts it somewhere else.
+- **Dashboard:** click **Continue in…** beside a chat. **Change folder…** starts it somewhere else. You see the notes and their size first, and can change them or cancel.
 - **Panel icon:** click **Continue a chat**.
 - **Claude Code:** type `/continue-in codex`. You can add a model, as in `/continue-in claude sonnet`.
 - **Codex, Grok and Antigravity:** type `continue-in claude`, without a slash.
 - **To Antigravity:** `antigravity` and `gemini` both work as its name.
+
+The panel icon and the typed commands start the new chat at once, without showing the notes first.
+
+**After a crash:** turn on **Sessions > Save checkpoints** to keep recent messages of your chats for 7 days. **Review and resume** then starts a new chat from them. It's off by default, and turning it off deletes the saved checkpoints.
 
 Making the notes uses no tokens; the new chat uses some to read them. The notes cover recent messages, earlier requests and changed files, but not images or command output.
 
@@ -164,6 +197,20 @@ Full Antigravity chats open with `agy` in a terminal, and can't be continued in 
 - Saved chats, settings and projects are never listed.
 - Deleted files don't go to the trash.
 
+## Desktop monitor
+
+A small window with what's left in each AI. Open it with the command **QuotaBoo: Open Desktop Monitor**, or under **Settings**. It stays on top of other windows; you can turn that off.
+
+It shows only AI names and what's left in percent (the status bar shows what's used), so it can stay open in Privacy mode. There is one at a time, and it closes with the VS Code window that opened it.
+
+| System | Where it is | What it needs |
+|---|---|---|
+| Linux | A window. On a Wayland-only desktop it can't stay on top | Python 3 with GTK 3: `sudo apt install python3-gi gir1.2-gtk-3.0` on Ubuntu and Mint |
+| Windows | A window and a tray icon | Nothing extra |
+| macOS | A window and a menu bar item | Nothing extra |
+
+On Windows and macOS, closing the window only hides it. Use the tray icon or menu bar item to bring it back or quit.
+
 ## Add-ons
 
 Add these from the setup page. A backup of each changed file is saved first.
@@ -173,7 +220,7 @@ Add these from the setup page. A backup of each changed file is saved first.
 | Alerts | Reply finished, needs input | Reply finished, needs approval | Reply finished, needs input | Reply finished (needs input works without it) |
 | Status line | Limits, daily budget and chat size | Codex limits and chat size | Limits, daily budget and chat size | Limits, daily budget and chat size, in the command line only |
 | Continue a chat | `/continue-in` | `continue-in` | `continue-in` | `continue-in` |
-| Folder limits that block prompts | Yes | Yes | Yes | Yes |
+| Folder limits and reserves that block prompts | Yes | Yes | Yes | Yes |
 
 Files changed:
 
@@ -183,6 +230,8 @@ Files changed:
 - **Antigravity:** `~/.gemini/config/hooks.json`, `~/.gemini/antigravity-cli/settings.json`
 
 They work in chats started afterwards. Codex asks you to approve its hooks first. A status line you already have is kept.
+
+Add-ons update together with the VS Code extension. The Cinnamon widget and panel icon only update when you run `./install.sh` again.
 
 To remove them, and undo auto-compact:
 
@@ -216,8 +265,13 @@ Everything is in `~/.local/share/quotaboo`:
 | Usage | Token counts, limits, dates, and model, folder, chat and branch names |
 | `config.json` | Your settings |
 | `handoffs/` | Notes from **Continue in…**. Those over a week old are deleted the next time you continue a chat |
+| `timeline/` | Which chat was continued where. Up to 200, for 90 days |
+| `checkpoints/` | Recent messages of your chats, for recovery. Up to 50 chats, for 7 days. Off by default |
+| `notifications/` | Your last 100 alerts, for 30 days |
 | `kept/` | Notes from Claude chats about to expire. Off by default |
 | `imported/` | Notes from imported chats |
+
+For chat efficiency and edit conflicts, QuotaBoo keeps counts and the names of files edited lately. Commands and their output are never saved.
 
 **What leaves your computer**
 
@@ -226,6 +280,14 @@ Everything is in `~/.local/share/quotaboo`:
 - Chat notes go to another AI only when you choose to continue there.
 
 Notes remove passwords and keys they recognize, but can miss some.
+
+### Privacy mode
+
+Turn it on before you share your screen: with **Privacy** in the dashboard, or the command. It hides the names of chats, folders, files, branches, skills and connectors in the dashboard, status bar, new alerts, widget and panel icon. Limits and token counts stay visible.
+
+Continuing chats, jumping to them, search, clean-up lists and project notes are off while it's on, because they show names.
+
+It works in all windows at once. It doesn't change your chats, notes or earlier alerts, and doesn't cover the AIs themselves. Alerts that arrive while it's on stay without names in the list.
 
 ## Development
 
@@ -239,6 +301,9 @@ npm test
 |---|---|
 | `collector.js` | Reads logs and limits, sends alerts, prints the data as JSON (`--csv` for CSV) |
 | `insights.js` | Estimates, tips and forecasts |
+| `activity.js` | Counts repeat reads, long results and failures in each chat |
+| `notifications.js` | Alert history, snooze and quiet hours |
+| `journal.js` | Handoff timeline and recovery |
 | `settings.js` | Settings and their defaults |
 | `compact.js` | Auto-compact |
 | `handoff.js` | Notes and continuing chats |
@@ -247,6 +312,9 @@ npm test
 | `storage.js`, `cleanup.js` | Disk space and clean-up |
 | `platform.js` | Differences between Linux, Windows and macOS |
 | `extension.js`, `media/` | VS Code extension and dashboard |
+| `display.js` | What one window shows: Privacy mode and the open project |
+| `preview.js`, `project.js` | Notes preview and project notes |
+| `desktop.js`, `desktop/` | Desktop monitor |
 | `desklet/`, `applet/` | Cinnamon widget and panel icon |
 | `antigravity.js` | Reads Antigravity's chats and limits |
 | `claude-code/` | Add-ons for all four tools |

@@ -169,6 +169,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         if (!parts.length) this._showText('AI');
         let names = new Map(Object.keys(data.tools).filter(id => this._shown(id)).flatMap(id => data.tools[id].limits).filter(l => l.short && l.name).map(l => [l.short, l.name.toLowerCase()]));
         this.set_applet_tooltip(`${names.size ? `${[...names].map(([short, name]) => `${short} = ${name}`).join(', ')}. ` : ''}Updated ${data.updatedLabel}`);
+        if (this._config().privacy) this._step = null;
         if (!this._step) this._renderHome(data); // a refresh must not interrupt a choice
     }
 
@@ -226,7 +227,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         } else if (!step.to) {
             say(`Continue "${step.chat.name}" in`, 'font-weight: bold;');
             say(step.chat.busy ? '⚠ This chat is still running. Let it finish first.' : 'The current chat is kept.', 'font-size: 90%;', !step.chat.busy);
-            if (step.chat.pid) add('Compact this chat', 'Shorten it with a summary', () => this._handoff({ compact: step.chat }, 'Finding chat…', { chat: step.chat }, r => this._go({ done: r.text })));
+            if (step.chat.pid && step.chat.tool !== 'codex') add('Compact this chat', 'Shorten it with a summary', () => this._handoff({ compact: step.chat }, 'Finding chat…', { chat: step.chat }, r => this._go({ done: r.text })));
             for (let id in data.tools) {
                 let t = data.tools[id];
                 if (t.bin) add(t.name + (id === step.chat.tool ? '' : ` (notes go to ${data.company[id]})`), t.room, () => this._models(step.chat, id));
@@ -275,16 +276,17 @@ class QuotaBooApplet extends Applet.TextIconApplet {
     }
 
     // Read from the file each time, so a change made in VS Code shows as soon as the popup opens.
-    _isCompact() {
+    _config() {
         try {
             let dir = GLib.getenv('QUOTABOO_DATA_DIR') || GLib.get_home_dir() + '/.local/share/quotaboo';
             let [, bytes] = GLib.file_get_contents(dir + '/config.json');
-            return JSON.parse(imports.byteArray.toString(bytes)).popup === 'compact';
-        } catch (e) { return false; }
+            return JSON.parse(imports.byteArray.toString(bytes)) || {};
+        } catch (e) { return {}; }
     }
 
     _renderHome(data) {
-        let compact = this._isCompact();
+        let { popup, privacy } = this._config();
+        let compact = popup === 'compact';
         WIDTH = compact ? 220 : 300;
         if (this.menu.isOpen) this.menu.actor.grab_key_focus(); // see _renderStep
         this._box.destroy_all_children();
@@ -304,7 +306,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         }
         let shown = id => this['opt_show_' + id];
         let working = f => f.working.some(shown);
-        let active = compact ? [] : data.folders.filter(f => f.activeTools.some(shown)).sort((a, b) => working(b) - working(a)).slice(0, 4);
+        let active = compact || privacy ? [] : data.folders.filter(f => f.activeTools.some(shown)).sort((a, b) => working(b) - working(a)).slice(0, 4);
         if (active.length) {
             this._line(this._box);
             this._row(this._box, this._label(active.some(working) ? 'Working now' : 'Used recently', 'font-weight: bold;'));
@@ -323,7 +325,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         }
         this._line(this._box);
         let buttons = new St.BoxLayout({ style: 'spacing: 8px;' });
-        buttons.add_child(this._button(compact ? 'Continue' : 'Continue a chat', () => this._go({})));
+        if (!privacy) buttons.add_child(this._button(compact ? 'Continue' : 'Continue a chat', () => this._go({})));
         buttons.add_child(this._button('Refresh', b => { b.label = '…'; this._refresh(['--force']); }));
         if (!compact) buttons.add_child(this._button('Settings', () => { this.menu.close(); this.configureApplet(); }));
         this._box.add_child(buttons);

@@ -22,10 +22,18 @@
     "onWebviewPanel:quotaboo.panel"
   ],
   "scripts": {
-    "test": "node --test test/collector.test.js"
+    "test": "node --test \"test/*.test.js\""
   },
   "contributes": {
     "commands": [
+      {
+        "command": "quotaboo.desktop",
+        "title": "QuotaBoo: Open Desktop Monitor"
+      },
+      {
+        "command": "quotaboo.privacy",
+        "title": "QuotaBoo: Toggle Privacy Mode"
+      },
       {
         "command": "quotaboo.open",
         "title": "QuotaBoo: Open Dashboard"

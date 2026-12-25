@@ -43,11 +43,15 @@ function notifyCommand(title, body, { urgency = 'normal', logo, system = process
   return ['notify-send', [`--urgency=${urgency}`, '--app-name=QuotaBoo', `--icon=${logo || 'appointment-soon'}`, title, body], {}];
 }
 function notify(title, body, options = {}, done = () => {}) {
+  const event = require('./notifications.js').record(title, body, options.id);
+  if (event.muted) { done(null); return; }
+  ({ title, body } = event);
   if (process.env.QUOTABOO_SILENT) { done(null); return; } // for tests
   const [file, args, more] = notifyCommand(title, body, options);
   const child = spawn(file, args, { detached: !WIN, windowsHide: true, stdio: 'ignore', env: { ...process.env, ...more } });
-  child.on('error', done).on('exit', code => done(code ? new Error(`${file} failed`) : null));
-  if (options.leave) child.unref();
+  const end = err => { if (err && !options.leave) event.failed(); done(err); }; // a hook leaves at once and never tries again
+  child.on('error', end).on('exit', code => end(code ? new Error(`${file} failed`) : null));
+  if (options.leave && !WIN) child.unref(); // Windows would end the alert together with the hook, so there it waits
 }
 
 // True while the program that wrote this entry is still running. On Linux a reused id is noticed too.

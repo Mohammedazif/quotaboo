@@ -8,7 +8,7 @@ if [ -f media/logo.svg ] && [ -f logo-options/render-icons.sh ]; then
 fi
 npx --yes @vscode/vsce package --allow-missing-repository --skip-license --out quotaboo.vsix
 code --install-extension quotaboo.vsix --force
-shared="collector.js insights.js settings.js compact.js storage.js handoff.js platform.js search.js antigravity.js"
+shared="activity.js journal.js notifications.js collector.js insights.js settings.js compact.js storage.js handoff.js platform.js search.js antigravity.js"
 # The two need different names: Cinnamon tells add-ons apart by name only.
 install_addon() { mkdir -p "$2" && cp "$1"/* $shared "$2/" && cp media/logo.png "$2/icon.png"; }
 install_addon desklet/quotaboo@local "$HOME/.local/share/cinnamon/desklets/quotaboo@local"

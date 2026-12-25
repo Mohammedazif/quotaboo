@@ -1,0 +1,382 @@
+'use strict';
+// The planner, what leaves in Privacy mode, and the dashboard's pages, drawn here without a browser.
+const { SOURCE, root, put, lines, collectIn } = require('./helpers.js');
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { planWork } = require('../media/planner.js');
+const { display } = require('../display.js');
+const { problem } = require('../settings.js');
+const insights = require('../insights.js');
+
+const [MIN, HOUR, DAY] = [60e3, 3600e3, 864e5];
+const TABS = ['overview', 'planner', 'sessions', 'focus', 'chats', 'folders', 'usage', 'storage', 'alerts', 'settings', 'setup'];
+const copy = o => JSON.parse(JSON.stringify(o));
+
+// ---- The planner. One percent is worth `per` hours of work: with 0.1, a full limit lasts 10 hours.
+const now = Date.UTC(2026, 11, 25, 12);
+const limit = (short, percent, { per = 0.1, resets = 120, ...more } = {}) => ({ short, name: short === '5h' ? '5-hour limit' : 'Weekly limit', percent, minutes: short === '5h' ? 300 : 10080, resetsAt: now + resets * MIN,
+  ...(per ? { perPercent: per, lasts: percent < 100 ? { hours: (100 - percent) * per } : null } : { lasts: null }), ...more });
+const week = (percent, more) => limit('wk', percent, { resets: 4 * 1440, ...more });
+const ai = (name, limits, more) => [name.toLowerCase(), { name, limits, limitsAt: new Date(now - MIN).toISOString(), ...more }];
+const plan = (tools, { settings = {}, task = 'normal', hours = 4, used } = {}) => planWork(tools, settings, task, hours, used, now);
+const blocks = p => p.blocks.map(b => [b.id, b.minutes]);
+
+test('planner: uses the earliest reset first, then the next AI, for 4 and for 8 hours', () => {
+  const tools = [ai('Codex', [week(50)]), ai('Claude', [limit('5h', 90), week(20)])];
+  const p = plan(tools);
+  assert.deepStrictEqual(blocks(p), [['claude', 60], ['codex', 180]]);
+  assert.strictEqual(p.covered, 240);
+  assert.deepStrictEqual([p.best.id, p.best.minutes], ['codex', 300]); // the longest time without a break
+  assert.deepStrictEqual([p.resting, p.unknown], [[], []]);
+  const long = plan(tools, { hours: 8 });
+  assert.deepStrictEqual(blocks(long), [['claude', 60], ['codex', 300], ['claude', 120]]); // Claude is full again by then
+  assert.strictEqual(long.covered, 480);
+});
+
+test('planner: a quick fix takes half your usual usage and prefers a free plan, a large refactor takes twice as much', () => {
+  const one = [ai('Claude', [week(90)])];
+  assert.deepStrictEqual(['quick', 'normal', 'heavy'].map(task => plan(one, { task }).covered), [120, 60, 30]);
+  const two = [ai('Claude', [week(20)]), ai('Antigravity', [week(80)], { free: true })];
+  assert.deepStrictEqual(['quick', 'normal', 'heavy'].map(task => plan(two, { task }).best.id), ['antigravity', 'claude', 'claude']);
+});
+
+test('planner: keeps your reserve, and says so when an AI has reached it', () => {
+  const settings = { reserveClaude: 10 };
+  assert.strictEqual(plan([ai('Claude', [week(80)])], { settings }).covered, 60); // 20% left, half of it kept
+  const p = plan([ai('Claude', [week(92)])], { settings });
+  assert.deepStrictEqual(p.resting, [{ id: 'claude', name: 'Claude', at: now + 4 * DAY, why: 'at your 10% reserve', known: true }]);
+  assert.deepStrictEqual([p.best, p.blocks], [undefined, []]);
+  // It is kept after the reset as well: 90% of two hours, in steps of five minutes.
+  assert.deepStrictEqual(blocks(plan([ai('Claude', [limit('5h', 95, { per: 0.02, resets: 60 })])], { settings })), [[null, 60], ['claude', 105]]);
+});
+
+test('planner: an AI at its limit counts again after its reset, or is named with its reset time', () => {
+  const p = plan([ai('Claude', [limit('5h', 100, { resets: 60 }), week(20)])]);
+  assert.deepStrictEqual(blocks(p), [[null, 60], ['claude', 180]]);
+  assert.strictEqual(p.covered, 180);
+  assert.deepStrictEqual(p.resting, [{ id: 'claude', name: 'Claude', at: now + HOUR, why: 'used up', known: true }]);
+  assert.strictEqual(p.best, undefined); // nothing to use right now
+  const guess = plan([ai('Claude', [limit('5h', 100, { resets: 60, per: 0 })])]);
+  assert.deepStrictEqual([guess.blocks, guess.resting[0].known, guess.resting[0].at], [[], false, now + HOUR]);
+  assert.strictEqual(plan([ai('Claude', [limit('5h', 100), week(100)])]).resting[0].at, now + 4 * DAY); // the later of two
+  assert.strictEqual(plan([ai('Claude', [week(98)])]).resting[0].why, 'under 15 min left');
+});
+
+test('planner: a limit that starts when you use it, and a reset that moves', () => {
+  const idle = ai('Claude', [limit('5h', 0, { per: 0.02, idle: true })]); // two hours of work in each five
+  assert.deepStrictEqual(blocks(plan([idle], { hours: 8 })), [['claude', 120], [null, 180], ['claude', 120]]);
+  const at = resets => blocks(plan([ai('Claude', [limit('5h', 95, { resets })])]));
+  assert.deepStrictEqual(at(30), [['claude', 240]]);
+  assert.deepStrictEqual(at(200), [['claude', 30], [null, 170], ['claude', 40]]);
+});
+
+test('planner: which readings count, and why the others do not', () => {
+  // age: minutes since the reading. used: when the AI was last used, counted from the reading.
+  const read = (age, more, used) => plan([ai('Grok', [week(50)], { limitsAt: new Date(now - age * MIN).toISOString(), ...more })], { used: used === undefined ? {} : { grok: now - age * MIN + used } });
+  const why = p => p.unknown.map(u => u.why).join();
+  assert.strictEqual(why(read(59, {}, 50 * MIN)), '');
+  assert.strictEqual(why(read(61, {}, 50 * MIN)), 'no current reading');
+  assert.strictEqual(why(read(600, {}, -MIN)), ''); // an older one holds until the next use
+  assert.strictEqual(why(read(600, {}, 30e3)), ''); // a reply and its reading are a moment apart
+  assert.strictEqual(why(read(600, { limitsError: 'x' })), 'no current reading');
+  assert.strictEqual(why(read(600, { limits: [week(50, { resets: -5 })] })), 'no current reading'); // reset since then
+  assert.strictEqual(read(5, { limits: [week(99, { resets: -2 })] }).covered, 240); // just reset, so full again
+  assert.strictEqual(why(read(5, { limits: [] })), 'no current reading');
+  assert.strictEqual(why(read(5, { limitsAt: undefined })), 'no current reading');
+  assert.strictEqual(why(read(5, { limits: [week(50, { per: 0 })] })), 'no estimate yet');
+  assert.strictEqual(why(read(5, { limits: [week(50), limit('5h', 10, { per: 0 })] })), 'no estimate yet'); // that one could run out first
+  assert.strictEqual(why(read(5, { service: { down: true } })), 'service is down');
+});
+
+test('planner: every AI is planned with, waiting, or named with a reason', () => {
+  let seen = 0;
+  for (const percent of [0, 50, 98, 100, 104]) for (const resets of [-10, 20, 500]) for (const per of [0, 0.001, 0.1]) for (const age of [1, 90]) for (const reserve of [0, 30]) for (const task of ['quick', 'normal', 'heavy']) for (const hours of [4, 8]) {
+    const p = plan([ai('Claude', [limit('5h', percent, { resets, per })], { limitsAt: new Date(now - age * MIN).toISOString() })], { settings: { reserveClaude: reserve }, task, hours });
+    assert.ok(p.covered || p.resting.length || p.unknown.length, JSON.stringify({ percent, resets, per, age, reserve, task, hours }));
+    assert.ok(p.covered <= hours * 60 && p.calendar.every(c => c.left >= 0));
+    seen++;
+  }
+  assert.strictEqual(seen, 1080);
+});
+
+test('planner: the calendar has the coming resets in order', () => {
+  const p = plan([ai('Claude', [week(103), limit('5h', 10), limit('5h', 0, { idle: true })]), ai('Grok', [week(40, { resets: 30 }), week(5, { resets: -30 })], { service: { down: true } })]);
+  assert.deepStrictEqual(p.calendar.map(c => [c.id, (c.at - now) / MIN, c.left]), [['grok', 30, 60], ['claude', 120, 90], ['claude', 5760, 0]]);
+});
+
+test('how long it lasts: a limit that is used up still tells what one percent is worth', () => {
+  const at = Date.now();
+  const l = { percent: 100, minutes: 300, resetsAt: at + HOUR };
+  assert.strictEqual(insights.lasting(l, null, {}, 5e5, { [l.resetsAt]: 5e4 }, at), null);
+  assert.strictEqual(l.perPercent, 0.1);
+});
+
+// ---- A reading with every field filled. `word` is in every name, so that it can be looked for.
+const word = 'Planted';
+const PLANTED = new RegExp(word, 'i');
+const u = n => ({ input: n, cached: n * 9, output: n / 10 });
+let nothingYet;
+const empty = () => copy(nothingYet = nothingYet || collectIn(path.join(root, 'empty'), { env: { QUOTABOO_SILENT: '1' } }));
+function reading() {
+  const d = empty();
+  const t0 = Date.now();
+  const home = `/home/${word}`;
+  const ids = Object.keys(d.tools);
+  const daily = Array.from({ length: 30 }, (_, i) => ({ date: '', label: `${i + 1} Dec`, ...u(1000 * (i + 1)) }));
+  for (const id of ids) {
+    const name = d.tools[id].name;
+    Object.assign(d.tools[id], { installed: true, dormant: false, bin: `${home}/bin/${id}`, plan: 'pro', period: 'week', daily, today: u(1000), d7: u(5000), prev7: u(4000), d30: u(9000), all: u(9000), models: { 'model-5': u(9000) }, sources: { cli: u(9000) }, hours: Array(24).fill(5),
+      limits: [['5h', '5-hour limit', 60, 300], ['wk', 'Weekly limit', 40, 10080]].map(([short, n, percent, minutes]) => ({ label: short, short, main: true, name: n, percent, minutes, resetsAt: t0 + minutes * MIN / 2, resetLabel: 'soon', resetShort: 'soon', perPercent: 0.1, lasts: { hours: (100 - percent) / 10, text: 'some work', short: '~4 h' }, forecast: { over: false, text: 'Enough left' } })),
+      limitsAt: new Date(t0 - MIN).toISOString(), limitsAtLabel: 'now', limitsError: `could not run ${home}/bin/${id}`, planEnds: new Date(t0 + DAY).toISOString(), planEndsLabel: '26 Dec', planDaysLeft: 1, lasts: { hours: 4, text: 'about 4 h of work', short: '' },
+      why: { size: { 'Under 50K': 5 }, effort: { high: 5 }, source: { 'Your chats': 5, Subagents: 1, [`Skill: ${word}`]: 1, [`Connector: ${word}`]: 1, [`${word}Other`]: 1 }, branch: { [`${word}App: main`]: 5 } }, fit: { fit: 'good', text: `${name}: your plan fits.` }, newField: word });
+    d.limitWeeks[id] = [{ end: t0, label: '25 Dec', peak: 60, current: true }];
+  }
+  const use = { models: { 'model-5': u(5) }, daily: daily.map(({ label, date, ...x }) => x), today: u(1000), d7: u(5000), d30: u(9000), last: t0 - HOUR, lastLabel: 'now', agoLabel: '1 h ago', weekShare: 5, limit: { percent: 15, stop: true, reached: false }, newField: word };
+  d.folders = [0, 1].map(i => ({ ...use, path: path.resolve(`${home}/app${i}`), name: `${word}App${i}`, parent: `~/${word}`, by: Object.fromEntries(ids.map(id => [id, use])), tools: ids, activeTools: ids, working: ['claude'] }));
+  d.sessions = ids.map((tool, i) => ({ id: `${word}-chat-${i}`, tool, pid: 100 + i, name: `${word} chat ${i}`, folder: `${word}App${i % 2}`, path: d.folders[i % 2].path, at: d.folders[i % 2].path, last: t0, lastLabel: 'now', busy: false, action: 'Idle', context: 120e3, contextMax: 400e3, share: 2, tokens: 5000, score: 80, issues: ['2 repeat reads'], compact: true, newField: word }));
+  d.buddy = Object.fromEntries([...Object.keys(d.buddy), 'all', ...ids].map(k => [k, { level: 50, mood: 'happy', text: 'Enough left', svg: '<svg/>', file: `${home}/buddy.svg` }]));
+  d.move = { from: 'codex', to: 'claude', name: 'Claude', limit: '5h limit', percent: 96, resetsAt: t0 + HOUR, left: 28, lasts: 'about 1 h', key: `${word}-key`, chats: [d.sessions[1].id] };
+  d.costs = Object.fromEntries(ids.map(id => [id, [{ id: word, share: 5, name: `${word} chat`, folder: word, last: 'now', open: false }]]));
+  d.timeline = [[{ tool: 'claude', to: 'codex', name: word, model: '', at: t0, cwd: home, confirmed: false }]];
+  d.recovery = [{ at: t0, id: word, tool: 'claude', name: word, cwd: home }];
+  d.analysis = { models: { claude: { 'model-5': { count: 1, ms: 4200 } } }, chats: [{ id: word, tool: 'claude', name: word, tokens: 5, score: 50, issues: [], cwd: home }], conflicts: [{ file: `${word}.js`, key: word, sessions: [d.sessions[0].id, d.sessions[1].id] }] };
+  d.notifications = [{ at: t0, title: 'Claude needs your input', body: word, muted: false }];
+  d.folderLimits = [{ path: d.folders[0].path, tool: 'claude', name: word, percent: 15, stop: true, used: 5 }];
+  d.setup = { done: true, claude: true, codex: true, grok: true, antigravity: true };
+  d.storage = { at: t0, tools: Object.fromEntries(ids.map(id => [id, { temp: 1e6, chats: 1e6, programs: 1e6, old: 0, other: 0, total: 3e6 }])), otherTemp: 0, disk: { free: 1e9, total: 1e11, low: true } };
+  d.newField = { [word]: word };
+  return d;
+}
+const inPrivate = d => { d.settings.privacy = true; return d; };
+
+test('privacy: no planted name leaves, whatever field it is in', () => {
+  const d = inPrivate(reading());
+  const before = JSON.stringify(d);
+  const shown = display(d, [d.folders[0].path]);
+  assert.doesNotMatch(JSON.stringify(shown), PLANTED);
+  assert.strictEqual(JSON.stringify(d), before); // other windows use the same reading
+  assert.deepStrictEqual(shown.folders.map(f => f.name), ['Project 1', 'Project 2']);
+  assert.deepStrictEqual(shown.sessions.map(s => [s.id, s.name, s.folder]), [1, 2, 3, 4].map(n => [`Chat ${n}`, `Chat ${n}`, `Project ${2 - n % 2}`]));
+  assert.deepStrictEqual([shown.focus, shown.windows], [['Project 1'], ['Chat 1', 'Chat 3']]);
+  assert.deepStrictEqual(shown.tools.claude.why.source, { 'Your chats': 5, Subagents: 1, Skills: 1, Connectors: 1, Other: 1 });
+  assert.deepStrictEqual([shown.tools.claude.bin, shown.tools.claude.limitsError, shown.folders[0].today], [true, 'Check unavailable', d.folders[0].today]); // the figures stay
+  d.settings.privacy = false;
+  assert.strictEqual(display(d, []).sessions[0].name, `${word} chat 0`);
+  assert.strictEqual(display(null, []), null);
+});
+
+test('privacy: nor from the real collector, in a home whose path has the name', () => {
+  const dir = path.join(root, `${word}Home`);
+  const cwd = path.join(dir, `${word}App`);
+  const id = 'aaaaaaaa-1111-4222-8333-444444444444';
+  fs.mkdirSync(path.join(cwd, '.git'), { recursive: true });
+  const same = { sessionId: id, cwd, gitBranch: `${word}-branch`, timestamp: new Date(Date.now() - 5 * MIN).toISOString() };
+  put(`${dir}/claude/projects/app/${id}.jsonl`, lines([
+    { ...same, type: 'user', message: { role: 'user', content: `${word} is a secret` } },
+    { ...same, type: 'assistant', requestId: 'r1', message: { id: 'm1', model: 'claude-opus-4-1', role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: `mcp__${word}__read`, input: { file_path: `${cwd}/${word}.js` } }], usage: { input_tokens: 5000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 500 } } },
+  ]));
+  const data = collectIn(dir, { env: { QUOTABOO_SILENT: '1' } });
+  assert.match(JSON.stringify(data.folders), PLANTED); // it was read
+  const shown = display(inPrivate(data), [cwd]);
+  assert.doesNotMatch(JSON.stringify(shown), PLANTED);
+  assert.deepStrictEqual(shown.focus, ['Project 1']);
+});
+
+test('focus: a subfolder finds its project, and the home folder is nobody\'s project', () => {
+  const at = (...p) => path.join(root, 'work', ...p);
+  for (const repo of [at('docs', 'app'), at('docs', 'app', 'packages', 'x')]) fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  for (const dir of [at('plain', 'src'), at('plain2'), at('docs', 'notes'), at('docs', 'app', 'src', 'deep'), at('docs', 'app', 'packages', 'x', 'src')]) fs.mkdirSync(dir, { recursive: true });
+  const projects = [root, at('docs'), at('docs', 'app'), at('docs', 'app', 'packages', 'x'), at('plain')]; // the first is the home folder
+  const data = { settings: {}, folders: projects.map(p => ({ path: p })), sessions: [{ id: 'one', path: at('docs', 'app', 'src'), at: at('docs', 'app') }, { id: 'two', path: at('plain'), at: at('plain') }, { id: 'none' }] };
+  const focus = (...roots) => { const s = display(data, roots); return [s.focus.map(p => path.relative(root, p).split(path.sep).join('/')), s.windows]; };
+  assert.deepStrictEqual(focus(at('docs', 'app', 'src', 'deep')), [['work/docs/app'], ['one']]);
+  assert.deepStrictEqual(focus(at('docs', 'app', 'packages', 'x', 'src')), [['work/docs/app/packages/x'], []]); // the nearest one
+  assert.deepStrictEqual(focus(at('docs', 'app')), [['work/docs/app', 'work/docs/app/packages/x'], ['one']]);
+  assert.deepStrictEqual(focus(at('docs', 'notes')), [[], []]); // docs only holds repositories
+  assert.deepStrictEqual(focus(at('plain2')), [[], []]); // only the home folder is around it, and it isn't in "plain"
+  assert.deepStrictEqual(focus(at('plain', 'src'), at('docs', 'app', 'src')), [['work/docs/app', 'work/plain'], ['one', 'two']]);
+  assert.strictEqual(focus(root)[0].length, 5);
+  assert.deepStrictEqual(focus(), [[], []]);
+});
+
+// ---- The pages. A small stand-in for the browser: it keeps what was drawn, so that it can be read and clicked.
+class Node {
+  constructor(tag) { Object.assign(this, { tag, kids: [], attrs: {}, style: {}, dataset: {}, classList: { add() {} }, className: '' }); }
+  append(...kids) { this.kids.push(...kids); }
+  replaceChildren(...kids) { this.kids = kids; }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v); }
+  getAttribute(k) { return this.attrs[k] ?? null; }
+  querySelector() { return null; }
+  contains() { return false; }
+  matches() { return this.tag === 'input' && !['checkbox', 'search'].includes(this.attrs.type); }
+  remove() {}
+  focus() {}
+  getContext() { return { drawImage() {} }; }
+  toDataURL() { return 'data:image/png;base64,AAAA'; }
+  get all() { return [this, ...this.kids.flatMap(k => (k instanceof Node ? k.all : []))]; }
+  get text() { return this.kids.map(k => (k instanceof Node ? k.text : String(k))).join(/^(b|span|button|i|label|code)$/.test(this.tag) ? '' : ' '); }
+  get textContent() { return this.text; }
+}
+function pages() {
+  const app = new Node('main');
+  const [sent, pictures] = [[], []];
+  const document = { body: new Node('body'), activeElement: null, hidden: false, getElementById: () => app, querySelector: () => null, querySelectorAll: () => [], createElement: tag => new Node(tag), importNode: n => n };
+  let listen;
+  const context = vm.createContext({ console, document, matchMedia: () => ({ matches: true }), scrollTo() {}, setInterval() {}, setTimeout() {}, addEventListener: (_, fn) => { listen = fn; },
+    Image: class { set src(v) { pictures.push(decodeURIComponent(v)); this.onload(); } }, DOMParser: class { parseFromString() { return { documentElement: new Node('svg') }; } },
+    acquireVsCodeApi: () => ({ getState: () => null, setState() {}, postMessage: m => sent.push(copy(m)) }) });
+  for (const n of ['planner', 'features', 'dashboard']) vm.runInContext(fs.readFileSync(path.join(SOURCE, 'media', `${n}.js`), 'utf8'), context, { filename: `${n}.js` });
+  const page = {
+    app, document, pictures, sent: () => sent.splice(0),
+    show(data, view, more) { listen({ data: { data: display(copy(data), [data.folders[0]?.path || root]), error: null, ...(view ? { view } : {}), ...more } }); return app.text; },
+    find: name => app.all.filter(n => ['button', 'input', 'select'].includes(n.tag) && [n.text, n.attrs['aria-label']].includes(name)),
+    one(name) { const [n] = page.find(name); assert.ok(n, `no "${name}" on the page`); return n; },
+    click(name) { page.one(name).onclick(); },
+    type(name, value, more, event = 'onchange') { const f = page.one(name); f[event]({ currentTarget: { type: f.attrs.type, value, valueAsNumber: Number(value), validity: { badInput: false }, ...more } }); return page.sent(); },
+    cards: () => app.all.filter(n => n.className === 'row arrangeBar').map(n => n.kids[0].text),
+  };
+  return page;
+}
+
+test('pages: every one is drawn, full and empty, without a stray value', () => {
+  const page = pages();
+  const none = () => { const d = empty(); for (const t of Object.values(d.tools)) t.installed = true; return d; };
+  for (const [data, what] of [[reading(), 'full'], [inPrivate(reading()), 'private'], [none(), 'empty'], [inPrivate(none()), 'empty and private']]) for (const view of TABS) {
+    const text = page.show(data, view);
+    assert.ok(text.length > 100, `${what} ${view}`);
+    assert.doesNotMatch(text, /\b(undefined|NaN|null|Infinity|true|false)\b|\[object/, `${what} ${view}`);
+    assert.doesNotMatch(text, /\b1 (days|tokens|chats|places)\b/, `${what} ${view}`);
+    if (data.settings.privacy) assert.doesNotMatch(JSON.stringify(page.app.all.map(n => [n.attrs, n.kids.filter(k => typeof k === 'string')])), PLANTED, `${what} ${view}`);
+  }
+  assert.match(page.show(none(), 'usage'), /Tokens per day Table No usage\./);
+});
+
+test('pages: Compact is there for the chats that can take it, so not for Codex', () => {
+  const page = pages();
+  for (const view of ['sessions', 'chats']) {
+    page.show(reading(), view);
+    page.sent();
+    for (const b of page.find('Compact')) b.onclick();
+    assert.deepStrictEqual(page.sent(), reading().sessions.filter(s => s.tool !== 'codex').map(s => ({ compact: s.id })), view);
+  }
+});
+
+test('pages: Setup says that a program was found, without its path in Privacy mode', () => {
+  const page = pages();
+  assert.ok(page.show(reading(), 'setup').includes(`/home/${word}/bin/claude`));
+  assert.strictEqual(page.show(inPrivate(reading()), 'setup').match(/\bFound\b/g)?.length, 4);
+});
+
+test('pages: in Privacy mode there is no Clean up, and the weekly picture has totals only', () => {
+  const page = pages();
+  const cleanup = d => ['overview', 'storage'].map(view => /Clean up/.test(page.show(d, view)));
+  assert.deepStrictEqual([cleanup(reading()), cleanup(inPrivate(reading()))], [[true, true], [false, false]]);
+  for (const d of [reading(), inPrivate(reading())]) {
+    page.show(d, 'usage');
+    page.click('Weekly picture');
+    assert.ok(page.find('Save picture').length); // it is there, and stays when a new reading arrives
+    page.show(d);
+    page.click('Close');
+    assert.match(page.pictures.at(-1), /My AI week/);
+    assert.doesNotMatch(page.pictures.at(-1), PLANTED);
+  }
+});
+
+test('pages: moving a card keeps the place of the cards that are not there, and shows at once', () => {
+  const page = pages();
+  const d = reading();
+  d.settings.cardOrder = 'limits,claude,codex,grok,antigravity,attention,working,coach';
+  page.show(d, 'overview');
+  page.click('Arrange');
+  page.click('Grok'); // only this AI
+  assert.deepStrictEqual(page.cards(), ['Time left', 'Grok', 'Needs attention', 'Working now']);
+  page.sent();
+  page.click('Move Grok later');
+  assert.deepStrictEqual(page.sent().at(-1), { set: 'cardOrder', value: 'limits,claude,codex,attention,antigravity,grok,working,coach' });
+  assert.deepStrictEqual(page.cards(), ['Time left', 'Needs attention', 'Grok', 'Working now']);
+  page.click('Move Grok later'); // a quick second click goes on from there
+  assert.deepStrictEqual(page.cards(), ['Time left', 'Needs attention', 'Working now', 'Grok']);
+  page.show(d); // a reading from before the clicks
+  assert.deepStrictEqual(page.cards(), ['Time left', 'Needs attention', 'Working now', 'Grok']);
+  page.sent();
+  page.click('Move Grok earlier'); page.click('Move Grok earlier');
+  assert.deepStrictEqual(page.sent().at(-1), { set: 'cardOrder', value: d.settings.cardOrder }); // back as it was
+  page.click('Move Time left earlier'); // it is the first
+  assert.deepStrictEqual(page.sent(), []);
+});
+
+test('pages: days and tokens read right at 0, 1 and more, and a plan ends on the same day everywhere', () => {
+  const page = pages();
+  const day = n => { const x = new Date(); x.setDate(x.getDate() + n); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+  const left = n => { const d = reading(); d.settings.renewClaude = day(n); return page.show(d, 'planner').match(/date has passed|\btoday\b|\d+ days? left/)[0]; };
+  assert.deepStrictEqual([-1, 0, 1, 2].map(left), ['date has passed', 'today', '1 day left', '2 days left']);
+  const d = reading();
+  d.sessions[0].tokens = 1; d.sessions[1].tokens = 0;
+  assert.match(page.show(d, 'sessions'), /\b1 token\b(?!s)[\s\S]*\b0 tokens\b/);
+  // 20:00 UTC on the 13th is the 14th in India. The collector's label is in your own time.
+  Object.assign(d.tools.codex, { planEnds: '2027-01-13T20:00:00.000Z', planEndsLabel: '14 Jan 2027', planDaysLeft: 20 });
+  assert.match(page.show(d, 'overview'), /14 Jan 2027 \(20 days\)/);
+  assert.match(page.show(d, 'planner'), /Plan ends 14 Jan 2027, 20 days left/);
+  assert.doesNotMatch(page.app.text, /13 Jan|2027-01-13/);
+});
+
+test('pages: the planner names every AI that it leaves out', () => {
+  const page = pages();
+  const d = reading();
+  d.tools.claude.limits[0].percent = 100;
+  d.tools.codex.limits = [];
+  d.tools.grok.service = { down: true, text: 'is down' };
+  const text = page.show(d, 'planner');
+  for (const line of [/Claude: used up, resets [^.]+\./, /Codex: no current reading\./, /Grok: service is down\./]) assert.match(text, line);
+});
+
+test('pages: a wrong value is sent on, and settings.js says why it is turned down', () => {
+  const page = pages();
+  page.show(reading(), 'planner');
+  page.sent();
+  const why = (...typed) => { const m = page.type(...typed); assert.strictEqual(m.length, 1, typed.join()); return problem({}, m[0].set, m[0].value); };
+  const unfinished = { validity: { badInput: true } };
+  assert.match(why('Claude monthly price', '-3'), /^Enter 0 to /);
+  assert.match(why('Claude monthly price', '', unfinished), /^Enter 0 to /); // it isn't taken for an empty one
+  assert.match(why('Three-letter currency code', 'e1'), /like USD/);
+  assert.match(why('Claude reserve percentage', '120'), /^Enter 0 to 99/);
+  assert.match(why('Claude renewal date', '', unfinished, 'onblur'), /like 2027-01-28/);
+  for (const [name, value, set, saved] of [['Claude monthly price', '20', 'priceClaude', 20], ['Claude monthly price', '', 'priceClaude', null], ['Three-letter currency code', 'eur', 'currency', 'EUR'], ['Claude renewal date', '2027-01-28', 'renewClaude', '2027-01-28'], ['Claude renewal date', '', 'renewClaude', '']]) {
+    assert.deepStrictEqual(page.type(name, value), [{ set, value: saved }]);
+    assert.strictEqual(problem({}, set, saved), null);
+  }
+  // A date field reports each digit of the year. Those are not saved.
+  for (const value of ['0002-01-28', '0020-01-28', '0202-01-28']) assert.deepStrictEqual(page.type('Claude renewal date', value), []);
+});
+
+test('pages: saving one field leaves alone what is being typed in the next', () => {
+  const page = pages();
+  page.show(reading(), 'planner');
+  const field = Object.assign(page.one('Codex monthly price'), { value: '23', defaultValue: '23', validity: { badInput: false } }); // "23." reads as 23
+  page.document.activeElement = field;
+  const kept = () => { page.show(reading(), null, { saved: true }); return page.app.all.includes(field); };
+  page.app.oninput?.({ target: field });
+  assert.strictEqual(kept(), true);
+  field.value = '235';
+  assert.strictEqual(kept(), true);
+  Object.assign(field, { defaultValue: '235' });
+  page.app.onchange?.({ target: field }); // done, so what was saved is shown
+  assert.strictEqual(kept(), false);
+});
+
+test('pages: both switches for checkpoints say that turning them off deletes them', () => {
+  const page = pages();
+  assert.match(page.show(reading(), 'sessions'), /Save checkpoints[\s\S]*Turning it off deletes them\./);
+  assert.match(page.show(reading(), 'settings'), /Save chat checkpoints for 7 days[\s\S]*Turning this off deletes them\./);
+});
+
+test('Buddy: every mood has its own face, at any level', () => {
+  for (const level of [0, 50, 100]) {
+    const faces = ['happy', 'worried', 'asleep', 'working', 'waiting', 'celebrating'].map(mood => insights.buddySvg({ level, mood }));
+    assert.strictEqual(new Set(faces).size, 6);
+    for (const svg of faces) assert.doesNotMatch(svg, /undefined|NaN/);
+  }
+});

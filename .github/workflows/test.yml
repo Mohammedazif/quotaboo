@@ -15,4 +15,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      # For the test that opens the real desktop monitor in a virtual display. Without these it is skipped.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends xvfb x11-utils python3-gi gir1.2-gtk-3.0
       - run: npm test

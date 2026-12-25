@@ -140,7 +140,7 @@ function switchTo(tools, id, urgentAt) {
   if (!full) return null;
   // The one that lasts longest. Where that isn't known yet, a paid plan counts as two hours and a free one as half an hour.
   const hours = t => (t.lasts ? t.lasts.hours : t.free ? 0.5 : 2);
-  const best = Object.entries(tools).filter(([k, t]) => k !== id && t.bin && live(t).length && !(t.service && t.service.down) && roomIn(t) >= 20 && hours(t) >= 0.5)
+  const best = Object.entries(tools).filter(([k, t]) => k !== id && t.bin && live(t).length && !(t.service && t.service.down) && roomIn(t) >= 20 && roomIn(t) > (t.reserve || 0) && hours(t) >= 0.5)
     .sort(([, a], [, b]) => hours(b) - hours(a) || roomIn(b) - roomIn(a)).map(([k, t]) => ({ to: k, name: t.name, left: roomIn(t), lasts: t.lasts ? t.lasts.text : null }))[0];
   return best ? { from: id, limit: { '5h': '5h limit', wk: 'week', mo: 'month' }[full.short] || 'limit', percent: Math.round(full.percent), resetsAt: full.resetsAt, ...best } : null;
 }
@@ -260,7 +260,9 @@ function lasting(l, h, by, pace, seen, now = Date.now()) {
   }
   const earlier = Object.values(seen).sort((a, b) => a - b);
   const worth = each > 0 ? each : earlier[earlier.length >> 1];
-  if (!worth || !pace || percent >= 100) return null;
+  if (!worth || !pace) return null;
+  l.perPercent = Math.round(worth / Math.max(pace, fast) * 1e4) / 1e4; // hours of work in 1% of it, for the time after a reset
+  if (percent >= 100) return null;
   const hours = worth * (100 - percent) / Math.max(pace, fast);
   return { hours: Math.round(hours * 100) / 100, ...workText(hours) };
 }
@@ -303,10 +305,18 @@ function buddySvg({ level, mood: m }) {
   const top = 206 - level * 1.5; // the surface, from the feet to the crown
   const mid = top + (212 - top) * 0.5;
   const wave = (y, a) => `M40 ${y + a * 0.2}C70 ${y - a} 98 ${y - a} 128 ${y}S188 ${y + a} 216 ${y - a * 0.2}V230H40Z`;
+  // Signs have a dark edge and sit on the corner, so they can be read at every level, on dark and light backgrounds.
+  const edge = 'stroke="#27194c" stroke-width="7" stroke-linejoin="round"';
+  const badge = (fill, sign) => `<circle cx="200" cy="55" r="22" fill="${fill}" ${edge}/><path d="${sign}" fill="none" stroke="#27194c" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>`;
+  const expression = {
+    waiting: `<circle cx="128" cy="149" r="7" fill="white"/>${badge('#ffce57', 'M192 50q0-8 8-8t8 7q0 5-5 8-3 2-3 5M200 69v.1')}`,
+    working: `<path d="M118 147q10 8 20 0" fill="none" stroke="white" stroke-width="6" stroke-linecap="round"/>${badge('white', 'M190 55v.1M200 55v.1M210 55v.1')}`,
+    celebrating: `<path d="M108 143q20 30 40 0Z" fill="white"/><g fill="#ffce57" paint-order="stroke" ${edge}><path d="M200 32l6.5 17 17 6.5-17 6.5-6.5 17-6.5-17-17-6.5 17-6.5Z"/><path d="M50 40l4 10 10 4-10 4-4 10-4-10-10-4 10-4Z"/></g>`,
+  }[m] || '';
   const eyes = m === 'asleep'
     ? '<g fill="none" stroke="white" stroke-width="7" stroke-linecap="round"><path d="M89 114Q102 126 115 114"/><path d="M141 114Q154 126 167 114"/></g><g fill="none" stroke="white" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"><path d="M150 66H166L150 84H166"/><path d="M174 80H184L174 92H184" stroke-width="5"/></g>'
     : `<g class="eyes"><g fill="white"><ellipse cx="102" cy="112" rx="13" ry="18"/><ellipse cx="154" cy="112" rx="13" ry="18"/></g><g class="look" fill="#14102b"><circle cx="${m === 'worried' ? 102 : 106}" cy="${m === 'worried' ? 119 : 116}" r="7.5"/><circle cx="${m === 'worried' ? 154 : 158}" cy="${m === 'worried' ? 119 : 116}" r="7.5"/></g></g>`
-      + (m === 'worried' ? '<g fill="none" stroke="white" stroke-width="7" stroke-linecap="round"><path d="M86 88L108 80"/><path d="M170 88L148 80"/><path d="M118 152Q128 142 138 152"/></g><path d="M184 84C190 94 192 98 188 103C184 107 177 104 177 98C177 94 181 90 184 84Z" fill="#8fdcff"/>' : '');
+      + (m === 'worried' ? '<g fill="none" stroke="white" stroke-width="7" stroke-linecap="round"><path d="M86 88L108 80"/><path d="M170 88L148 80"/><path d="M118 152Q128 142 138 152"/></g><path d="M183 82C189 93 191 97 187 102C183 107 176 104 176 97C176 93 179 89 183 82Z" fill="#d6f3ff" stroke="#27194c" stroke-width="5" stroke-linejoin="round" paint-order="stroke"/>' : '');
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="28 27 200 200" width="200" height="200"><defs>`
     + '<linearGradient id="qb-glass" x1="0" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="#5a5083"/><stop offset=".64" stop-color="#3d355f"/></linearGradient>'
     + '<linearGradient id="qb-blue" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3bbfff"/><stop offset="1" stop-color="#1787fa"/></linearGradient>'
@@ -314,7 +324,7 @@ function buddySvg({ level, mood: m }) {
     + `<clipPath id="qb-tank"><path d="${body}"/></clipPath></defs>`
     + `<path d="${body}" fill="url(#qb-glass)" stroke="#27194c" stroke-width="17" stroke-linejoin="round"/>`
     + (level > 0 ? `<g clip-path="url(#qb-tank)"><path d="${wave(top, 12)}" fill="url(#qb-blue)"/><path d="${wave(mid, -10)}" fill="url(#qb-orange)"/></g>` : '')
-    + `<path d="${body}" fill="none" stroke="white" stroke-width="9" stroke-linejoin="round"/>${eyes}</svg>`;
+    + `<path d="${body}" fill="none" stroke="white" stroke-width="9" stroke-linejoin="round"/>${eyes}${expression}</svg>`;
 }
 
 // Statuspage words, mildest first.

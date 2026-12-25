@@ -51,9 +51,26 @@ function folderLimit(cwd) {
   // The limit may have been changed or removed since the last reading.
   const now = shared('settings.js').folderLimits(readJson(path.join(DATA, 'config.json'), {}));
   const { period } = (latest.tools || {})[TOOL] || {};
-  return latest.folders.map(f => ({ name: f.name, path: f.path, period, share: ((f.by || {})[TOOL] || {}).weekShare, limit: (now[f.path] || {})[TOOL] }))
+  return (latest.folders || []).map(f => ({ name: f.name, path: f.path, period, share: ((f.by || {})[TOOL] || {}).weekShare, limit: (now[f.path] || {})[TOOL] }))
     .filter(f => f.limit && f.share !== undefined && (cwd === f.path || cwd.startsWith(f.path + path.sep)))
     .sort((a, b) => b.path.length - a.path.length)[0] || null;
+}
+
+// Why a new prompt has to wait, or only what to tell you about it: the part of a limit you keep aside, or a folder's own limit.
+function reached(d, config) {
+  const settings = shared('settings.js').readSettings(config);
+  const reserve = settings['reserve' + NAME];
+  if (reserve && settings['block' + NAME]) {
+    const t = readJson(path.join(DATA, 'latest-2.json'), null)?.tools?.[TOOL];
+    const age = Date.now() - Date.parse(t?.limitsAt);
+    if (age >= 0 && age < 3600e3 && t.limits?.some(l => l.short && !l.expired && l.resetsAt > Date.now() && (l.exact ?? l.percent) >= 100 - reserve)) {
+      return { decision: 'block', reason: 'QuotaBoo: ' + NAME + ' reached your ' + reserve + '% reserve. To use it, turn off blocking in QuotaBoo > Planner.' };
+    }
+  }
+  const f = folderLimit(d.cwd);
+  if (!f || f.share < f.limit.percent) return null;
+  const text = `QuotaBoo: ${settings.privacy ? 'This project' : f.name} used ${Math.round(f.share)}% of your ${NAME} ${f.period || 'week'}ly limit (folder limit ${f.limit.percent}%).`;
+  return f.limit.stop ? { decision: 'block', reason: `${text} Change it in QuotaBoo > Folders > ${settings.privacy ? 'this project' : f.name}.` } : { systemMessage: text };
 }
 
 // "/continue-in codex luna" is answered here, before it reaches the model, so it uses no tokens.
@@ -85,7 +102,7 @@ async function antigravity(d) {
     if (text) {
       // Antigravity keeps the message it was stopped at, so the model is told that nothing is left to do about it.
       const stop = out.decision === 'block';
-      const model = !stop ? '' : TYPED.test(prompt) ? 'The message above was a command for the QuotaBoo add-on, which has answered it. Ignore it.' : 'The message above was stopped by a folder limit in the QuotaBoo add-on and not answered.';
+      const model = !stop ? '' : TYPED.test(prompt) ? 'The message above was a command for the QuotaBoo add-on, which has answered it. Ignore it.' : 'The message above was stopped by a usage limit in the QuotaBoo add-on and not answered.';
       const markdown = text.replace(/^ {6}(models: .*)$/gm, '  - $1').replace(/^ {2}(continue-in \S+)/gm, '- `$1`').replace(/^(Optional model|To shorten)/gm, '\n$1');
       const message = shown => ({ systemMessage: { systemMessage: model, ...(shown ? { metadata: { user_markdown: markdown } } : {}) } });
       // The app and the editor panel fold an error into one line, so there it is a message that only you see.
@@ -99,7 +116,7 @@ async function antigravity(d) {
 }
 
 async function main(d) {
-  const config = readJson(path.join(DATA, 'config.json'), {});
+  const config = readJson(path.join(DATA, 'config.json'), {}) || {};
   const id = String(d.session_id || '').replace(/[^\w-]/g, '');
   const turn = path.join(TURNS, id || 'none');
   const where = () => `${sessionName(d.session_id) || (TOOL === 'claude' ? 'Claude Code' : NAME)} (${path.basename(d.cwd || '')})`;
@@ -107,17 +124,15 @@ async function main(d) {
   if (d.hook_event_name === 'UserPromptSubmit') {
     const typed = TYPED.exec(d.prompt || '');
     if (typed) return { decision: 'block', reason: `QuotaBoo: ${await continueIn(d, typed[1] || '').catch(e => e.message)}`, ...(TOOL === 'claude' ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', suppressOriginalPrompt: true } } : {}) };
-    const f = folderLimit(d.cwd);
-    if (f && f.share >= f.limit.percent) {
-      const text = `QuotaBoo: ${f.name} used ${Math.round(f.share)}% of your ${NAME} ${f.period || 'week'}ly limit (folder limit ${f.limit.percent}%).`;
-      if (f.limit.stop) return { decision: 'block', reason: `${text} Change it in QuotaBoo > Folders > ${f.name}.` };
-      return { systemMessage: text };
-    }
+    let told = null;
+    try { told = reached(d, config); } catch { /* an unusual reading never holds up a prompt */ }
+    if (told && told.decision) return told;
     fs.mkdirSync(TURNS, { recursive: true, mode: 0o700 });
     for (const n of fs.readdirSync(TURNS)) {
       try { if (Date.now() - fs.statSync(path.join(TURNS, n)).mtimeMs > 7 * 864e5) fs.rmSync(path.join(TURNS, n)); } catch { /* gone */ }
     }
     fs.writeFileSync(turn, String(Date.now()), { mode: 0o600 });
+    return told;
   } else if (/^Stop(Cancelled|Failure)$/.test(d.hook_event_name)) fs.rmSync(turn, { force: true });
   else if (d.hook_event_name === 'Stop') {
     let started = 0;
@@ -126,13 +141,15 @@ async function main(d) {
     if (config.done !== false && took >= (Number.isFinite(config.doneMinutes) ? config.doneMinutes : 1) * 60e3) // you are probably still watching a shorter reply
       notify(`${NAME} is done`, `${where()}, after ${Math.round(took / 60e3)} min.`);
   } else if (d.hook_event_name === 'PermissionRequest' || (d.hook_event_name === 'Notification' ? ASKS.includes(d.notification_type || d.notificationType) : d.hook_event_name === 'PreToolUse' && /^ask_?(user_?)?question$/i.test(d.tool_name || d.toolName || ''))) {
-    if (config.ask === false) return null;
-    // A question can be reported twice, a few seconds apart.
+    // The list of open chats shows a question by the time of this file, with or without the alert. A question can be
+    // reported twice, a few seconds apart, so the file also holds when the last alert was sent.
     const asked = `${turn}-asked`;
-    try { if (Date.now() - fs.statSync(asked).mtimeMs < 20e3) return null; } catch { /* first time */ }
+    let told = 0;
+    try { told = Number(fs.readFileSync(asked, 'utf8')); } catch { /* first time */ }
+    const again = Date.now() - told < 20e3;
     fs.mkdirSync(TURNS, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(asked, '', { mode: 0o600 });
-    notify(`${NAME} needs your input`, where());
+    fs.writeFileSync(asked, String(again ? told : Date.now()), { mode: 0o600 });
+    if (!again && config.ask !== false) notify(`${NAME} needs your input`, where());
   }
   return null;
 }

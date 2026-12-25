@@ -232,6 +232,25 @@ Off by default. Under **Settings > Backups**, click **Set up backups…** and ch
 
 To restore, click **Import…** and choose the backup.
 
+## Several accounts
+
+Use more than one account of Claude, Codex or Grok on this computer, such as work and personal. Each stays signed in, so you don't have to sign out and in.
+
+1. Go to **Settings > Accounts > Add account…**, choose the AI and enter a name.
+2. Choose **Sign in to another account**. The AI's own sign-in opens in a terminal. QuotaBoo doesn't see what you enter there.
+3. Click **New chat** beside the account to use it, or run **QuotaBoo: Start a New Chat**.
+
+Each account has its own card, limits, alerts, budget, folder limits and tokens. **Continue in…** lists them separately, and a chat always opens again in its own account.
+
+- **What an account is:** a folder, such as `~/.claude-work`, with its own sign-in, chats and settings. A new one starts with the AI's usual settings, without your own instructions, skills or connectors.
+- **You already have one:** choose **Use a folder I already have…**. That's the folder you set as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`.
+- **Alerts and status line:** add them to each account under **Settings > Open setup**.
+- **Remove** takes an account out of QuotaBoo only. The folder stays, with its sign-in and chats. Add it again to get its totals back.
+- **Side panels** in VS Code use the usual account. For another one, open a chat in a terminal.
+- **Antigravity** can only stay signed in to one account.
+
+QuotaBoo never switches accounts for you, and doesn't suggest another account of the same AI when one runs out. OpenAI's terms forbid getting around its limits.
+
 ## Several computers
 
 Off by default. Adds up your usage from all your computers, through a folder you already sync, such as Dropbox or Syncthing. There is no server and no new account.
@@ -337,6 +356,7 @@ node claude-code/setup.js --remove
 | Antigravity | `~/.gemini/antigravity*/brain` | `agy usage` |
 
 - Checking limits uses no tokens.
+- Other [accounts](#several-accounts) have the same files in their own folders.
 - Grok 2 support follows other projects' descriptions of its files, and hasn't been tried with a real Grok 2 yet. It doesn't say which chats are open, so those used in the last half hour are shown. Its chats are exported as notes.
 - Names, folders and full exports of Antigravity chats need a VS Code version that includes Node.js 22.13 or later.
 - Tokens count this computer only. Limits cover your whole account.
@@ -350,15 +370,18 @@ Everything is in `~/.local/share/quotaboo`:
 | Saved | Contents |
 |---|---|
 | Usage | Token counts, limits, dates, and model, folder, chat and branch names |
-| `config.json` | Your settings |
+| `config.json` | Your settings, and the names and folders of your accounts |
 | `handoffs/` | Notes from **Continue in…**. Those over a week old are deleted the next time you continue a chat |
 | `timeline/` | Which chat was continued where. Up to 200, for 90 days |
+| `salt.json` | A random number that makes the mark below |
 | `backups.json` | When and where backups were made, never the password |
 | `open-chats/` | Ids, names and folders of the chats in each VS Code window, to reopen them. For 7 days, no messages |
 | `checkpoints/` | Recent messages of your chats, for recovery. Up to 50 chats, for 7 days. Off by default |
 | `notifications/` | Your last 100 alerts, for 30 days |
 | `kept/` | Notes from Claude chats about to expire. Off by default |
 | `imported/` | Notes from imported chats |
+
+To notice when you sign in to another account, QuotaBoo keeps a scrambled mark of the account with its limits. Your email address isn't saved.
 
 For chat efficiency and edit conflicts, QuotaBoo keeps counts and the names of files edited lately. Commands and their output are never saved.
 
@@ -373,7 +396,7 @@ Notes remove passwords and keys they recognize, but can miss some.
 
 ### Privacy mode
 
-Turn it on before you share your screen: with **Privacy** in the dashboard, or the command. It hides the names of chats, folders, files, branches, skills and connectors in the dashboard, status bar, new alerts, widget and panel icon. Limits and token counts stay visible.
+Turn it on before you share your screen: with **Privacy** in the dashboard, or the command. It hides the names of chats, folders, files, branches, skills, connectors and accounts in the dashboard, status bar, new alerts, widget and panel icon. Limits and token counts stay visible.
 
 Continuing chats, jumping to them, search, clean-up lists and project notes are off while it's on, because they show names.
 

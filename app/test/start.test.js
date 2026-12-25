@@ -47,6 +47,7 @@ test('the app opens the dashboard, asks its questions, and stays in the tray', {
   assert.deepStrictEqual(steps.privacy, { notes: linux, windows: 1 });
   assert.ok(steps.saving.length && steps.saving.every(p => p.includes('showOverwriteConfirmation')));
   assert.deepStrictEqual(steps.tabs, []);
+  assert.deepStrictEqual(steps.empty, []);
   assert.strictEqual(steps['after a crash'], true);
   assert.strictEqual(steps['comes back'], true);
   assert.deepStrictEqual(steps.errors, []);

@@ -183,6 +183,21 @@ async function run() {
     }
   }
   say('tabs', misfits);
+  // No card is stretched to the height of the one beside it, which would leave it half empty.
+  w.setContentSize(1100, 800);
+  await wait(150);
+  say('empty', await inPage(w, `(async () => {
+    const out = [];
+    for (const b of document.querySelectorAll('.tabs button')) {
+      b.click();
+      await new Promise(ok => setTimeout(ok, 60));
+      for (const c of document.querySelectorAll('.card')) {
+        const free = Math.round(c.getBoundingClientRect().bottom - Math.max(...[...c.children].map(k => k.getBoundingClientRect().bottom)));
+        if (free > 40) out.push([b.textContent, c.querySelector('h2')?.textContent, free]);
+      }
+    }
+    return out;
+  })()`));
   const back = Promise.all(['render-process-gone', 'did-finish-load'].map(e => new Promise(ok => w.webContents.once(e, ok))));
   process.kill(w.webContents.getOSProcessId(), 'SIGKILL');
   await back;

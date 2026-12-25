@@ -98,7 +98,12 @@ button.main { background:var(--vscode-button-background); color:var(--vscode-but
 
 /* Keep cards readable in both the activity bar and editor tabs. */
 main { max-width:1120px; }
-.overviewGrid,.sessionGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr)); gap:14px; }
+/* Cards fill two columns evenly. Side by side in rows, each would be as high as the highest one next to it. */
+.flow { columns:2 340px; column-gap:16px; } .flow > * { break-inside:avoid; } .flow > * + * { margin-top:16px; }
+.overviewGrid { columns:2 410px; }
+/* One AI's price and renewal: the lines below its name begin under the price. */
+.sub { display:grid; gap:6px; } .sub > :not(:first-child) { padding-left:113px; } .sub + .sub { margin-top:6px; }
+.sessionGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr)); gap:14px; }
 .arrange,.session { display:flex; flex-direction:column; min-width:0; border:1px solid var(--line); border-radius:9px; }
 .arrange > .card { border:0; flex:1; padding-top:6px; }
 .arrangeBar { padding:7px 12px; align-items:center; }

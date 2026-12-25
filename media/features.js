@@ -55,7 +55,7 @@ function plannerPage(data, tools) {
   const others = [...resting.map(r => `${r.name}: ${r.why}${Number.isFinite(r.at) ? `, resets ${soonLabel(r.at)}` : ''}${!r.known && r.at < end ? ', no estimate after that' : ''}.`), ...unknown.map(u => `${u.name}: ${u.why}.`)];
   const priced = tools.filter(([, t]) => Number.isFinite(s[`price${t.name}`]));
   return [
-    el('div', { className: 'split' },
+    el('div', { className: 'flow' },
       section('Best AI to use now', choose,
         el('p', { className: 'headline' }, best ? who(best.id) : none ? 'Nothing left right now' : 'No estimate yet'),
         best ? el('p', {}, [planName(data.tools[best.id]), `${best.minutes < 1440 ? `About ${minutesText(best.minutes)}` : 'Over 24 h'} before the first limit at this pace`, best.reserve && `${best.reserve}% reserved`].filter(Boolean).join(' · ')) : null,
@@ -66,24 +66,24 @@ function plannerPage(data, tools) {
         el('p', { className: 'headline' }, covered === durationHours * 60 ? `Likely enough for ${durationHours} hours` : covered ? `About ${minutesText(covered)} of ${durationHours} hours covered` : none ? `Nothing left for the next ${durationHours} hours` : 'No estimate yet'),
         blocks.length ? el('div', { className: 'track schedule', 'aria-hidden': 'true' }, ...blocks.map(b => el('span', { style: { width: `${b.minutes / (durationHours * 60) * 100}%`, background: b.id ? color(b.id) : 'none' } }))) : null,
         blocks.length ? lineOf(...blocks.map((b, i) => (b.id ? el('span', {}, who(b.id), ` ${minutesText(b.minutes)}`, i ? mutedText(` from ${timeLabel(b.at)}`) : null) : mutedText(`Wait ${minutesText(b.minutes)}`)))) : null,
-        hintText('One AI at a time, earliest reset first. An AI at its limit or reserve counts again after its reset. Actual use varies.'))),
-    section('Quota calendar', null, calendar.length ? table(['Reset', 'AI', 'Limit', 'Left'], calendar.map(c => [dateLabel(c.at), who(c.id), c.name.replace(/ limit$/i, ''), `${Math.round(c.left)}%`]), 3) : hintText('No upcoming resets reported.')),
-    section('Reserve quota', null,
-      el('div', { className: 'settings' }, ...tools.map(([id, t]) => lineOf(el('span', { className: 'name' }, who(id)),
-        settingField(s, `reserve${t.name}`, `${t.name} reserve percentage`, { max: 99 }), '%',
-        tickBox(s, `block${t.name}`, 'Block new prompts'), s[`block${t.name}`] && !data.setup[id] ? action('Add-on needed', () => go('setup')) : null))),
-      hintText('Applies to each main limit. Set 0 to turn it off. Blocking needs the add-on and a recent reading. Turn blocking off to spend your reserve.')),
-    section('Subscriptions', priced.length ? el('b', {}, `${s.currency} ${priced.reduce((sum, [, t]) => sum + s[`price${t.name}`], 0).toFixed(2)} / month`) : null,
-      el('div', { className: 'settings' }, lineOf(el('span', { className: 'name' }, 'Currency'), settingField(s, 'currency', 'Three-letter currency code', { type: 'text', maxlength: 3, size: 4 })),
-        ...tools.map(([id, t]) => {
-          const renewal = s[`renew${t.name}`];
-          const limits = t.limits.filter(l => l.short && !l.expired).map(l => `${l.name} ${Math.round(l.percent)}%`);
-          return lineOf(el('span', { className: 'name' }, who(id)), 'Monthly price', settingField(s, `price${t.name}`, `${t.name} monthly price`, { max: 1e7, step: '0.01', placeholder: t.free ? 'Free' : '–' }),
-            'Next renewal', settingField(s, `renew${t.name}`, `${t.name} renewal date`, { type: 'date' }),
-            renewal ? mutedText(daysText(daysUntil(renewal))) : t.planEnds ? mutedText(`Plan ends ${t.planEndsLabel}, ${daysText(t.planDaysLeft)}`) : null,
-            limits.length ? mutedText(`${limits.join(' · ')} used`) : null);
-        })),
-      hintText('Total of the prices entered here, in one currency. Changing the code does not convert them.')),
+        hintText('One AI at a time, earliest reset first. An AI at its limit or reserve counts again after its reset. Actual use varies.')),
+      section('Quota calendar', null, calendar.length ? table(['Reset', 'AI', 'Limit', 'Left'], calendar.map(c => [dateLabel(c.at), who(c.id), c.name.replace(/ limit$/i, ''), `${Math.round(c.left)}%`]), 3) : hintText('No upcoming resets reported.')),
+      section('Reserve quota', null,
+        el('div', { className: 'settings' }, ...tools.map(([id, t]) => lineOf(el('span', { className: 'name' }, who(id)),
+          settingField(s, `reserve${t.name}`, `${t.name} reserve percentage`, { max: 99 }), '%',
+          tickBox(s, `block${t.name}`, 'Block new prompts'), s[`block${t.name}`] && !data.setup[id] ? action('Add-on needed', () => go('setup')) : null))),
+        hintText('Applies to each main limit. Set 0 to turn it off. Blocking needs the add-on and a recent reading. Turn blocking off to spend your reserve.')),
+      section('Subscriptions', priced.length ? el('b', {}, `${s.currency} ${priced.reduce((sum, [, t]) => sum + s[`price${t.name}`], 0).toFixed(2)} / month`) : null,
+        el('div', { className: 'settings' }, lineOf(el('span', { className: 'name' }, 'Currency'), settingField(s, 'currency', 'Three-letter currency code', { type: 'text', maxlength: 3, size: 4 })),
+          ...tools.map(([id, t]) => {
+            const renewal = s[`renew${t.name}`];
+            const limits = t.limits.filter(l => l.short && !l.expired).map(l => `${l.name} ${Math.round(l.percent)}%`);
+            return el('div', { className: 'sub' }, lineOf(el('span', { className: 'name' }, who(id)), 'Monthly price', settingField(s, `price${t.name}`, `${t.name} monthly price`, { max: 1e7, step: '0.01', placeholder: t.free ? 'Free' : '–' })),
+              lineOf('Next renewal', settingField(s, `renew${t.name}`, `${t.name} renewal date`, { type: 'date' }),
+              renewal ? mutedText(daysText(daysUntil(renewal))) : t.planEnds ? mutedText(`Plan ends ${t.planEndsLabel}, ${daysText(t.planDaysLeft)}`) : null),
+              limits.length ? mutedText(`${limits.join(' · ')} used`) : null);
+          })),
+        hintText('Total of the prices entered here, in one currency. Changing the code does not convert them.'))),
   ];
 }
 
@@ -173,7 +173,7 @@ function customCards(cards, settings) {
     // At the end it stays there but does nothing, so that the keyboard keeps its place.
     return action(sign, other ? swap : () => {}, { 'aria-label': title, title, ...(other ? {} : { 'aria-disabled': 'true' }) });
   };
-  return [el('div', { className: 'overviewGrid' }, ...shown.map(k => {
+  return [el('div', { className: 'flow overviewGrid' }, ...shown.map(k => {
     const [title, node] = cards.get(k);
     const folded = closed.has(k);
     const fold = () => { if (!closed.delete(k)) closed.add(k); choose('closedCards', [...closed].join(',')); };

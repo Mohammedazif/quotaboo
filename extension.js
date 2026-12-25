@@ -19,6 +19,7 @@ const { buddySvg } = require('./insights.js');
 const backup = require('./backup.js');
 const sync = require('./sync.js');
 
+const APP = vscode.env.appName === 'QuotaBoo'; // in a window of its own, see app/
 const REFRESH_MS = 60e3;
 const DATA_DIR = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
 // What the add-ons need side by side: the scripts that the AIs start, and everything those load.
@@ -56,7 +57,7 @@ function activate(context) {
     if (!now || now === codeAtStart) return false;
     if (ask || !told) {
       told = true;
-      vscode.window.showInformationMessage('QuotaBoo was updated. Reload this window to use it.', 'Reload').then(x => { if (x) vscode.commands.executeCommand('workbench.action.reloadWindow'); });
+      vscode.window.showInformationMessage(APP ? 'QuotaBoo was updated. Restart it to use the new version.' : 'QuotaBoo was updated. Reload this window to use it.', APP ? 'Restart' : 'Reload').then(x => { if (x) vscode.commands.executeCommand('workbench.action.reloadWindow'); });
     }
     return true;
   }
@@ -66,6 +67,9 @@ function activate(context) {
     const current = vscode.window.activeTextEditor?.document?.uri;
     const root = current && vscode.workspace.getWorkspaceFolder(current)?.uri?.fsPath;
     const roots = typeof root === 'string' ? [root] : Array.isArray(folders) ? folders.map(f => f.uri.fsPath) : [];
+    // The app has no folder open, so its current project is the one that was used last.
+    const latest = APP && data ? data.folders.reduce((a, f) => (f.last > (a ? a.last : 0) ? f : a), null) : null;
+    if (latest) roots.push(latest.path);
     return display(data && { ...data, backup: backup.info() }, roots);
   }
   const publish = more => { const shown = pageData(); for (const w of webviews) w.postMessage({ data: shown, error: shownError(), old: stale, ...more }); };
@@ -272,6 +276,13 @@ function activate(context) {
   // Brings the add-ons' copies of the scripts up to date. A hook can be running, so each file is replaced in one step.
   const addOns = path.join(DATA_DIR, 'claude-code');
   function copyScripts() {
+    // The app and the extension can be of different versions. Then the newer one's scripts stay.
+    const mark = path.join(addOns, 'version');
+    const own = JSON.parse(fs.readFileSync(path.join(context.extensionPath, 'package.json'), 'utf8')).version;
+    let there = '';
+    try { there = fs.readFileSync(mark, 'utf8'); } catch { /* none, or from before this was noted */ }
+    if (there.localeCompare(own, 'en', { numeric: true }) > 0) return;
+    if (there !== own) fs.writeFileSync(mark, own, { mode: 0o600 });
     for (const f of ADD_ON) {
       const from = path.join(context.extensionPath, f);
       const to = path.join(addOns, path.basename(f));
@@ -578,12 +589,12 @@ function activate(context) {
       const pids = s.pid ? ancestors(s.pid) : s.tool === 'codex' ? codexTerminals(s.path) : [];
       const t = await terminalOf(pids);
       if (t) { t.show(); return; }
-      if (pids.includes(process.pid)) { vscode.window.showInformationMessage('This chat is in a side panel of this window.'); return; }
+      if (pids.includes(process.pid)) { vscode.window.showInformationMessage(APP ? 'This chat is in a terminal window of its own.' : 'This chat is in a side panel of this window.'); return; }
       // Another window shows its terminal, but VS Code can't bring that window to the front.
       const where = pids.length && await openInWindow({ pids, jump: true });
       if (where) { vscode.window.showInformationMessage(where === true ? 'This chat is open in another VS Code window.' : `This chat is open in the VS Code window "${where}".`); return; }
       const folder = [s.path, s.at].find(f => f && fs.existsSync(f));
-      if (folder && await vscode.window.showInformationMessage('No matching terminal. Open the project in VS Code?', 'Open project') === 'Open project')
+      if (folder && await vscode.window.showInformationMessage(APP ? 'This chat can\'t be shown from here. Open its project?' : 'No matching terminal. Open the project in VS Code?', 'Open project') === 'Open project')
         await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder), { forceNewWindow: true });
       else if (!folder) vscode.window.showInformationMessage('No matching terminal or folder found.');
     } catch (e) { vscode.window.showWarningMessage(e.message); }
@@ -610,6 +621,7 @@ function activate(context) {
     const r = JSON.parse(line);
     const terminal = await terminalOf(r.pids);
     if (r.jump) {
+      if (APP) return 'no'; // its chats are in terminals that it can't bring to the front
       if (!terminal && !r.pids.includes(process.pid)) return 'no'; // the second is a chat in a side panel
       if (terminal) {
         terminal.show();
@@ -881,6 +893,7 @@ function activate(context) {
   }
 
   function desktop() {
+    if (APP) { vscode.commands.executeCommand('app.monitor'); return; }
     const monitor = require('./desktop.js').launch(DATA_DIR, message => vscode.window.showWarningMessage(message));
     if (monitor?.dispose) context.subscriptions.push(monitor);
   }

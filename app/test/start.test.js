@@ -1,0 +1,42 @@
+'use strict';
+// Starts the real app with a made-up home. On Linux without a screen, run it with xvfb-run.
+const { root, linux, put, lines, envOf } = require('../../test/helpers.js');
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+
+test('the app opens the dashboard, asks its questions, and stays in the tray', { timeout: 100e3 }, async () => {
+  const at = new Date().toISOString();
+  const project = path.join(root, 'boat');
+  put(path.join(project, 'readme.txt'), 'A blue boat');
+  put(`${root}/claude/projects/p/0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10.jsonl`, lines([
+    { type: 'user', timestamp: at, cwd: project, message: { role: 'user', content: 'Paint the boat' } },
+    { type: 'assistant', timestamp: at, cwd: project, message: { id: 'm1', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 1000, output_tokens: 500 } } }]));
+  for (const id of ['claude', 'codex', 'antigravity', 'grok']) put(`${root}/data/${id}-limits.json`, JSON.stringify({ tried: Date.now() + 36e5, ...(id === 'claude' ? { at, plan: 'max', limits: [{ label: 'session', percent: 30, resetText: null }] } : {}) }));
+  put(`${root}/data/config.json`, JSON.stringify({ setupDone: true }));
+  put(`${root}/claude/sessions/1.json`, JSON.stringify({ pid: process.pid, sessionId: '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10', cwd: project, name: 'Boat', status: 'idle', updatedAt: Date.now() }));
+  if (linux) for (const [name, does] of [['claude', 'exit 0'], ['x-terminal-emulator', `echo "$@" > "${root}/opened"`]]) { put(`${root}/bin/${name}`, `#!/bin/sh\n${does}\n`); fs.chmodSync(`${root}/bin/${name}`, 0o755); }
+  const env = envOf(root, { QUOTABOO_SILENT: '1', QUOTABOO_APP_DIR: path.join(root, 'app'), TERM: 'dumb', XDG_CONFIG_HOME: path.join(root, 'config') });
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(require('electron'), [path.join(__dirname, 'inside.js'), ...(process.env.QUOTABOO_APP_ARGS || '').split(' ').filter(Boolean)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '', said = '';
+  child.stdout.on('data', d => { out += d; });
+  child.stderr.on('data', d => { said += d; });
+  const code = await new Promise(done => child.on('close', done));
+  const steps = Object.assign({}, ...out.split('\n').filter(l => l.startsWith('{')).map(l => JSON.parse(l)));
+  assert.ok(!steps.failed && steps.done, `${steps.failed || 'It ended early'}\n${said.slice(-1500)}`);
+  assert.strictEqual(code, 0);
+  assert.ok(steps.dashboard.tabs.length > 3 && steps.dashboard.background);
+  assert.deepStrictEqual(steps.page, { node: 'undefined,undefined,undefined', root: null });
+  assert.deepStrictEqual(steps.stays, { at: 'quotaboo:', opened: ['https://example.com/away', 'https://example.com/tab'], windows: 1 });
+  assert.deepStrictEqual(steps.files, [200, 404, 404, 404]);
+  assert.deepStrictEqual([steps.input, steps.cancelled, steps.confirmed], ['Boat laptop', true, true]);
+  assert.deepStrictEqual(steps.export, { wrong: 'Use at least 10 characters', toast: 'Exported 1 chat', opened: ['out.tar.gz'] });
+  assert.deepStrictEqual(steps.monitor, { left: true, top: true });
+  if (linux) assert.deepStrictEqual(steps.continued, [true, true]);
+  assert.strictEqual(steps['comes back'], true);
+  assert.deepStrictEqual(steps.errors, []);
+  assert.deepStrictEqual(fs.readdirSync(path.join(root, 'data')).filter(n => /^monitor/.test(n)), []);
+});

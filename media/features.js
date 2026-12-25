@@ -151,7 +151,7 @@ function diagnostics(data, tools) {
 function projectPage(data, sessions, folders) {
   const local = folders.filter(f => data.focus.includes(f.path));
   const current = sessions.filter(s => data.windows.includes(s.id));
-  if (!local.length && !current.length) return [section('Project focus', null, hintText('Open a project with recent AI usage in this window.'))];
+  if (!local.length && !current.length) return [section('Project focus', null, hintText('No recent AI usage in this project.'))];
   const sum = k => local.reduce((n, f) => n + total(f[k]), 0);
   const names = [...new Set([...local.map(f => f.name), ...(local.length ? [] : current.map(s => s.folder))])];
   return [section('Project focus', null, el('p', { className: 'headline' }, names.length > 3 ? `${names.length} projects` : names.map(cutName).join(', ')),
@@ -198,7 +198,7 @@ function backupLines(s, b, { line, hint, number, select }) {
     b.folder ? line('Folder', el('code', {}, b.folder)) : null,
     el('p', {}, [b.last ? `Last: ${soonLabel(b.last.at)}, ${bytes(b.last.bytes)}` : 'No backup yet', next].filter(Boolean).join(' · ')),
     state ? el('p', b.failed && !b.running ? { className: 'warning' } : {}, state) : null,
-    hint(`${b.locked ? 'Protected with your password.' : 'Not protected with a password.'} Runs while VS Code is open. To restore, use Import… in Chats.`),
+    hint(`${b.locked ? 'Protected with your password.' : 'Not protected with a password.'} Runs while VS Code or the QuotaBoo app is open. To restore, use Import… in Chats.`),
     el('div', { className: 'filter' }, b.running ? null : commandButton('Back up now', 'backupNow'), b.folder ? commandButton('Show folder', 'backupShow') : null, commandButton('Change folder or password…', 'backupSetup')),
   ];
 }

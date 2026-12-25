@@ -1,6 +1,7 @@
 applet/**
 desklet/**
 test/**
+app/**
 install.sh
 PLAN.md
 *.vsix

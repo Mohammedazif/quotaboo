@@ -1,0 +1,45 @@
+name: Desktop app
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx electron --version
+      # Ubuntu doesn't let a program that isn't installed make its own sandbox.
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 && sudo apt-get update && sudo apt-get install --yes --no-install-recommends xvfb
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a npm test
+      - if: runner.os != 'Linux'
+        run: npm test
+      # The packages are kept with the run for two weeks, and published nowhere.
+      - run: npm run dist
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:package
+      - if: runner.os != 'Linux'
+        run: npm run test:package
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: QuotaBoo-${{ runner.os }}
+          path: |
+            app/dist/*.AppImage
+            app/dist/*.deb
+            app/dist/*.exe
+            app/dist/*.dmg
+          retention-days: 14

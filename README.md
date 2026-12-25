@@ -13,6 +13,7 @@ QuotaBoo shows your Claude Code, Codex, Grok and Google Antigravity (Gemini) lim
 - [Continue a chat](#continue-a-chat)
 - [Export and import](#export-and-import)
 - [Clean up](#clean-up)
+- [Desktop app](#desktop-app)
 - [Desktop monitor](#desktop-monitor)
 - [Add-ons](#add-ons)
 - [Data and privacy](#data-and-privacy)
@@ -20,7 +21,7 @@ QuotaBoo shows your Claude Code, Codex, Grok and Google Antigravity (Gemini) lim
 
 ## Install
 
-You need VS Code, Node.js, and at least one of Claude Code, Codex, Grok or Antigravity.
+You need VS Code, Node.js, and at least one of Claude Code, Codex, Grok or Antigravity. Without VS Code, use the [desktop app](#desktop-app).
 
 **Linux**
 
@@ -47,6 +48,7 @@ Later, the last numbers show at once and refresh in the background.
 | | Linux | Windows and macOS |
 |---|---|---|
 | VS Code extension | Yes | Automated tests only, not yet tried by hand |
+| Desktop app | Yes | Automated tests only, not yet tried by hand |
 | Desktop widget and panel icon | Cinnamon only | No |
 | Clean up | Yes | Shows files but can't delete them |
 
@@ -54,6 +56,7 @@ Later, the last numbers show at once and refresh in the background.
 
 - **VS Code:** the status bar, the QuotaBoo icon in the activity bar, and the dashboard.
 - **Widget and panel icon (Cinnamon):** right-click either one > **Configure** to choose what it shows.
+- **[Desktop app](#desktop-app):** the same dashboard in its own window, without VS Code.
 - **[Desktop monitor](#desktop-monitor):** a small window with what's left in each AI.
 
 Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all commands:
@@ -129,7 +132,7 @@ Change or turn off any of these under **Settings > Alerts**.
 | Backup failed | When you set up backups |
 | Weekly summary, saving tips and monthly plan check | On |
 
-VS Code or the widget must be running. Reply alerts also need the [add-ons](#add-ons), and so do input alerts, except for Antigravity.
+VS Code, the desktop app or the widget must be running. Reply alerts also need the [add-ons](#add-ons), and so do input alerts, except for Antigravity.
 
 The **Alerts** tab lists the last 100 alerts from the last 30 days. You can also snooze alerts there, or set quiet hours. Muted alerts only go to the list and aren't shown later. The same start and end hour mutes the whole day.
 
@@ -200,7 +203,7 @@ Full Antigravity chats open with `agy` in a terminal, and can't be continued in 
 Off by default. Under **Settings > Backups**, click **Set up backups…** and choose a folder and a password. Then choose how often, how many to keep, and whether project files are included.
 
 - **What is saved:** all your full chats and notes, and project files if you want. Each backup is complete, so the settings show how much space they need together.
-- **When:** every day or week, while VS Code is open. A missed one is made the next time you open it.
+- **When:** every day or week, while VS Code or the desktop app is open. A missed one is made the next time you open either.
 - **Password:** QuotaBoo keeps only what it needs to lock new backups, not to open them. **Without the password, nobody can open a backup.** A new password applies to new backups.
 - **Old backups:** the oldest is deleted only after the new one was read back in full. QuotaBoo deletes only backups it made itself, in the folder that is set now.
 - **If it fails**, such as when a drive isn't connected, you get an alert once a day and it tries again every hour.
@@ -228,6 +231,34 @@ If you sync the AIs' own folders, such as `~/.claude`, the same chats count once
 - Files in use, or changed in the last hour, can't be selected.
 - Saved chats, settings and projects are never listed.
 - Deleted files don't go to the trash.
+
+## Desktop app
+
+The dashboard in a window of its own, for when VS Code isn't open or installed. It shares its data and settings with the extension, so you can use both.
+
+There are no ready-made downloads. Build it on the system you want to use it on, with Node.js 22.12 or later:
+
+```bash
+cd app
+npm ci
+npm run dist
+```
+
+| System | What you get in `app/dist` | Size |
+|---|---|---|
+| Linux | `.deb` (`sudo apt install ./app/dist/QuotaBoo-*.deb`) and `.AppImage` | 100 to 130 MB |
+| Windows | An installer | About the same |
+| macOS | A `.dmg` for each kind of Mac | About the same |
+
+`npm start` runs it without building anything.
+
+- **Tray icon:** shows what's left, and opens, refreshes or quits the app. Closing the window leaves QuotaBoo running there, so alerts and backups go on.
+- **Small monitor:** in the tray menu. It stays on top of other windows, except on some Wayland desktops.
+- **Chats** open in your system's terminal, and projects in VS Code if you have it, otherwise in the file manager.
+- **Focus** shows the project you used last.
+- **Add-ons** still need Node.js.
+
+The packages aren't signed, so Windows and macOS warn you the first time. On Ubuntu 24.04 and later, use the `.deb`: the system can stop the AppImage from starting.
 
 ## Desktop monitor
 
@@ -263,7 +294,7 @@ Files changed:
 
 They work in chats started afterwards. Codex asks you to approve its hooks first. A status line you already have is kept.
 
-Add-ons update together with the VS Code extension. The Cinnamon widget and panel icon only update when you run `./install.sh` again.
+Add-ons update together with the VS Code extension or the desktop app, whichever is newer. The Cinnamon widget and panel icon only update when you run `./install.sh` again.
 
 To remove them, and undo auto-compact:
 
@@ -279,10 +310,12 @@ node claude-code/setup.js --remove
 |---|---|---|
 | Claude | `~/.claude/projects` | Claude Code's `/usage` |
 | Codex | `~/.codex/sessions` | Codex's local app server, or its logs |
-| Grok | `~/.grok/sessions` | Grok's log, as of its last check |
+| Grok 1 | `~/.grok/sessions` | Grok's log, as of its last check |
+| Grok 2 | `~/.grok/agent-host/sessions` | `grok usage` |
 | Antigravity | `~/.gemini/antigravity*/brain` | `agy usage` |
 
 - Checking limits uses no tokens.
+- Grok 2 support follows other projects' descriptions of its files, and hasn't been tried with a real Grok 2 yet. It doesn't say which chats are open, so those used in the last half hour are shown. Its chats are exported as notes.
 - Names, folders and full exports of Antigravity chats need a VS Code version that includes Node.js 22.13 or later.
 - Tokens count this computer only. Limits cover your whole account.
 - Cached tokens are left out unless you turn on **Include cached tokens**.
@@ -325,10 +358,11 @@ It works in all windows at once. It doesn't change your chats, notes or earlier 
 
 ## Development
 
-Plain JavaScript, with no build step.
+Plain JavaScript, with no build step for the extension.
 
 ```bash
 npm test
+cd app && npm ci && npm test   # the desktop app, in a real window
 ```
 
 | File | What it does |
@@ -352,7 +386,8 @@ npm test
 | `preview.js`, `project.js` | Notes preview and project notes |
 | `desktop.js`, `desktop/` | Desktop monitor |
 | `desklet/`, `applet/` | Cinnamon widget and panel icon |
-| `antigravity.js` | Reads Antigravity's chats and limits |
+| `antigravity.js`, `grok.js` | Where Antigravity and Grok keep their chats and limits |
+| `app/` | Desktop app. `app/vscode.js` stands in for VS Code, so `extension.js` runs there unchanged |
 | `claude-code/` | Add-ons for all four tools |
 | `logo-options/` | Logo artwork |
 

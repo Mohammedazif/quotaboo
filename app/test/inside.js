@@ -1,0 +1,128 @@
+'use strict';
+// Runs inside Electron, beside the real app, and uses it like a person would. Prints one line of JSON for each step.
+// Only the system's own dialogs, the browser and the file manager are replaced, because nobody is there to answer them.
+const { app, BrowserWindow, dialog, shell, ipcMain } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+const home = process.env.HOME;
+const shots = process.env.QUOTABOO_SHOTS;
+const opened = [];
+shell.openExternal = async url => { opened.push(url); };
+shell.openPath = async f => { opened.push(f); return ''; };
+shell.showItemInFolder = f => { opened.push(f); };
+const folder = path.join(home, 'shared');
+const target = path.join(home, 'out.tar.gz');
+dialog.showOpenDialog = async () => ({ filePaths: [folder] });
+dialog.showSaveDialog = async () => ({ filePath: target });
+const failed = message => { process.stdout.write(`${JSON.stringify({ failed: message })}\n`); app.exit(1); };
+dialog.showErrorBox = (title, text) => failed(`${title}: ${text}`);
+setTimeout(() => failed('It took too long'), 80e3).unref();
+
+const say = (step, value) => process.stdout.write(`${JSON.stringify({ [step]: value })}\n`);
+const wait = ms => new Promise(ok => setTimeout(ok, ms));
+async function until(what, look) {
+  for (const end = Date.now() + 25e3; Date.now() < end; await wait(60)) { const r = await Promise.resolve().then(look).catch(() => null); if (r) return r; }
+  throw new Error(`Waited too long for ${what}`);
+}
+const titled = t => BrowserWindow.getAllWindows().find(w => w.getTitle() === t);
+const inPage = (w, code) => w.webContents.executeJavaScript(code);
+const inDialogs = (w, code) => w.webContents.executeJavaScriptInIsolatedWorld(999, [{ code: `(() => { const root = globalThis.dialogs; ${code} })()` }]); // the preload's world
+const press = (w, label) => until(`the button ${label}`, () => inDialogs(w, `const all = [...root.querySelectorAll('button')]; const b = all.filter(b => b.textContent.startsWith(${JSON.stringify(label)}) && !b.disabled).pop(); if (b) b.click(); return Boolean(b);`));
+const shot = async (w, name) => { if (shots) { await wait(400); fs.writeFileSync(path.join(shots, `${name}.png`), (await w.webContents.capturePage()).toPNG()); } };
+
+async function run() {
+  const w = await until('the window', () => titled('QuotaBoo'));
+  const errors = [];
+  w.webContents.on('console-message', e => { if (e.level === 'error') errors.push(e.message); });
+  await until('the dashboard', () => inPage(w, "document.querySelectorAll('.tabs button').length > 3 && /Claude/.test(document.body.innerText)"));
+  await until('the window to show', () => w.isVisible());
+  say('dashboard', await inPage(w, "({ tabs: [...document.querySelectorAll('.tabs button')].map(b => b.textContent.trim()), background: getComputedStyle(document.documentElement).backgroundColor !== 'rgba(0, 0, 0, 0)' })"));
+  await shot(w, 'dashboard');
+  // The page has nothing of Node or Electron, and can't leave.
+  say('page', await inPage(w, "({ node: [typeof require, typeof process, typeof module].join(), root: document.querySelector('#quotaboo-dialogs').shadowRoot })"));
+  await inPage(w, "location.href = 'https://example.com/away'; window.open('https://example.com/tab'); window.open('file:///etc/passwd'); 0");
+  await wait(300);
+  say('stays', { at: new URL(w.webContents.getURL()).protocol, opened: opened.splice(0), windows: BrowserWindow.getAllWindows().length });
+  say('files', await Promise.all(['quotaboo://app/media/logo.svg', 'quotaboo://app/media/..%2Fextension.js', 'quotaboo://app/page/999', 'quotaboo://other/media/logo.svg'].map(async u => (await require('electron').net.fetch(u).catch(() => ({ status: 0 }))).status)));
+
+  // A text field that checks what is typed: sharing usage with a made-up folder.
+  fs.mkdirSync(folder, { recursive: true });
+  const post = m => ipcMain.emit('page', { sender: w.webContents, senderFrame: w.webContents.mainFrame }, m);
+  const type = text => inDialogs(w, `const f = root.querySelector('dialog input'); if (!f) return false; f.value = ${JSON.stringify(text)}; f.dispatchEvent(new Event('input')); return true;`);
+  post('syncSetup');
+  await until('the text field', () => type(''));
+  await shot(w, 'input');
+  await type('Boat laptop');
+  await press(w, 'OK');
+  const config = () => JSON.parse(fs.readFileSync(path.join(process.env.QUOTABOO_DATA_DIR, 'config.json'), 'utf8'));
+  say('input', await until('the setting', () => config().sync && config().sync.name));
+  // A question that needs an answer.
+  await until('the shared folder', () => inPage(w, "document.body.innerText.length > 0"));
+  await until('the first exchange', () => fs.readdirSync(folder).length);
+  // It is asked once the reading with the shared folder is there.
+  let next = 0;
+  await until('the question', () => { if (Date.now() > next) { next = Date.now() + 1500; post('syncStop'); } return inDialogs(w, "return Boolean(root.querySelector('dialog'));"); });
+  await shot(w, 'question');
+  await press(w, 'Cancel');
+  await until('no question', () => inDialogs(w, "return !root.querySelector('dialog');"));
+  say('cancelled', Boolean(config().sync));
+  post('syncStop');
+  await press(w, 'Stop');
+  say('confirmed', await until('the setting to go', () => !config().sync));
+
+  // A list to choose from, and the ones after it: an export of one project.
+  post('exportChats');
+  await until('the list of projects', () => inDialogs(w, "const l = root.querySelector('dialog label input'); if (l && !l.checked) l.click(); return Boolean(l);"));
+  await shot(w, 'list');
+  await press(w, 'OK (1)');
+  await until('the list of chats', () => inDialogs(w, "return /select chats/.test(root.querySelector('dialog h2')?.textContent || '');"));
+  await press(w, 'OK (1)');
+  await press(w, 'Short notes');
+  await until('the question about files', () => inDialogs(w, "return /project files/.test(root.querySelector('dialog h2')?.textContent || '');"));
+  await press(w, 'No project files');
+  await until('the password', () => inDialogs(w, "return root.querySelector('dialog input')?.type === 'password';"));
+  await type('short');
+  const wrong = await until('the problem', () => inDialogs(w, "return root.querySelector('.problem').textContent;"));
+  await type('');
+  await press(w, 'OK');
+  await until('the file', () => fs.existsSync(target));
+  const toast = await until('the message', () => inDialogs(w, "return root.querySelector('.toast.info p:not(.busy)')?.textContent;"));
+  await shot(w, 'message');
+  await press(w, 'Show file');
+  say('export', { wrong, toast: toast.replace(/\(.*/, '').trim(), opened: opened.splice(0).map(f => path.basename(f)) });
+
+  // The small monitor.
+  post('desktop');
+  const small = await until('the monitor', () => titled('QuotaBoo monitor'));
+  const text = await until('its text', () => inPage(small, "document.querySelector('#text').textContent"));
+  await shot(small, 'monitor');
+  say('monitor', { left: /Claude {3}5h 70%/.test(text), top: small.isAlwaysOnTop() });
+  await inPage(small, "document.querySelector('button').click(); 0");
+  await until('the monitor to close', () => !titled('QuotaBoo monitor'));
+
+  // A chat that carries on in another one: the notes are shown first, and then a terminal opens.
+  if (process.platform === 'linux') {
+    post({ continueChat: '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10' });
+    await press(w, 'Claude');
+    await press(w, 'Default model');
+    const review = await until('the notes', () => titled('Review handoff'));
+    await until('their text', () => inPage(review, "/Paint the boat/.test(document.querySelector('textarea').value)"));
+    await shot(review, 'review');
+    await inPage(review, "document.querySelector('#send').click(); 0");
+    const line = await until('the terminal', () => fs.readFileSync(path.join(home, 'opened'), 'utf8'));
+    await until('the notes to close', () => !titled('Review handoff'));
+    say('continued', [/claude/.test(line), /handoffs/.test(line)]);
+  }
+
+  // Closing the window keeps the app, and starting it again brings the window back.
+  w.close();
+  await until('the window to hide', () => !w.isVisible());
+  app.emit('second-instance');
+  say('comes back', await until('the window', () => w.isVisible()));
+  say('errors', errors.filter(e => !/example\.com|Not allowed to load local resource/.test(e)));
+  say('done', true);
+  app.quit();
+}
+require('../main.js');
+app.whenReady().then(run).catch(e => failed(e.stack));

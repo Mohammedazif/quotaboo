@@ -162,6 +162,20 @@ function loads(...from) {
   return [...all];
 }
 
+test('add-ons: an older version leaves the scripts of a newer one alone', async () => {
+  const { dir } = home('newer');
+  const at = n => `${dir}/data/claude-code/${n}`;
+  const own = fs.readFileSync(path.join(SOURCE, 'claude-code', 'hook.js'), 'utf8');
+  for (const [version, stays] of [['99.0.0', true], ['0.0.9', false], ['', false]]) {
+    put(at('hook.js'), '// another version');
+    put(at('version'), version);
+    start(dir);
+    assert.strictEqual(fs.readFileSync(at('hook.js'), 'utf8'), stays ? '// another version' : own, version);
+    await stop();
+  }
+  assert.strictEqual(fs.readFileSync(at('version'), 'utf8'), require('../package.json').version);
+});
+
 test('add-ons: every script they load is copied, by the extension and by install.sh', async () => {
   const { dir, project } = home('copy');
   const scripts = names(path.join(SOURCE, 'claude-code')).map(n => `claude-code/${n}`);

@@ -1,0 +1,308 @@
+'use strict';
+// QuotaBoo in its own window. The dashboard, readings, alerts and backups are the extension's own files, started here with
+// vscode.js in place of VS Code. This file adds what only an app has: windows, dialogs, the tray icon and the menu.
+const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, net, protocol, screen, session, shell } = require('electron');
+const { EventEmitter } = require('events');
+const { execFile, spawn } = require('child_process');
+const { pathToFileURL } = require('url');
+const Module = require('module');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { create, ORIGIN } = require('./vscode.js');
+
+const CORE = app.isPackaged ? path.join(process.resourcesPath, 'quotaboo') : path.join(__dirname, '..');
+const { WIN, MAC, findBin, openTerminal } = require(path.join(CORE, 'platform.js'));
+const { snapshot } = require(path.join(CORE, 'desktop.js'));
+const DATA_DIR = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo'); // the extension's too
+const QUIET = Boolean(process.env.QUOTABOO_SILENT); // for tests
+
+if (process.env.QUOTABOO_APP_DIR) app.setPath('userData', process.env.QUOTABOO_APP_DIR);
+if (WIN) app.setAppUserModelId('quotaboo.app');
+protocol.registerSchemesAsPrivileged([{ scheme: 'quotaboo', privileges: { standard: true, secure: true } }]);
+
+const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+const kept = path.join(app.getPath('userData'), 'state.json');
+const state = readJson(kept) || {};
+function remember(key, value) {
+  state[key] = value;
+  try { fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.writeFileSync(kept, JSON.stringify(state), { mode: 0o600 }); } catch { /* asked again next time */ }
+}
+
+// ---- What the app was started with
+
+// An AppImage adds its own folders to these, and the programs of the system must not load anything from there.
+function leaveAppImage() {
+  const dir = process.env.APPDIR;
+  if (!dir) return;
+  delete process.env.ARGV0; // zsh would give it to every program as its name
+  for (const name of ['PATH', 'LD_LIBRARY_PATH', 'XDG_DATA_DIRS', 'GSETTINGS_SCHEMA_DIR']) {
+    if (!process.env[name]) continue;
+    const rest = process.env[name].split(':').filter(p => p && !p.startsWith(dir) && !p.startsWith('./'));
+    if (rest.length) process.env[name] = rest.join(':'); else delete process.env[name];
+  }
+}
+// Started from a menu, a program doesn't know the folders that your shell adds, where Node and the AIs often are.
+function shellPath() {
+  if (WIN || process.env.TERM) return Promise.resolve();
+  const mark = '__quotaboo__';
+  return new Promise(done => {
+    execFile(process.env.SHELL || '/bin/sh', ['-ilc', `printf '${mark}%s${mark}' "$PATH"`], { timeout: 4000 }, (err, out) => {
+      const own = (process.env.PATH || '').split(':');
+      const more = (String(out).split(mark)[1] || '').split(':').filter(p => p.startsWith('/') && !own.includes(p));
+      process.env.PATH = [...own, ...more].filter(Boolean).join(':');
+      done();
+    }).stdin.end();
+  });
+}
+
+// ---- Windows
+
+let quitting = false;
+let mainPage = null;
+let tray = null;
+let small = null;
+const pages = new Map(); // id of its webContents -> { html, page }
+const icon = nativeImage.createFromPath(path.join(CORE, 'media', 'logo.png'));
+
+function newWindow({ type, title, main, ...options }) {
+  const about = encodeURIComponent(JSON.stringify({ type, main: Boolean(main) }));
+  const win = new BrowserWindow({
+    title, icon, show: false, autoHideMenuBar: true, ...options,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false, additionalArguments: [`--quotaboo-page=${about}`] },
+  });
+  const web = win.webContents;
+  // The pages are the app's own. Links open in the browser, and nothing else is ever loaded in these windows.
+  const outside = url => { if (/^https:\/\//.test(url)) shell.openExternal(url); };
+  web.setWindowOpenHandler(({ url }) => { outside(url); return { action: 'deny' }; });
+  web.on('will-navigate', (e, url) => { e.preventDefault(); outside(url); });
+  web.on('will-attach-webview', e => e.preventDefault());
+  return win;
+}
+
+// Where a window was, if that place is still on a screen.
+function placeOf(key, usual) {
+  const b = state[key];
+  const at = b && screen.getAllDisplays().some(({ workArea: a }) => b.x < a.x + a.width - 60 && b.x + b.width > a.x + 60 && b.y >= a.y - 10 && b.y < a.y + a.height - 60);
+  return at ? b : { ...usual, ...(b ? { width: b.width, height: b.height } : {}) };
+}
+
+function newPage({ type, title, main }) {
+  const page = new EventEmitter();
+  const win = newWindow({ type, title, main, minWidth: 360, minHeight: 320, ...(main ? placeOf('window', { width: 1100, height: 820 }) : { width: 900, height: 760, ...(mainPage && mainPage.win.isVisible() ? { parent: mainPage.win } : {}) }) });
+  const { id } = win.webContents;
+  const send = (what, m) => { if (!win.isDestroyed()) win.webContents.send(what, m); };
+  Object.assign(page, {
+    win, send: m => send('page', m), tell: send,
+    title: t => { if (!win.isDestroyed()) win.setTitle(t); },
+    show() { if (win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); },
+    close() { if (!win.isDestroyed()) win.destroy(); },
+    load(html) { pages.set(id, { page, html }); win.loadURL(`${ORIGIN}/page/${id}`).catch(() => {}); },
+  });
+  win.once('ready-to-show', () => win.show());
+  win.on('page-title-updated', e => e.preventDefault());
+  win.on('closed', () => { pages.delete(id); page.emit('closed'); });
+  if (!main) return page;
+  mainPage = page;
+  let timer;
+  const place = () => { clearTimeout(timer); timer = setTimeout(() => { if (!win.isDestroyed() && !win.isMinimized() && !win.isMaximized()) remember('window', win.getBounds()); }, 500); };
+  win.on('resize', place).on('move', place);
+  win.on('close', e => {
+    if (quitting) return;
+    e.preventDefault(); // readings and alerts go on
+    win.hide();
+    if (!state.closeTold && !QUIET) { remember('closeTold', true); new Notification({ title: 'QuotaBoo is still running', body: 'It keeps reading your usage. Open or quit it with its icon in the tray.', icon }).show(); }
+  });
+  win.webContents.on('render-process-gone', () => { if (!quitting) { ready = false; page.load(pages.get(id).html); } });
+  return page;
+}
+
+ipcMain.on('page', (e, m) => { const p = pages.get(e.sender.id); if (p && e.senderFrame === e.sender.mainFrame) p.page.emit('message', m); });
+
+function serve(request) {
+  const url = new URL(request.url);
+  const [, what, name = ''] = url.pathname.split('/').map(decodeURIComponent);
+  const html = text => new Response(text, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  const refuse = () => new Response('', { status: 404 });
+  if (url.host !== 'app' || request.method !== 'GET') return refuse();
+  if (what === 'page' && pages.has(Number(name))) return html(pages.get(Number(name)).html);
+  if (what === 'media' && /^[\w-]+\.(js|css|png|svg)$/.test(name)) return net.fetch(pathToFileURL(path.join(CORE, 'media', name)).href);
+  return refuse();
+}
+
+// ---- Questions, shown in the main window by preload.js
+
+let ready = false; // the main window can show them
+let last = 0;
+const asked = new Map(); // id -> { q, on }
+ipcMain.on('dialogs-ready', e => { if (!mainPage || e.sender !== mainPage.win.webContents) return; ready = true; for (const [id, { q }] of asked) mainPage.tell('ask', { id, ...q }); });
+ipcMain.handle('answer', (e, { id, event, value }) => {
+  const a = mainPage && e.sender === mainPage.win.webContents && asked.get(id);
+  return a ? a.on(event, value) : null;
+});
+
+function put(q, on) {
+  const id = ++last;
+  asked.set(id, { q, on });
+  const seen = mainPage && mainPage.win.isVisible() && !mainPage.win.isMinimized();
+  if (mainPage && !seen) {
+    // Something you started comes to the front. Other news waits in the window, and the system says so.
+    if (q.modal || q.kind === 'pick' || q.kind === 'input') mainPage.show();
+    else if (q.kind === 'message' && !QUIET) { const n = new Notification({ title: 'QuotaBoo', body: q.text, icon }); n.on('click', () => mainPage.show()); n.show(); }
+  }
+  if (ready) mainPage.tell('ask', { id, ...q });
+  return { close() { if (asked.delete(id) && ready) mainPage.tell('end', id); }, update(now) { const a = asked.get(id); if (!a) return; Object.assign(a.q, now); if (ready) mainPage.tell('update', { id, ...now }); } };
+}
+const ask = (q, check = () => null) => new Promise(done => {
+  const open = put(q, async (event, value) => {
+    if (event === 'hide') { open.close(); done(undefined); return null; }
+    const problem = q.kind === 'input' ? await check(String(value)) : null;
+    if (event === 'accept' && !problem) { open.close(); done(value); }
+    return problem;
+  });
+});
+
+// ---- The small monitor: what is left, always on top. It shows names of AIs and percentages only.
+
+const left = () => snapshot(readJson(path.join(DATA_DIR, 'latest-2.json')));
+const SMALL = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src ${ORIGIN}">
+<style>html,body{height:100%}body{margin:0;padding:10px 12px;box-sizing:border-box;-webkit-app-region:drag;user-select:none;overflow:hidden;border:1px solid var(--vscode-widget-border);white-space:pre;font-variant-numeric:tabular-nums}
+button{position:fixed;top:5px;right:5px;-webkit-app-region:no-drag;border:0;background:none;color:inherit;font:inherit;padding:2px 7px;border-radius:4px;cursor:pointer}button:hover{background:var(--vscode-toolbar-hoverBackground)}</style></head>
+<body><div id="text" role="status"></div><button aria-label="Close">✕</button><script src="${ORIGIN}/small.js"></script></body></html>`;
+const SMALL_JS = "const api=acquireVsCodeApi();addEventListener('message',e=>{document.querySelector('#text').textContent=e.data.text});document.querySelector('button').onclick=()=>api.postMessage('close');api.postMessage('ready');";
+
+function monitor() {
+  if (small) { small.show(); return; }
+  const { workArea: a } = screen.getPrimaryDisplay();
+  const height = text => 24 + 21 * text.split('\n').length;
+  let text = left();
+  const size = { width: 250, height: height(text) };
+  const win = newWindow({ type: 'quotaboo.small', title: 'QuotaBoo monitor', ...placeOf('small', { x: a.x + a.width - 270, y: a.y + 20 }), ...size, frame: false, resizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true });
+  const { id } = win.webContents;
+  const page = new EventEmitter();
+  pages.set(id, { page, html: SMALL });
+  const update = () => { if (win.isDestroyed()) return; const now = left(); if (now.split('\n').length !== text.split('\n').length) win.setContentSize(250, height(now)); text = now; win.webContents.send('page', { text }); };
+  page.on('message', m => { if (m === 'ready') update(); if (m === 'close') win.close(); });
+  const timer = setInterval(update, 5000);
+  win.on('close', () => remember('small', win.getBounds()));
+  win.on('closed', () => { clearInterval(timer); pages.delete(id); small = null; });
+  win.once('ready-to-show', () => win.showInactive());
+  win.setAlwaysOnTop(true, 'floating');
+  win.loadURL(`${ORIGIN}/page/${id}`).catch(() => {});
+  small = win;
+}
+
+// ---- Tray and menu
+
+let vscode;
+const command = id => () => vscode.commands.executeCommand(`quotaboo.${id}`);
+const isPrivate = () => (readJson(path.join(DATA_DIR, 'config.json')) || {}).privacy === true;
+const open = () => { if (mainPage) mainPage.show(); else command('open')(); };
+const quit = () => { quitting = true; app.quit(); };
+
+function status(text) {
+  if (!tray) return;
+  tray.setToolTip(`QuotaBoo\n${text.trim()}`.slice(0, 120));
+  tray.setContextMenu(Menu.buildFromTemplate([
+    ...left().split('\n').filter(Boolean).map(label => ({ label, enabled: false })),
+    { type: 'separator' },
+    { label: 'Open QuotaBoo', click: open },
+    { label: 'Small monitor', click: monitor },
+    { label: 'Refresh', click: command('refresh') },
+    { label: 'Privacy mode', type: 'checkbox', checked: isPrivate(), click: command('privacy') },
+    { type: 'separator' },
+    { label: 'Quit', click: quit },
+  ]));
+}
+function makeTray() {
+  try {
+    tray = new Tray(icon.resize({ width: MAC ? 18 : WIN ? 16 : 22, quality: 'best' }));
+    tray.on('click', () => { if (!MAC) open(); }); // on macOS a click opens the menu
+    status('');
+  } catch { tray = null; }
+}
+function makeMenu() {
+  const item = (label, id, accelerator) => ({ label, accelerator, click: command(id) });
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'QuotaBoo', submenu: [item('Refresh', 'refresh', 'CmdOrCtrl+R'), item('Search Chats', 'searchChats'), item('Continue a Chat…', 'continueChat'), { type: 'separator' },
+      item('Export Chats or Project…', 'export'), item('Import…', 'import'), item('Export CSV…', 'exportCsv'), item('Back Up Now', 'backup'), { type: 'separator' },
+      { label: 'Small Monitor', click: monitor }, item('Toggle Privacy Mode', 'privacy'), item('Set Up', 'setup'), item('Settings', 'settings', 'CmdOrCtrl+,'), { type: 'separator' },
+      { label: 'Close Window', accelerator: 'CmdOrCtrl+W', role: 'close' }, { label: 'Quit', accelerator: 'CmdOrCtrl+Q', click: quit }] },
+    { role: 'editMenu' },
+    { label: 'View', submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
+  ]));
+}
+
+// ---- What vscode.js asks for
+
+const parent = () => (mainPage && mainPage.win.isVisible() ? [mainPage.win] : []);
+const host = {
+  home: os.homedir(), page: newPage, ask, list: put, monitor, status,
+  progress(text) { const p = put({ kind: 'progress', text }, () => null); return () => p.close(); },
+  focused: () => Boolean(mainPage && mainPage.win.isFocused()),
+  copy: t => clipboard.writeText(t),
+  terminal: openTerminal,
+  reveal: f => shell.showItemInFolder(f),
+  restart() { quitting = true; app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : {}); app.quit(); },
+  openFile: async o => (await dialog.showOpenDialog(...parent(), o)).filePaths,
+  saveFile: async o => (await dialog.showSaveDialog(...parent(), o)).filePath,
+  // In VS Code if it is there, otherwise in the file manager.
+  openFolder(folder) {
+    const code = findBin('code');
+    const [bin, args] = MAC && fs.existsSync('/Applications/Visual Studio Code.app') ? ['/usr/bin/open', ['-a', 'Visual Studio Code', folder]]
+      : WIN && code ? [path.join(path.dirname(code), '..', 'Code.exe'), ['-n', folder]] : [code, ['-n', folder]];
+    if (!bin || !fs.existsSync(bin)) return shell.openPath(folder);
+    return spawn(bin, args, { detached: true, stdio: 'ignore' }).on('error', () => shell.openPath(folder)).unref();
+  },
+  // Notes, to read, copy or save.
+  text({ title, content }) {
+    const page = newPage({ type: 'quotaboo.text', title });
+    page.on('message', async m => {
+      if (m === 'ready') page.send({ content });
+      if (m === 'copy') clipboard.writeText(content);
+      if (m !== 'save') return;
+      const { filePath } = await dialog.showSaveDialog(page.win, { defaultPath: path.join(os.homedir(), /\.md$/.test(title) ? title : `${title}.md`) });
+      if (filePath) fs.writeFile(filePath, content, err => { if (err) dialog.showErrorBox('QuotaBoo', err.message); });
+    });
+    page.load(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src ${ORIGIN}">
+<style>body{display:flex;flex-direction:column;gap:12px;height:100vh;margin:0;padding:14px 18px;box-sizing:border-box}textarea{flex:1;resize:none;padding:14px;color:var(--vscode-input-foreground);background:var(--vscode-input-background);border:1px solid var(--vscode-widget-border);font:var(--vscode-editor-font-size)/1.55 var(--vscode-editor-font-family)}
+footer{display:flex;gap:10px;justify-content:flex-end}button{font:inherit;border:0;border-radius:4px;padding:7px 13px;color:var(--vscode-button-foreground);background:var(--vscode-button-background);cursor:pointer}</style></head>
+<body><textarea readonly aria-label="Notes" spellcheck="false"></textarea><footer><button id="copy">Copy</button><button id="save">Save…</button></footer><script src="${ORIGIN}/text.js"></script></body></html>`);
+  },
+};
+const TEXT_JS = "const api=acquireVsCodeApi();addEventListener('message',e=>{document.querySelector('textarea').value=e.data.content});for(const id of ['copy','save'])document.getElementById(id).onclick=()=>api.postMessage(id);api.postMessage('ready');";
+
+// ---- Start
+
+const context = { subscriptions: [], extensionPath: CORE, extensionUri: { fsPath: CORE }, globalState: { get: k => state[k], update: async (k, v) => remember(k, v) },
+  // VS Code hands these to its terminals. Here the terminals get them from the app.
+  environmentVariableCollection: { get: k => (process.env[k] === undefined ? undefined : { value: process.env[k] }), replace(k, v) { process.env[k] = v; }, delete(k) { delete process.env[k]; } } };
+
+process.on('unhandledRejection', e => { if (vscode) vscode.window.showErrorMessage(`QuotaBoo: ${e && e.message ? e.message : e}`); else console.error(e); });
+
+async function start() {
+  const scripts = { '/small.js': SMALL_JS, '/text.js': TEXT_JS };
+  protocol.handle('quotaboo', request => {
+    const own = scripts[new URL(request.url).pathname];
+    return own ? new Response(own, { headers: { 'content-type': 'text/javascript' } }) : serve(request);
+  });
+  session.defaultSession.setPermissionRequestHandler((web, what, done) => done(false));
+  vscode = create(host);
+  const load = Module._load;
+  Module._load = (name, ...rest) => (name === 'vscode' ? vscode : load(name, ...rest));
+  makeMenu();
+  makeTray();
+  await shellPath();
+  require(path.join(CORE, 'extension.js')).activate(context);
+  await vscode.commands.executeCommand('quotaboo.open');
+}
+
+leaveAppImage();
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', open).on('activate', open);
+  app.on('window-all-closed', () => { if (quitting) app.quit(); });
+  app.on('before-quit', () => { quitting = true; });
+  app.on('will-quit', () => { for (const s of context.subscriptions.splice(0)) try { s && s.dispose && s.dispose(); } catch { /* it is ending */ } });
+  app.whenReady().then(start).catch(e => { dialog.showErrorBox('QuotaBoo could not start', String(e && e.stack || e)); app.exit(1); });
+}

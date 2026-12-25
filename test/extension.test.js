@@ -162,6 +162,19 @@ function loads(...from) {
   return [...all];
 }
 
+test('dashboard: a page asked for before the window is ready still opens', async () => {
+  const { dir } = home('early');
+  const w = start(dir);
+  w.commands['quotaboo.open']();
+  w.commands['quotaboo.settings']();
+  const page = w.panels.at(-1);
+  assert.deepStrictEqual(page.posted.filter(m => m.view), []); // nobody would hear it yet
+  page.send('ready');
+  assert.deepStrictEqual(page.posted.filter(m => m.view).map(m => m.view), ['settings']);
+  w.commands['quotaboo.searchChats']();
+  assert.deepStrictEqual(page.posted.filter(m => m.view).map(m => m.view), ['settings', 'chats']);
+});
+
 test('add-ons: an older version leaves the scripts of a newer one alone', async () => {
   const { dir } = home('newer');
   const at = n => `${dir}/data/claude-code/${n}`;

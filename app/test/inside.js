@@ -115,6 +115,22 @@ async function run() {
     say('continued', [/claude/.test(line), /handoffs/.test(line)]);
   }
 
+  // Every tab fits a narrow window too, and the page comes back when its process dies.
+  const misfits = [];
+  for (const width of [1100, 700, 380]) {
+    w.setContentSize(width, 800);
+    await wait(150);
+    for (let i = 0; i < await inPage(w, "document.querySelectorAll('.tabs button').length"); i++) {
+      const [tab, wide, broken] = await inPage(w, `(async () => { const b = document.querySelectorAll('.tabs button')[${i}]; b.click(); await new Promise(ok => setTimeout(ok, 60)); const d = document.documentElement; return [b.textContent, d.scrollWidth - d.clientWidth, /undefined|NaN|\\[object/.test(document.querySelector('#app').innerText)]; })()`);
+      if (wide > 0 || broken) misfits.push([tab, width, wide, broken]);
+    }
+  }
+  say('tabs', misfits);
+  const back = Promise.all(['render-process-gone', 'did-finish-load'].map(e => new Promise(ok => w.webContents.once(e, ok))));
+  process.kill(w.webContents.getOSProcessId(), 'SIGKILL');
+  await back;
+  say('after a crash', await until('the dashboard again', () => inPage(w, "document.querySelectorAll('.tabs button').length > 3")));
+
   // Closing the window keeps the app, and starting it again brings the window back.
   w.close();
   await until('the window to hide', () => !w.isVisible());

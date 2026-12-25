@@ -19,10 +19,10 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - run: npx electron --version
       # Ubuntu doesn't let a program that isn't installed make its own sandbox.
       - if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 && sudo apt-get update && sudo apt-get install --yes --no-install-recommends xvfb
+      - run: npx electron --version # gets the program itself
       - if: runner.os == 'Linux'
         run: xvfb-run -a npm test
       - if: runner.os != 'Linux'

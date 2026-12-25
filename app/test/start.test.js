@@ -14,8 +14,13 @@ test('the app opens the dashboard, asks its questions, and stays in the tray', {
   put(`${root}/claude/projects/p/0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10.jsonl`, lines([
     { type: 'user', timestamp: at, cwd: project, message: { role: 'user', content: 'Paint the boat' } },
     { type: 'assistant', timestamp: at, cwd: project, message: { id: 'm1', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 1000, output_tokens: 500 } } }]));
-  for (const id of ['claude', 'codex', 'antigravity', 'grok']) put(`${root}/data/${id}-limits.json`, JSON.stringify({ tried: Date.now() + 36e5, ...(id === 'claude' ? { at, plan: 'max', limits: [{ label: 'session', percent: 30, resetText: null }] } : {}) }));
+  const reset = new Date(Date.now() + 3 * 864e5);
+  const resetText = `${reset.toLocaleString('en-US', { month: 'short' })} ${reset.getDate()}, 6am`;
+  for (const id of ['claude', 'codex', 'antigravity', 'grok']) put(`${root}/data/${id}-limits.json`, JSON.stringify({ tried: Date.now() + 36e5, ...(id === 'claude' ? { at, plan: 'max', limits: [{ label: 'session', percent: 30, resetText: null }, { label: 'week (all models)', percent: 40, resetText }] } : {}) }));
   put(`${root}/data/config.json`, JSON.stringify({ setupDone: true }));
+  // Eight past weeks, which are the widest part of the Usage tab.
+  const end = reset.setHours(6, 0, 0, 0);
+  put(`${root}/data/state-7.json`, JSON.stringify({ version: 7, files: {}, peaks: { claude: Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map(n => [end - n * 7 * 864e5, 30 + n])) } }));
   put(`${root}/claude/sessions/1.json`, JSON.stringify({ pid: process.pid, sessionId: '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10', cwd: project, name: 'Boat', status: 'idle', updatedAt: Date.now() }));
   if (linux) for (const [name, does] of [['claude', 'exit 0'], ['x-terminal-emulator', `echo "$@" > "${root}/opened"`]]) { put(`${root}/bin/${name}`, `#!/bin/sh\n${does}\n`); fs.chmodSync(`${root}/bin/${name}`, 0o755); }
   const env = envOf(root, { QUOTABOO_SILENT: '1', QUOTABOO_APP_DIR: path.join(root, 'app'), TERM: 'dumb', XDG_CONFIG_HOME: path.join(root, 'config') });
@@ -36,6 +41,8 @@ test('the app opens the dashboard, asks its questions, and stays in the tray', {
   assert.deepStrictEqual(steps.export, { wrong: 'Use at least 10 characters', toast: 'Exported 1 chat', opened: ['out.tar.gz'] });
   assert.deepStrictEqual(steps.monitor, { left: true, top: true });
   if (linux) assert.deepStrictEqual(steps.continued, [true, true]);
+  assert.deepStrictEqual(steps.tabs, []);
+  assert.strictEqual(steps['after a crash'], true);
   assert.strictEqual(steps['comes back'], true);
   assert.deepStrictEqual(steps.errors, []);
   assert.deepStrictEqual(fs.readdirSync(path.join(root, 'data')).filter(n => /^monitor/.test(n)), []);

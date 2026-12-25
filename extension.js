@@ -33,6 +33,7 @@ function activate(context) {
   let running = null;
   let panel = null;
   let openAt = null; // the page a new dashboard starts on
+  const awake = new WeakSet(); // the webviews that hear what is sent to them
   let stale = false; // showing the last saved reading, until the first new one is there
   let measured = false; // the first result comes without the storage sizes
   let progress = 0; // of reading the logs, while there is nothing to show yet
@@ -152,7 +153,7 @@ function activate(context) {
     let done = data && data.setup.done;
     if (!data) try { done = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'config.json'), 'utf8')).setupDone; } catch { /* no settings yet */ }
     if (done) return;
-    if (!greeted && vscode.window.state.focused) { greeted = true; show('setup'); }
+    if (!greeted && (APP || vscode.window.state.focused)) { greeted = true; show('setup'); }
     if (greeted && data) context.globalState.update('setupShown', true);
   }
 
@@ -781,7 +782,7 @@ function activate(context) {
     };
     const nonce = crypto.randomBytes(16).toString('hex');
     webview.onDidReceiveMessage(m => {
-      if (m === 'ready') { webview.postMessage(data || error ? { data: pageData(), error: shownError(), old: stale, ...(openAt ? { view: openAt } : {}) } : { progress, ...(openAt ? { view: openAt } : {}) }); openAt = null; }
+      if (m === 'ready') { awake.add(webview); webview.postMessage(data || error ? { data: pageData(), error: shownError(), old: stale, ...(openAt ? { view: openAt } : {}) } : { progress, ...(openAt ? { view: openAt } : {}) }); openAt = null; }
       if (m === 'clearNotifications') clearAlerts();
       if (m === 'desktop') desktop();
       if (m?.jump) {
@@ -858,7 +859,7 @@ function activate(context) {
 
   // Opens the dashboard at one of its pages.
   function show(view) {
-    if (panel) { panel.reveal(); panel.webview.postMessage({ view }); return; }
+    if (panel) { panel.reveal(); if (awake.has(panel.webview)) panel.webview.postMessage({ view }); else openAt = view; return; }
     openAt = view;
     vscode.commands.executeCommand('quotaboo.open');
   }

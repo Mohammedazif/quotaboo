@@ -200,9 +200,9 @@ const isPrivate = () => (readJson(path.join(DATA_DIR, 'config.json')) || {}).pri
 const open = () => { if (mainPage) mainPage.show(); else command('open')(); };
 const quit = () => { quitting = true; app.quit(); };
 
-function status(text) {
+function status() {
   if (!tray) return;
-  tray.setToolTip(`QuotaBoo\n${text.trim()}`.slice(0, 120));
+  tray.setToolTip(['QuotaBoo', ...left().split('\n').filter(Boolean)].join('\n').slice(0, 120)); // what is left, like the menu
   tray.setContextMenu(Menu.buildFromTemplate([
     ...left().split('\n').filter(Boolean).map(label => ({ label, enabled: false })),
     { type: 'separator' },
@@ -218,7 +218,7 @@ function makeTray() {
   try {
     tray = new Tray(icon.resize({ width: MAC ? 18 : WIN ? 16 : 22, quality: 'best' }));
     tray.on('click', () => { if (!MAC) open(); }); // on macOS a click opens the menu
-    status('');
+    status();
   } catch { tray = null; }
 }
 function makeMenu() {

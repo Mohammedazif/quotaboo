@@ -352,7 +352,7 @@ function activate(context) {
   }
   const sized = n => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  const transfer = async (title, request, password) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, async () => JSON.parse(await run('transfer.js', [JSON.stringify({ ...request, password: Boolean(password) })], { timeout: 30 * 60e3, input: password })));
+  const transfer = async (title, request, password) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, async () => JSON.parse(await run('transfer.js', ['-'], { timeout: 30 * 60e3, input: JSON.stringify({ ...request, password }) }))); // a long list of chats doesn't fit in the arguments
 
   // Asks for a new password twice. '' means that none is wanted, and undefined that you stopped.
   async function newPassword(title) {

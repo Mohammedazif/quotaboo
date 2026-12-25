@@ -258,7 +258,7 @@ npm run dist
 - **Focus** shows the project you used last.
 - **Add-ons** still need Node.js.
 
-The packages aren't signed, so Windows and macOS warn you the first time. On Ubuntu 24.04 and later, use the `.deb`: the system can stop the AppImage from starting.
+The packages aren't signed by a known developer. Windows warns you the first time: choose **More info > Run anyway**. macOS blocks a downloaded app until you allow it under **System Settings > Privacy & Security > Open Anyway**. It also asks once whether QuotaBoo may open Terminal. On Ubuntu 24.04 and later, use the `.deb`: the system can stop the AppImage from starting.
 
 ## Desktop monitor
 

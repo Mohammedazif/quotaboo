@@ -146,11 +146,11 @@ function projectFiles(root, exact = false) {
     const abs = path.join(root, dir);
     // Files in Git are kept wherever they are, or the copy would show them as deleted.
     if (exact && !git && fs.existsSync(path.join(abs, '.git'))) {
-      try { tracked = execFileSync('git', ['-C', abs, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean).map(f => path.join(dir, f)); } catch { tracked = []; }
+      try { tracked = execFileSync('git', ['-C', abs, 'ls-files', '-z'], { encoding: 'utf8', maxBuffer: 256 << 20, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean).map(f => path.join(dir, f)); } catch { tracked = []; }
     }
     if (!exact && fs.existsSync(path.join(abs, '.git'))) {
       let list = null;
-      try { list = execFileSync('git', ['-C', abs, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { /* no git here */ }
+      try { list = execFileSync('git', ['-C', abs, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8', maxBuffer: 256 << 20, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean); } catch { /* no git here */ }
       if (list) {
         for (const f of new Set(list)) {
           const rel = path.join(dir, f);
@@ -582,10 +582,12 @@ async function importFrom({ file, into, files: unpack = false, password }) {
 
 module.exports = { projects, plan, projectFiles, exportTo, peek, importFrom, entries, head, padding };
 if (require.main === module) {
-  const a = JSON.parse(process.argv[2] || '{}');
-  // Any program can see the arguments of another one, so a password comes in through the input instead.
+  // The request is the argument, or with "-" the input: that has room for any number of chats. A password only ever comes
+  // in through the input, because any program can see the arguments of another one.
   const typed = async () => { let text = ''; for await (const part of process.stdin.setEncoding('utf8')) text += part; return text; };
+  let a = process.argv[2] === '-' ? null : JSON.parse(process.argv[2] || '{}');
   const work = password => (a.projects ? projects() : a.plan ? plan(a.plan) : a.peek ? peek(a.peek, password) : a.export ? exportTo({ ...a.export, ...(password ? { locked: newLock(password) } : {}) }) : importFrom({ ...a.import, password }));
-  Promise.resolve(a.password ? typed() : undefined).then(work)
+  const start = async () => { if (!a) { a = JSON.parse(await typed()); return work(a.password); } return work(a.password ? await typed() : undefined); };
+  start()
     .then(r => fs.writeSync(1, JSON.stringify(r)), e => { console.error(e.message); process.exitCode = 1; });
 }

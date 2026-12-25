@@ -93,18 +93,20 @@ const quote = (s, system = process.platform) => (system === 'win32' ? `'${String
 const callOf = (bin, system = process.platform) => (system === 'win32' ? `& ${quote(bin, system)}` : quote(bin, system));
 
 const TERMINALS = [['x-terminal-emulator', '-e'], ['gnome-terminal', '--'], ['konsole', '-e'], ['xfce4-terminal', '-x'], ['xterm', '-e']];
-function openTerminal(cwd, line) {
+// failed: told later, when the system doesn't allow it.
+function openTerminal(cwd, line, failed = () => {}) {
   // The new chat must not think it is running inside the old one.
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_PID$|CLAUDE_EFFORT$|AI_AGENT$|ELECTRON_RUN_AS_NODE$)/.test(k)));
   let run;
   if (MAC) run = ['osascript', ['-e', 'on run a', '-e', 'tell application "Terminal"', '-e', 'activate', '-e', 'do script (item 1 of a)', '-e', 'end tell', '-e', 'end run', `cd ${quote(cwd)} && ${line}`]];
-  else if (WIN) run = [process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'start', 'powershell.exe', '-NoExit', '-EncodedCommand', encoded(line)]];
+  else if (WIN) run = [process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'start', 'powershell.exe', '-NoExit', '-EncodedCommand', encoded(`Set-Location -LiteralPath ${quote(cwd)}; ${line}`)]]; // cmd.exe can't start in a network folder
   else {
     const [program, flag] = TERMINALS.map(([n, f]) => [findBin(n), f]).find(([p]) => p) || [];
     if (!program) throw new Error('No terminal program was found.');
     run = [program, [flag, 'bash', '-lic', `cd ${quote(cwd)} && ${line}; exec bash`]];
   }
-  spawn(run[0], run[1], { cwd, env, detached: true, stdio: 'ignore' }).on('error', () => {}).unref();
+  spawn(run[0], run[1], { cwd: WIN ? HOME : cwd, env, detached: true, stdio: 'ignore' }).on('error', failed)
+    .on('exit', code => { if (MAC && code) failed(new Error('macOS did not let QuotaBoo open Terminal. Allow it in System Settings > Privacy & Security > Automation.')); }).unref();
 }
 
 module.exports = { WIN, MAC, findBin, launch, notify, notifyCommand, alive, ancestors, socketOf, quote, callOf, openTerminal, execFile };

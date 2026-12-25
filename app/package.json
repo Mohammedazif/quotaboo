@@ -76,7 +76,12 @@
       ],
       "category": "public.app-category.developer-tools",
       "icon": "icon.png",
-      "identity": "-"
+      "identity": "-",
+      "entitlements": "entitlements.mac.plist",
+      "entitlementsInherit": "entitlements.mac.plist",
+      "extendInfo": {
+        "NSAppleEventsUsageDescription": "QuotaBoo opens your chats in Terminal."
+      }
     }
   },
   "desktopName": "quotaboo-app.desktop"

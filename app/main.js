@@ -18,7 +18,7 @@ const DATA_DIR = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.loca
 const QUIET = Boolean(process.env.QUOTABOO_SILENT); // for tests
 
 if (process.env.QUOTABOO_APP_DIR) app.setPath('userData', process.env.QUOTABOO_APP_DIR);
-if (WIN) app.setAppUserModelId('quotaboo.app');
+if (WIN) app.setAppUserModelId('io.github.mohammedazif.quotaboo');
 protocol.registerSchemesAsPrivileged([{ scheme: 'quotaboo', privileges: { standard: true, secure: true } }]);
 
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
@@ -42,14 +42,18 @@ function leaveAppImage() {
     if (rest.length) process.env[name] = rest.join(':'); else delete process.env[name];
   }
 }
-// Started from a menu, a program doesn't know the folders that your shell adds, where Node and the AIs often are.
+// Started from a menu, a program doesn't know what your shell sets: the folders where Node and the AIs often are, and where
+// an AI keeps its files if you moved them.
+const MOVED = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GROK_HOME'];
 function shellPath() {
   if (WIN || process.env.TERM) return Promise.resolve();
   const mark = '__quotaboo__';
   return new Promise(done => {
-    execFile(process.env.SHELL || '/bin/sh', ['-ilc', `printf '${mark}%s${mark}' "$PATH"`], { timeout: 4000 }, (err, out) => {
+    execFile(process.env.SHELL || '/bin/sh', ['-ilc', `printf '${mark}%s' "$PATH" ${MOVED.map(k => `"$${k}"`).join(' ')} ''`], { timeout: 4000 }, (err, out) => {
       const own = (process.env.PATH || '').split(':');
-      const more = (String(out).split(mark)[1] || '').split(':').filter(p => p.startsWith('/') && !own.includes(p));
+      const [, all = '', ...moved] = String(out).split(mark);
+      MOVED.forEach((k, i) => { if (!process.env[k] && path.isAbsolute(moved[i] || '')) process.env[k] = moved[i]; });
+      const more = all.split(':').filter(p => p.startsWith('/') && !own.includes(p));
       process.env.PATH = [...own, ...more].filter(Boolean).join(':');
       done();
     }).stdin.end();
@@ -216,7 +220,10 @@ function status() {
 }
 function makeTray() {
   try {
-    tray = new Tray(icon.resize({ width: MAC ? 18 : WIN ? 16 : 22, quality: 'best' }));
+    const width = MAC ? 18 : WIN ? 16 : 22;
+    const image = nativeImage.createEmpty(); // sharp on screens with more pixels too
+    for (const scaleFactor of [1, 1.25, 1.5, 2, 3]) { const size = Math.round(width * scaleFactor); image.addRepresentation({ scaleFactor, width: size, height: size, buffer: icon.resize({ width: size, height: size, quality: 'best' }).toPNG() }); }
+    tray = new Tray(image);
     tray.on('click', () => { if (!MAC) open(); }); // on macOS a click opens the menu
     status();
   } catch { tray = null; }
@@ -227,9 +234,11 @@ function makeMenu() {
     { label: 'QuotaBoo', submenu: [item('Refresh', 'refresh', 'CmdOrCtrl+R'), item('Search Chats', 'searchChats'), item('Continue a Chat…', 'continueChat'), { type: 'separator' },
       item('Export Chats or Project…', 'export'), item('Import…', 'import'), item('Export CSV…', 'exportCsv'), item('Back Up Now', 'backup'), { type: 'separator' },
       { label: 'Small Monitor', click: monitor }, item('Toggle Privacy Mode', 'privacy'), item('Set Up', 'setup'), item('Settings', 'settings', 'CmdOrCtrl+,'), { type: 'separator' },
+      ...(MAC ? [{ role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }] : []),
       { label: 'Close Window', accelerator: 'CmdOrCtrl+W', role: 'close' }, { label: 'Quit', accelerator: 'CmdOrCtrl+Q', click: quit }] },
     { role: 'editMenu' },
     { label: 'View', submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
+    ...(MAC ? [{ role: 'windowMenu' }] : []),
   ]));
 }
 
@@ -241,7 +250,7 @@ const host = {
   progress(text) { const p = put({ kind: 'progress', text }, () => null); return () => p.close(); },
   focused: () => Boolean(mainPage && mainPage.win.isFocused()),
   copy: t => clipboard.writeText(t),
-  terminal: openTerminal,
+  terminal: (cwd, line) => openTerminal(cwd, line, e => vscode.window.showErrorMessage(`QuotaBoo: ${e.message}`)),
   reveal: f => shell.showItemInFolder(f),
   restart() { quitting = true; app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : {}); app.quit(); },
   openFile: async o => (await dialog.showOpenDialog(...parent(), o)).filePaths,

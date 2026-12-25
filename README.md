@@ -244,7 +244,9 @@ Each account has its own card, limits, alerts, budget, folder limits and tokens.
 
 - **What an account is:** a folder, such as `~/.claude-work`, with its own sign-in, chats and settings. A new one starts with the AI's usual settings, without your own instructions, skills or connectors.
 - **You already have one:** choose **Use a folder I already have…**. That's the folder you set as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`.
-- **Alerts and status line:** add them to each account under **Settings > Open setup**.
+- **Alerts and status line:** add them to each account under **Settings > Open setup**. They use that account's own limits, reserve and folder limits.
+- **In a chat:** `/continue-in claude work` continues in the account named "Work". Without a name, a Claude chat stays in its own account, and one from another AI goes to your first Claude account.
+- **Widget, panel icon and monitor** show every account. To hide one, switch it off under **Settings > Show**.
 - **Exports and backups** include the chats of all your accounts, but not their names, folders or sign-ins. On this computer, imported chats go back into their own account. On another one, they go into the first account of that AI.
 - **Several computers:** usage is added up per AI, and limits are matched per account.
 - **Remove** takes an account out of QuotaBoo only. The folder stays, with its sign-in and chats. Add it again to get its totals back.

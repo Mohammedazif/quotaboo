@@ -15,30 +15,35 @@ const BEAT = 5000; // how often the text is brought up to date and the lock is t
 const COLORS = { claude: '#e76624', codex: '#338ced', grok: '#00a888', antigravity: '#9b6cf0' };
 const LEVELS = { high: '#fbb315', urgent: '#dc3c3d' };
 
-// What is left of each limit. Names of AIs, percentages and times only, so this can stay as it is in Privacy mode.
-function cards(data, now = Date.now()) {
+// What is left of each limit. Names of AIs, percentages and times only. The names that you gave your accounts are left out
+// in Privacy mode: "Claude 2" instead of "Claude · Work". Two folders with one sign-in share their limits, so those are there once.
+function cards(data, now = Date.now(), privacy = Boolean(data && data.settings && data.settings.privacy)) {
   const shown = [];
   for (const [id, t] of Object.entries((data && data.tools) || {})) {
-    if (!t.installed || t.dormant || data.settings['show' + t.name] === false) continue;
+    const [ai, own] = [t.ai || id, t.own || t.name];
+    if (!t.installed || t.dormant || t.sameAs || data.settings['show' + own] === false) continue;
     const limits = t.limits.filter(l => l.short && !l.expired && (!l.resetsAt || l.resetsAt > now)).map(l => ({
       short: l.short, label: l.label, left: Math.min(100, Math.max(0, Math.round(100 - l.percent))), level: l.level || null,
-      color: l.level ? LEVELS[l.level] || LEVELS.high : COLORS[id], reset: l.idle ? 'Not started' : l.resetLabel ? 'Resets ' + l.resetLabel : '' }));
-    shown.push({ id, name: t.name, color: COLORS[id], limits });
+      color: l.level ? LEVELS[l.level] || LEVELS.high : COLORS[ai], reset: l.idle ? 'Not started' : l.resetLabel ? 'Resets ' + l.resetLabel : '' }));
+    shown.push({ id, name: privacy ? own.replace('-', ' ') : t.name, color: COLORS[ai], limits, ...(t.signedOut && ai !== id ? { out: true } : {}) });
   }
   return shown;
 }
 
 // The same with a line that says how old it is. Without anything to show, that line says why.
-function reading(data, now = Date.now()) {
-  const shown = cards(data, now);
+function reading(data, now = Date.now(), privacy = undefined) {
+  const shown = cards(data, now, privacy);
   const stale = Boolean(data) && now - Date.parse(data.generatedAt) > 180000;
   return { cards: shown, stale, updated: !data ? 'Waiting for a reading…' : !shown.length ? 'No AI to show.' : (stale ? 'Last reading ' : 'Updated ') + data.updatedLabel };
 }
 
-function snapshot(data, now = Date.now()) {
-  const r = reading(data, now);
+const ROOM = 7; // the native windows don't grow, and this many lines fit in the smallest
+function snapshot(data, now = Date.now(), privacy = undefined) {
+  const r = reading(data, now, privacy);
   if (!r.cards.length) return r.updated;
-  return ['Quota left', '', ...r.cards.map(t => t.name + '   ' + (t.limits.map(l => l.short + ' ' + l.left + '%').join('   ') || 'No reading')), '', r.updated].join('\n');
+  const rows = r.cards.map(t => (t.name.length > 26 ? t.name.slice(0, 25).trimEnd() + '…' : t.name) + '   ' + (t.limits.map(l => l.short + ' ' + l.left + '%').join('   ') || (t.out ? 'Signed out' : 'No reading')));
+  if (rows.length > ROOM) rows.splice(ROOM - 1, rows.length, `and ${rows.length - ROOM + 1} more`);
+  return ['Quota left', '', ...rows, '', r.updated].join('\n');
 }
 
 // Each system's own scripting program. On Windows, script files only run when that is allowed for this one start.
@@ -88,7 +93,9 @@ function launch(dir, warn, start = program) {
       fs.utimesSync(at('pid'), now, now);
       let data = null;
       try { data = JSON.parse(fs.readFileSync(path.join(dir, 'latest-3.json'), 'utf8')); } catch { if (shown) return; }
-      const text = snapshot(data);
+      let privacy; // as it is now, or else as it was in the reading
+      try { privacy = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).privacy === true; } catch { /* no settings yet */ }
+      const text = snapshot(data, Date.now(), privacy);
       if (text !== shown) { fs.writeFileSync(at('txt'), text, { mode: 0o600 }); shown = text; }
     } catch { /* try next time */ }
   }

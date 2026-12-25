@@ -38,13 +38,13 @@ function bar(left, width = 10) {
 // line in the middle, so with markup the lines get columns of a fixed width.
 function tooltip(cards, updated, { system = process.platform, markup = false } = {}) {
   const plain = text => String(text || '').replace(/[<>&]/g, '').replace(/\s+/g, ' ').trim();
-  const lines = !cards.length ? [updated ? 'No AI to show' : 'Waiting for a reading…'] : cards.flatMap(({ name, limits }) => {
-    if (!limits.length) return [`${plain(name)}: no reading`];
+  const lines = !cards.length ? [updated ? 'No AI to show' : 'Waiting for a reading…'] : cards.flatMap(({ name, limits, out }) => {
+    if (!limits.length) return [`${plain(name)}: ${out ? 'signed out' : 'no reading'}`];
     if (system === 'win32') return [`${plain(name)} ${limits.map(l => `${plain(l.short)} ${l.left}%`).join(', ')}`];
     return limits.map(l => `${bar(l.left)}  ${String(l.left).padStart(3, '\u2007')}% left  ${plain(name)} ${plain(l.short)}`); // that space is as wide as a digit
   });
   if (markup && cards.length) {
-    const rows = cards.flatMap(({ name, limits }) => (limits.length ? limits.map(l => [`${plain(name)} ${plain(l.short)}`, bar(l.left), `${String(l.left).padStart(3)}% left`]) : [[plain(name), 'no reading'.padEnd(10), ' '.repeat(9)]]));
+    const rows = cards.flatMap(({ name, limits, out }) => (limits.length ? limits.map(l => [`${plain(name)} ${plain(l.short)}`, bar(l.left), `${String(l.left).padStart(3)}% left`]) : [[plain(name), (out ? 'signed out' : 'no reading').padEnd(10), ' '.repeat(9)]]));
     const wide = Math.max(...rows.map(r => r[0].length));
     return ['<b>QuotaBoo</b>', ...rows.map(([name, ...rest]) => `<tt>${[name.padEnd(wide), ...rest].join('  ')}</tt>`), plain(updated)].join('\n');
   }

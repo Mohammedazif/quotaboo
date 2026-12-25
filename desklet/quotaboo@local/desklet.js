@@ -19,6 +19,13 @@ function short(n) {
 // St sizes are in physical pixels, so scale them for HiDPI screens.
 const px = n => Math.round(n * global.ui_scale);
 
+// In Privacy mode the names that you gave your accounts are left out of every text: "Claude 2" instead of "Claude · Work".
+function withoutNames(data) {
+    let named = Object.values(data.tools).filter(t => t.name.includes(' · ')).sort((a, b) => b.name.length - a.name.length);
+    let quoted = text => JSON.stringify(text).slice(1, -1);
+    return named.length ? JSON.parse(named.reduce((all, t) => all.split(quoted(t.name)).join(t.own.replace('-', ' ')), JSON.stringify(data))) : data;
+}
+
 class QuotaBooDesklet extends Desklet.Desklet {
     constructor(metadata, deskletId) {
         super(metadata, deskletId);
@@ -125,34 +132,46 @@ class QuotaBooDesklet extends Desklet.Desklet {
         this._box.add_child(row);
     }
 
+    // Whether an account is shown. The switches here are for each AI. An account that you added has its own in QuotaBoo.
+    _on(id) {
+        let t = this._data.tools[id] || {};
+        return this['opt_show_' + (t.ai || id)] && (!t.ai || t.ai === id || this._data.settings['show' + t.own] !== false);
+    }
+
     _render(data) {
+        if (this._private()) data = withoutNames(data);
         this._box.destroy_all_children();
-        let ids = Object.keys(data.tools).filter(id => data.tools[id].installed && !data.tools[id].dormant && this['opt_show_' + id]);
+        let ids = Object.keys(data.tools).filter(id => data.tools[id].installed && !data.tools[id].dormant && this._on(id));
         if (this.opt_show_buddy) this._buddy(data.buddy[ids.join('+')] || data.buddy.all);
+        let told = new Set();
         for (let id of ids) {
             let t = data.tools[id];
             this._line(t.name, this.opt_show_tokens ? short(t.today.input + t.today.output) + ' tokens today' : '', 'font-weight: bold; padding-top: 4px;');
-            if (t.service && !t.service.ok) this._line(`⚠ ${t.name} is ${t.service.text}`, '', 'color: #fbb315;');
+            if (t.service && !t.service.ok && !told.has(t.ai || id)) {
+                told.add(t.ai || id); // once for each AI
+                this._line(`⚠ ${t.name.split(' · ')[0]} is ${t.service.text}`, '', 'color: #fbb315;');
+            }
+            if (t.sameAs) { this._line(`Same limits as ${t.sameAs}`, '', 'color: #9c9c9c;'); continue; }
             let live = t.limits.filter(l => !l.expired);
-            if (!live.length) this._line('No current limit data', '', 'color: #9c9c9c;');
+            if (!live.length) this._line(t.signedOut && t.ai !== id ? 'Signed out' : 'No current limit data', '', 'color: #9c9c9c;');
             for (let l of live) {
                 let p = Math.min(100, l.percent);
                 this._line(l.name || l.label, Math.round(l.percent) + '%' + (l.level ? ' ⚠' : ''), 'color: #cccccc;');
                 let track = new St.BoxLayout({ width: px(this.opt_width), height: px(6), style: 'background-color: rgba(255,255,255,0.15); border-radius: 3px;' });
-                if (p > 0) track.add_child(new St.Widget({ width: Math.max(3, px(this.opt_width * p / 100)), height: px(6), style: `background-color: ${l.level === 'urgent' ? '#dc3c3d' : l.level ? '#fbb315' : COLORS[id]}; border-radius: 3px;` }));
+                if (p > 0) track.add_child(new St.Widget({ width: Math.max(3, px(this.opt_width * p / 100)), height: px(6), style: `background-color: ${l.level === 'urgent' ? '#dc3c3d' : l.level ? '#fbb315' : COLORS[t.ai || id]}; border-radius: 3px;` }));
                 this._box.add_child(track);
             }
             if (this.opt_show_budget) for (let l of live) if (l.budget) this._line('Today', `${l.budget.used}% of ${l.budget.budget}% budget`, l.budget.over ? 'color: #fbb315;' : 'color: #cccccc;');
             if (this.opt_show_forecast) for (let l of live) if (l.forecast && l.forecast.over) this._line(`⚠ ${(l.name || l.label).replace(' limit', '')} ${l.percent >= 100 ? 'limit' : 'runs out'}`, l.forecast.short.replace(/^.*run out |^limit /, ''), 'color: #fbb315;');
             if (this.opt_show_offers) for (let x of t.extras) if (!x.none) this._line(x.label, x.value, 'color: #efefef;');
         }
-        if (this.opt_show_advice && data.left) for (let [label, items] of data.left.lines.map(l => [l.label, l.items.filter(x => this['opt_show_' + x.id])]).filter(([, items]) => items.length > 1)) {
+        if (this.opt_show_advice && data.left) for (let [label, items] of data.left.lines.map(l => [l.label, l.items.filter(x => this._on(x.id))]).filter(([, items]) => items.length > 1)) {
             // Three or more don't fit beside the label.
             this._line(label, items.length < 3 ? items.map(x => `${x.name} ${x.value}`).join(' · ') : '', 'color: #cccccc;');
             if (items.length > 2) for (let x of items) this._line('    ' + x.name, x.value, 'color: #cccccc;');
         }
         if (this.opt_show_working && !this._private()) {
-            let shown = id => this['opt_show_' + id];
+            let shown = id => this._on(id);
             let names = ids => ids.filter(shown).map(id => data.tools[id].name).join(', ');
             let working = f => f.working.some(shown);
             let active = data.folders.filter(f => f.activeTools.some(shown)).sort((a, b) => working(b) - working(a)).slice(0, 4);

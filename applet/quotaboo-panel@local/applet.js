@@ -14,6 +14,13 @@ const COLORS = { claude: '#e76624', codex: '#338ced', grok: '#00a888', antigravi
 // St sizes are in physical pixels, so scale them for HiDPI screens.
 const px = n => Math.round(n * global.ui_scale);
 
+// In Privacy mode the names that you gave your accounts are left out of every text: "Claude 2" instead of "Claude · Work".
+function withoutNames(data) {
+    let named = Object.values(data.tools).filter(t => t.name.includes(' · ')).sort((a, b) => b.name.length - a.name.length);
+    let quoted = text => JSON.stringify(text).slice(1, -1);
+    return named.length ? JSON.parse(named.reduce((all, t) => all.split(quoted(t.name)).join(t.own.replace('-', ' ')), JSON.stringify(data))) : data;
+}
+
 class QuotaBooApplet extends Applet.TextIconApplet {
     // Cinnamon's own applet classes set themselves up in _init, not in the constructor.
     _init(metadata, orientation, panelHeight, instanceId) {
@@ -154,26 +161,36 @@ class QuotaBooApplet extends Applet.TextIconApplet {
     }
 
     _render(data) {
+        let { privacy } = this._config();
+        if (privacy) data = withoutNames(data);
         let parts = [];
-        for (let id in data.tools) {
+        let ids = Object.keys(data.tools).filter(id => this._shown(id) && !data.tools[id].sameAs);
+        for (let id of ids) {
             let t = data.tools[id];
-            if (!this._shown(id)) continue;
             let live = t.limits.filter(l => !l.expired);
             // An AI without the chosen limit, like Grok without a 5-hour one, shows the limit it does have.
             let all = this.opt_limits === 'both' || !t.limits.some(l => l.short === this.opt_limits);
             let main = live.filter(l => l.short && (all || this.opt_limits === l.short));
-            if (main.length) parts.push([`${live.some(l => l.level) ? '⚠ ' : ''}${t.name} ${main.map(l => `${l.short} ${Math.round(l.percent)}%`).join(' · ')}`, COLORS[id]]);
+            // A panel has no room for two limits of many accounts, so then it is the one with the least left.
+            if (ids.length > 4) main = main.sort((a, b) => b.percent - a.percent).slice(0, 1);
+            if (main.length) parts.push([`${live.some(l => l.level) ? '⚠ ' : ''}${t.name} ${main.map(l => `${l.short} ${Math.round(l.percent)}%`).join(' · ')}`, COLORS[t.ai || id]]);
         }
         this._items.destroy_all_children();
         for (let [text, color] of parts) this._showText(text, color);
         if (!parts.length) this._showText('AI');
-        let names = new Map(Object.keys(data.tools).filter(id => this._shown(id)).flatMap(id => data.tools[id].limits).filter(l => l.short && l.name).map(l => [l.short, l.name.toLowerCase()]));
+        let names = new Map(ids.flatMap(id => data.tools[id].limits).filter(l => l.short && l.name).map(l => [l.short, l.name.toLowerCase()]));
         this.set_applet_tooltip(`${names.size ? `${[...names].map(([short, name]) => `${short} = ${name}`).join(', ')}. ` : ''}Updated ${data.updatedLabel}`);
-        if (this._config().privacy) this._step = null;
+        if (privacy) this._step = null;
         if (!this._step) this._renderHome(data); // a refresh must not interrupt a choice
     }
 
-    _shown(id) { let t = this._data.tools[id]; return t.installed && !t.dormant && this['opt_show_' + id]; }
+    // Whether an account is shown. The switches here are for each AI. An account that you added has its own in QuotaBoo.
+    _on(id) {
+        let t = this._data.tools[id] || {};
+        return this['opt_show_' + (t.ai || id)] && (!t.ai || t.ai === id || this._data.settings['show' + t.own] !== false);
+    }
+
+    _shown(id) { let t = this._data.tools[id]; return t.installed && !t.dormant && this._on(id); }
 
     // One choice in a list: a name with a fainter line below it.
     _choice(parent, title, detail, onClick) {
@@ -219,7 +236,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             say(step.done);
         } else if (!step.chat) {
             say('Select a chat to continue', 'font-weight: bold;');
-            for (let s of data.sessions.filter(s => this['opt_show_' + s.tool])) {
+            for (let s of data.sessions.filter(s => this._on(s.tool))) {
                 let size = s.context ? `, ${Math.round(s.context / 1000)}K` : '';
                 add((s.long ? '⚠ ' : '') + s.name, `${data.tools[s.tool].name} in ${s.folder}${size}, ${s.busy ? 'working now' : s.lastLabel}`, () => this._go({ chat: s }));
             }
@@ -227,10 +244,13 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         } else if (!step.to) {
             say(`Continue "${step.chat.name}" in`, 'font-weight: bold;');
             say(step.chat.busy ? '⚠ This chat is still running. Let it finish first.' : 'The current chat is kept.', 'font-size: 90%;', !step.chat.busy);
-            if (step.chat.pid && step.chat.tool !== 'codex') add('Compact this chat', 'Shorten it with a summary', () => this._handoff({ compact: step.chat }, 'Finding chat…', { chat: step.chat }, r => this._go({ done: r.text })));
+            let from = (data.tools[step.chat.tool] || {}).ai || step.chat.tool;
+            if (step.chat.pid && from !== 'codex') add('Compact this chat', 'Shorten it with a summary', () => this._handoff({ compact: step.chat }, 'Finding chat…', { chat: step.chat }, r => this._go({ done: r.text })));
             for (let id in data.tools) {
                 let t = data.tools[id];
-                if (t.bin) add(t.name + (id === step.chat.tool ? '' : ` (notes go to ${data.company[id]})`), t.room, () => this._models(step.chat, id));
+                let ai = t.ai || id;
+                let goes = id === step.chat.tool ? '' : ai === from ? ' (notes go to this account)' : ` (notes go to ${data.company[ai]})`;
+                if (t.bin) add(t.name + goes, t.signedOut && ai !== id ? 'Signed out' : t.room, () => this._models(step.chat, id));
             }
             back = {};
         } else {
@@ -266,9 +286,10 @@ class QuotaBooApplet extends Applet.TextIconApplet {
     }
 
     _models(chat, to) {
-        let name = this._data.tools[to].name;
+        let { name, ai } = this._data.tools[to];
+        let several = Object.values(this._data.tools).filter(t => ai && t.ai === ai).length > 1;
         this._handoff({ models: to }, `Loading ${name} models…`, { chat }, offer => this._go(offer.signedOut
-            ? { error: `You are signed out of ${name}. Run "${to} login" in a terminal, then try again.`, back: { chat } } : { chat, to, models: offer.models }));
+            ? { error: `You are signed out of ${name}. ${several ? 'Sign in under Settings > Accounts in QuotaBoo' : `Run "${to} login" in a terminal`}, then try again.`, back: { chat } } : { chat, to, models: offer.models }));
     }
 
     _start({ chat, to }, model) {
@@ -286,25 +307,40 @@ class QuotaBooApplet extends Applet.TextIconApplet {
 
     _renderHome(data) {
         let { popup, privacy } = this._config();
+        if (privacy) data = withoutNames(data);
         let compact = popup === 'compact';
         WIDTH = compact ? 220 : 300;
         if (this.menu.isOpen) this.menu.actor.grab_key_focus(); // see _renderStep
         this._box.destroy_all_children();
         if (!compact) this._buddy(data);
-        for (let id in data.tools) {
+        let ids = Object.keys(data.tools).filter(id => this._shown(id));
+        // More accounts than there are AIs could make the popup higher than the screen, so then they scroll.
+        let box = ids.length > 4 ? new St.BoxLayout({ vertical: true, style: 'spacing: 12px;' }) : this._box;
+        let told = new Set();
+        for (let id of ids) {
             let t = data.tools[id];
-            if (!this._shown(id)) continue;
             let live = t.limits.filter(l => !l.expired);
-            if (this._box.get_n_children()) this._line(this._box);
+            if (box.get_n_children()) this._line(box);
             let name = new St.BoxLayout({ style: 'spacing: 8px;' });
-            name.add(new St.Widget({ width: px(11), height: px(11), style: `background-color: ${COLORS[id]}; border-radius: 3px;` }), { y_fill: false, y_align: St.Align.MIDDLE });
+            name.add(new St.Widget({ width: px(11), height: px(11), style: `background-color: ${COLORS[t.ai || id]}; border-radius: 3px;` }), { y_fill: false, y_align: St.Align.MIDDLE });
             name.add_child(this._label(t.name, 'font-weight: bold; font-size: 110%;'));
-            this._row(this._box, name, t.plan && !compact ? this._label(t.plan[0].toUpperCase() + t.plan.slice(1) + ' plan', 'font-size: 90%;', true) : null);
-            if (t.service && !t.service.ok) this._row(this._box, this._label(`⚠ ${t.name} is ${t.service.text}`, 'color: #fbb315;'));
-            for (let l of live) this._limit(this._box, id, l, compact);
-            if (!live.length) this._row(this._box, this._label('No current limit data', '', true));
+            this._row(box, name, t.plan && !compact ? this._label(t.plan[0].toUpperCase() + t.plan.slice(1) + ' plan', 'font-size: 90%;', true) : null);
+            if (t.service && !t.service.ok && !told.has(t.ai || id)) {
+                told.add(t.ai || id); // once for each AI
+                this._row(box, this._label(`⚠ ${t.name.split(' · ')[0]} is ${t.service.text}`, 'color: #fbb315;'));
+            }
+            if (t.sameAs) { this._row(box, this._label(`Same limits as ${t.sameAs}`, '', true)); continue; }
+            for (let l of live) this._limit(box, t.ai || id, l, compact);
+            if (!live.length) this._row(box, this._label(t.signedOut && t.ai !== id ? 'Signed out' : 'No current limit data', '', true));
         }
-        let shown = id => this['opt_show_' + id];
+        if (box !== this._box) {
+            if (this._box.get_n_children()) this._line(this._box);
+            let scroll = new St.ScrollView({ style: 'max-height: 460px;', x_fill: true, y_fill: true });
+            scroll.set_policy(St.PolicyType.NEVER, St.PolicyType.AUTOMATIC);
+            scroll.add_actor(box);
+            this._box.add_child(scroll);
+        }
+        let shown = id => this._on(id);
         let working = f => f.working.some(shown);
         let active = compact || privacy ? [] : data.folders.filter(f => f.activeTools.some(shown)).sort((a, b) => working(b) - working(a)).slice(0, 4);
         if (active.length) {
@@ -312,7 +348,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             this._row(this._box, this._label(active.some(working) ? 'Working now' : 'Used recently', 'font-weight: bold;'));
             for (let f of active) this._row(this._box, this._label(f.name), this._label(working(f) ? `● ${f.working.filter(shown).map(id => data.tools[id].name).join(', ')}` : f.agoLabel, 'font-size: 90%;', true));
         }
-        let left = data.left && !compact ? data.left.lines.map(l => [l.label, l.items.filter(x => this['opt_show_' + x.id])]).filter(([, items]) => items.length > 1) : [];
+        let left = data.left && !compact ? data.left.lines.map(l => [l.label, l.items.filter(x => this._on(x.id))]).filter(([, items]) => items.length > 1) : [];
         if (left.length) this._line(this._box);
         for (let [label, items] of left) {
             let group = new St.BoxLayout({ vertical: true, style: 'spacing: 2px;' });

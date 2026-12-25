@@ -14,6 +14,10 @@ shell.showItemInFolder = f => { opened.push(f); };
 const folder = path.join(home, 'shared');
 const target = path.join(home, 'out.tar.gz');
 dialog.showOpenDialog = async () => ({ filePaths: [folder] });
+const { Tray } = require('electron');
+let tray = null;
+const listen = Tray.prototype.on;
+Tray.prototype.on = function (...a) { tray = this; return listen.apply(this, a); };
 const saving = [];
 dialog.showSaveDialog = async (...a) => { saving.push(a.pop().properties); return { filePath: target }; };
 const failed = message => { process.stdout.write(`${JSON.stringify({ failed: message })}\n`); app.exit(1); };
@@ -96,11 +100,36 @@ async function run() {
   // The small monitor.
   post('desktop');
   const small = await until('the monitor', () => titled('QuotaBoo monitor'));
-  const text = await until('its text', () => inPage(small, "document.querySelector('#text').textContent"));
+  const text = await until('its text', () => inPage(small, "document.querySelector('main').innerText.replace(/\\s+/g, ' ')"));
   await shot(small, 'monitor');
-  say('monitor', { left: /Claude {3}5h 70%/.test(text), top: small.isAlwaysOnTop() });
-  await inPage(small, "document.querySelector('button').click(); 0").catch(() => {}); // as below: it can close before it answers
+  say('monitor', { left: /Claude 5h .*70% left/.test(text), top: small.isAlwaysOnTop() });
+  await inPage(small, "document.querySelector('#close').click(); 0").catch(() => {}); // as below: it can close before it answers
   await until('the monitor to close', () => !titled('QuotaBoo monitor'));
+
+  // A click on the tray icon opens what is left, another one closes it, and its buttons work. On macOS a click opens the menu.
+  if (process.platform !== 'darwin') {
+    const limits = () => titled('QuotaBoo limits');
+    const click = () => { tray.emit('click', {}, { x: 0, y: 0, width: 0, height: 0 }, { x: 0, y: 0 }); };
+    click();
+    await until('the popup', () => limits().isVisible());
+    const seen = await until('its text', () => inPage(limits(), "document.querySelector('main').innerText.replace(/\\s+/g, ' ')"));
+    const fits = await inPage(limits(), "(() => { const m = document.querySelector('main'); return m.scrollHeight <= m.clientHeight && document.documentElement.scrollWidth <= innerWidth; })()");
+    await shot(limits(), 'popup');
+    await inPage(limits(), "document.querySelector('#privacy').click(); 0");
+    await until('Privacy', () => config().privacy === true);
+    await until('the pressed button', () => inPage(limits(), "document.querySelector('#privacy').getAttribute('aria-pressed') === 'true'"));
+    await inPage(limits(), "document.querySelector('#privacy').click(); 0");
+    await until('Privacy to end', () => !config().privacy);
+    if (!limits().isVisible()) { await wait(300); click(); await until('the popup again', () => limits().isVisible()); }
+    click();
+    const closed = !limits().isVisible();
+    await wait(300);
+    click();
+    await until('the popup again', () => limits().isVisible());
+    await inPage(limits(), "document.querySelector('#close').click(); 0");
+    await until('the popup to close', () => !limits().isVisible());
+    say('popup', { left: /Claude Session \(5h\) 70% left/.test(seen), fits, closed });
+  }
 
   // A chat that carries on in another one: the notes are shown first, and then a terminal opens.
   if (process.platform === 'linux') {
@@ -139,7 +168,7 @@ async function run() {
   await ask();
   post({ set: 'privacy', value: true });
   await until('the list to close', async () => await open() === 0);
-  say('privacy', { notes, windows: BrowserWindow.getAllWindows().length });
+  say('privacy', { notes, windows: BrowserWindow.getAllWindows().filter(b => b.getTitle() !== 'QuotaBoo limits').length });
   post({ set: 'privacy', value: false });
   await until('Privacy to end', () => !config().privacy);
 

@@ -252,8 +252,8 @@ npm run dist
 
 `npm start` runs it without building anything.
 
-- **Tray icon:** shows what's left, and opens, refreshes or quits the app. Closing the window leaves QuotaBoo running there, so alerts and backups go on.
-- **Small monitor:** in the tray menu. It stays on top of other windows, except on some Wayland desktops.
+- **Tray icon:** click it for a small popup with a bar for each limit, what's left and when it resets. Hover over it for a quick look, or right-click for the menu. On macOS a click opens the menu, and **Show limits** there opens the popup. Closing the window leaves QuotaBoo running in the tray, so alerts and backups go on.
+- **Small monitor:** the same bars in a small window, from the tray menu. It stays on top of other windows, except on some Wayland desktops.
 - **Chats** open in your system's terminal, and projects in VS Code if you have it, otherwise in the file manager.
 - **Focus** shows the project you used last.
 - **Add-ons** still need Node.js.

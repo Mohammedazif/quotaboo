@@ -11,19 +11,34 @@ const { WIN, alive } = require('./platform.js');
 
 const BEAT = 5000; // how often the text is brought up to date and the lock is touched
 
-// Names of AIs and percentages only, so this can stay as it is in Privacy mode.
-function snapshot(data, now = Date.now()) {
-  if (!data) return 'Waiting for a reading…';
-  const rows = [];
-  for (const t of Object.values(data.tools)) {
+// The same colours as in the panel icon's popup.
+const COLORS = { claude: '#e76624', codex: '#338ced', grok: '#00a888', antigravity: '#9b6cf0' };
+const LEVELS = { high: '#fbb315', urgent: '#dc3c3d' };
+
+// What is left of each limit. Names of AIs, percentages and times only, so this can stay as it is in Privacy mode.
+function cards(data, now = Date.now()) {
+  const shown = [];
+  for (const [id, t] of Object.entries((data && data.tools) || {})) {
     if (!t.installed || t.dormant || data.settings['show' + t.name] === false) continue;
-    const limits = t.limits.filter(l => l.short && !l.expired && (!l.resetsAt || l.resetsAt > now));
-    const values = limits.map(l => l.short + ' ' + Math.max(0, Math.round(100 - l.percent)) + '%').join('   ');
-    rows.push(t.name + '   ' + (values || 'No reading'));
+    const limits = t.limits.filter(l => l.short && !l.expired && (!l.resetsAt || l.resetsAt > now)).map(l => ({
+      short: l.short, label: l.label, left: Math.min(100, Math.max(0, Math.round(100 - l.percent))), level: l.level || null,
+      color: l.level ? LEVELS[l.level] || LEVELS.high : COLORS[id], reset: l.idle ? 'Not started' : l.resetLabel ? 'Resets ' + l.resetLabel : '' }));
+    shown.push({ id, name: t.name, color: COLORS[id], limits });
   }
-  if (!rows.length) return 'No AI to show.';
-  const stale = now - Date.parse(data.generatedAt) > 180000;
-  return ['Quota left', '', ...rows, '', (stale ? 'Last reading ' : 'Updated ') + data.updatedLabel].join('\n');
+  return shown;
+}
+
+// The same with a line that says how old it is. Without anything to show, that line says why.
+function reading(data, now = Date.now()) {
+  const shown = cards(data, now);
+  const stale = Boolean(data) && now - Date.parse(data.generatedAt) > 180000;
+  return { cards: shown, stale, updated: !data ? 'Waiting for a reading…' : !shown.length ? 'No AI to show.' : (stale ? 'Last reading ' : 'Updated ') + data.updatedLabel };
+}
+
+function snapshot(data, now = Date.now()) {
+  const r = reading(data, now);
+  if (!r.cards.length) return r.updated;
+  return ['Quota left', '', ...r.cards.map(t => t.name + '   ' + (t.limits.map(l => l.short + ' ' + l.left + '%').join('   ') || 'No reading')), '', r.updated].join('\n');
 }
 
 // Each system's own scripting program. On Windows, script files only run when that is allowed for this one start.
@@ -105,4 +120,4 @@ function launch(dir, warn, start = program) {
     };
   } catch (e) { end(e.message); return undefined; }
 }
-module.exports = { snapshot, program, reason, launch };
+module.exports = { snapshot, cards, reading, program, reason, launch };

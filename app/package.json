@@ -26,6 +26,9 @@
     },
     "files": [
       "main.js",
+      "gauge.js",
+      "card.js",
+      "place.js",
       "preload.js",
       "vscode.js"
     ],

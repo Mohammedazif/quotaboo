@@ -13,7 +13,10 @@ const { create, ORIGIN } = require('./vscode.js');
 
 const CORE = app.isPackaged ? path.join(process.resourcesPath, 'quotaboo') : path.join(__dirname, '..');
 const { WIN, MAC, findBin, openTerminal } = require(path.join(CORE, 'platform.js'));
-const { snapshot } = require(path.join(CORE, 'desktop.js'));
+const { reading } = require(path.join(CORE, 'desktop.js'));
+const card = require('./card.js');
+const gauge = require('./gauge.js');
+const place = require('./place.js');
 const DATA_DIR = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo'); // the extension's too
 const QUIET = Boolean(process.env.QUOTABOO_SILENT); // for tests
 
@@ -81,6 +84,7 @@ function newWindow({ type, title, main, ...options }) {
   web.setWindowOpenHandler(({ url }) => { outside(url); return { action: 'deny' }; });
   web.on('will-navigate', (e, url) => { e.preventDefault(); outside(url); });
   web.on('will-attach-webview', e => e.preventDefault());
+  win.on('page-title-updated', e => e.preventDefault()); // a window keeps the title it was given
   return win;
 }
 
@@ -104,7 +108,6 @@ function newPage({ type, title, main }) {
     load(html) { pages.set(id, { page, html }); win.loadURL(`${ORIGIN}/page/${id}`).catch(() => {}); },
   });
   win.once('ready-to-show', () => win.show());
-  win.on('page-title-updated', e => e.preventDefault());
   win.on('closed', () => { pages.delete(id); page.emit('closed'); });
   if (!main) return page;
   mainPage = page;
@@ -181,51 +184,86 @@ const ask = (q, check = () => null) => new Promise(done => {
   });
 });
 
-// ---- The small monitor: what is left, always on top. It shows names of AIs and percentages only.
+// ---- The small monitor: what is left, always on top. It shows names of AIs, percentages and times only.
 
-const left = () => snapshot(readJson(path.join(DATA_DIR, 'latest-2.json')));
-const SMALL = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src ${ORIGIN}">
-<style>html,body{height:100%}body{margin:0;padding:10px 12px;box-sizing:border-box;-webkit-app-region:drag;user-select:none;overflow:hidden;border:1px solid var(--vscode-widget-border);white-space:pre;font-variant-numeric:tabular-nums}
-button{position:fixed;top:5px;right:5px;-webkit-app-region:no-drag;border:0;background:none;color:inherit;font:inherit;padding:2px 7px;border-radius:4px;cursor:pointer}button:hover{background:var(--vscode-toolbar-hoverBackground)}</style></head>
-<body><div id="text" role="status"></div><button aria-label="Close">✕</button><script src="${ORIGIN}/small.js"></script></body></html>`;
-const SMALL_JS = "const api=acquireVsCodeApi();addEventListener('message',e=>{document.querySelector('#text').textContent=e.data.text});document.querySelector('button').onclick=()=>api.postMessage('close');api.postMessage('ready');";
+const isPrivate = () => (readJson(path.join(DATA_DIR, 'config.json')) || {}).privacy === true;
+const left = () => ({ ...reading(readJson(path.join(DATA_DIR, 'latest-2.json'))), privacy: isPrivate() });
+const zoom = () => (mainPage ? mainPage.win.webContents.getZoomFactor() : 1); // all pages of the app share it
+
+// A small window without a frame that shows card.js and keeps it up to date.
+function cardWindow(options, popup, on) {
+  let now = left();
+  const size = () => ({ width: Math.round((popup ? 320 : 250) * zoom()), height: Math.round(card.height(now, { popup }) * zoom()) });
+  const win = newWindow({ ...options, ...size(), frame: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
+    ...(WIN || MAC ? {} : { type: 'toolbar' }) }); // Cinnamon lists a normal window, whatever skipTaskbar says
+  const { id } = win.webContents;
+  const page = new EventEmitter();
+  pages.set(id, { page, html: card.html(ORIGIN, { popup }) });
+  const update = () => { if (win.isDestroyed()) return; now = left(); const { width, height } = size(); if (win.getContentSize().join() !== [width, height].join()) win.setContentSize(width, height); win.webContents.send('page', now); };
+  page.on('message', m => { if (m === 'ready') update(); else on(m); });
+  win.refresh = update;
+  const timer = setInterval(update, 5000);
+  win.on('closed', () => { clearInterval(timer); pages.delete(id); });
+  win.loadURL(`${ORIGIN}/page/${id}`).catch(() => {});
+  return win;
+}
 
 function monitor() {
   if (small) { small.show(); return; }
   const { workArea: a } = screen.getPrimaryDisplay();
-  const height = text => 24 + 21 * text.split('\n').length;
-  let text = left();
-  const size = { width: 250, height: height(text) };
-  const win = newWindow({ type: 'quotaboo.small', title: 'QuotaBoo monitor', ...placeOf('small', { x: a.x + a.width - 270, y: a.y + 20 }), ...size, frame: false, resizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true });
-  const { id } = win.webContents;
-  const page = new EventEmitter();
-  pages.set(id, { page, html: SMALL });
-  const update = () => { if (win.isDestroyed()) return; const now = left(); if (now.split('\n').length !== text.split('\n').length) win.setContentSize(250, height(now)); text = now; win.webContents.send('page', { text }); };
-  page.on('message', m => { if (m === 'ready') update(); if (m === 'close') win.close(); });
-  const timer = setInterval(update, 5000);
+  const win = small = cardWindow({ type: 'quotaboo.small', title: 'QuotaBoo monitor', ...placeOf('small', { x: a.x + a.width - 270, y: a.y + 20 }) }, false, m => { if (m === 'close') win.close(); });
   win.on('close', () => remember('small', win.getBounds()));
-  win.on('closed', () => { clearInterval(timer); pages.delete(id); small = null; });
+  win.on('closed', () => { small = null; });
   win.once('ready-to-show', () => win.showInactive());
   win.setAlwaysOnTop(true, 'floating');
-  win.loadURL(`${ORIGIN}/page/${id}`).catch(() => {});
-  small = win;
+}
+
+// The popup of the tray icon. It stays loaded, so it opens at once the next time.
+let popup = null;
+let lost = 0; // when it closed because something else was clicked
+function togglePopup() {
+  if (popup && popup.isVisible()) { popup.hide(); return; }
+  if (Date.now() - lost < 250) return; // that same click on the icon has closed it
+  const show = () => {
+    popup.refresh();
+    const point = screen.getCursorScreenPoint(); // Linux doesn't say where the icon is
+    const [width, height] = popup.getContentSize();
+    popup.setBounds(place({ point, size: { width, height }, display: screen.getDisplayNearestPoint(point) }));
+    popup.show();
+    popup.focus();
+  };
+  if (popup) { show(); return; }
+  popup = cardWindow({ type: 'quotaboo.popup', title: 'QuotaBoo limits' }, true, m => {
+    if (m === 'close' || m === 'open') popup.hide();
+    if (m === 'open') open();
+    if (m === 'refresh' || m === 'privacy') Promise.resolve(command(m)()).then(() => { if (popup) popup.refresh(); });
+  });
+  popup.on('blur', () => { lost = Date.now(); popup.hide(); });
+  popup.on('closed', () => { popup = null; });
+  popup.once('ready-to-show', show);
 }
 
 // ---- Tray and menu
 
 let vscode;
 const command = id => () => vscode.commands.executeCommand(`quotaboo.${id}`);
-const isPrivate = () => (readJson(path.join(DATA_DIR, 'config.json')) || {}).privacy === true;
 const open = () => { if (mainPage) mainPage.show(); else command('open')(); };
 const quit = () => { quitting = true; app.quit(); };
 
+let told = '';
 function status() {
   if (!tray) return;
-  tray.setToolTip(['QuotaBoo', ...left().split('\n').filter(Boolean)].join('\n').slice(0, 120)); // what is left, like the menu
+  const now = left();
+  if (told === JSON.stringify(now)) return; // a menu that is open would flicker
+  told = JSON.stringify(now);
+  tray.setToolTip(gauge.tooltip(now.cards, now.cards.length ? now.updated : '', { markup: /X-Cinnamon/i.test(process.env.XDG_CURRENT_DESKTOP || '') })); // what is left, like the menu
+  const picture = l => { const all = nativeImage.createEmpty(); for (const scaleFactor of [1, 2]) { const n = 16 * scaleFactor; all.addRepresentation({ scaleFactor, width: n, height: n, buffer: gauge.pixels(l, n) }); } return all; };
   tray.setContextMenu(Menu.buildFromTemplate([
-    ...left().split('\n').filter(Boolean).map(label => ({ label, enabled: false })),
+    ...now.cards.flatMap(c => (c.limits.length ? c.limits.map(l => ({ label: `${c.name} ${l.short}: ${l.level ? '⚠ ' : ''}${l.left}% left`, icon: picture(l), click: open })) : [{ label: `${c.name}: no reading`, enabled: false }])),
+    { label: now.updated, enabled: false },
     { type: 'separator' },
     { label: 'Open QuotaBoo', click: open },
+    { label: 'Show limits', visible: MAC, click: togglePopup },
     { label: 'Small monitor', click: monitor },
     { label: 'Refresh', click: command('refresh') },
     { label: 'Privacy mode', type: 'checkbox', checked: isPrivate(), click: command('privacy') },
@@ -239,7 +277,7 @@ function makeTray() {
     const image = nativeImage.createEmpty(); // sharp on screens with more pixels too
     for (const scaleFactor of [1, 1.25, 1.5, 2, 3]) { const size = Math.round(width * scaleFactor); image.addRepresentation({ scaleFactor, width: size, height: size, buffer: icon.resize({ width: size, height: size, quality: 'best' }).toPNG() }); }
     tray = new Tray(image);
-    tray.on('click', () => { if (!MAC) open(); }); // on macOS a click opens the menu
+    tray.on('click', () => { if (!MAC) togglePopup(); }); // on macOS a click opens the menu
     status();
   } catch { tray = null; }
 }
@@ -327,7 +365,7 @@ process.on('uncaughtException', e => {
 });
 
 async function start() {
-  const scripts = { '/small.js': SMALL_JS, '/text.js': TEXT_JS };
+  const scripts = { '/card.js': card.SCRIPT, '/text.js': TEXT_JS };
   protocol.handle('quotaboo', request => {
     const own = scripts[new URL(request.url).pathname];
     return own ? new Response(own, { headers: { 'content-type': 'text/javascript' } }) : serve(request);

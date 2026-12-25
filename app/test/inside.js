@@ -119,7 +119,7 @@ async function run() {
   // One Escape takes away one question, the one on top.
   const open = () => inDialogs(w, "return root.querySelectorAll('dialog[open]').length;");
   const escape = () => { for (const type of ['keyDown', 'keyUp']) w.webContents.sendInputEvent({ type, keyCode: 'Escape' }); };
-  const ask = async () => { const n = await open(); post({ continueChat: '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10' }); await until('a question', async () => await open() > n); };
+  const ask = async () => { const n = await open(); post('exportChats'); await until('a question', async () => await open() > n); };
   const left = [];
   await ask();
   await ask();

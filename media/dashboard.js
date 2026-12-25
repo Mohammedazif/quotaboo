@@ -550,7 +550,7 @@ function settingsPage(data) {
         check('recovery', 'Save chat checkpoints for 7 days'), hint('Recent messages, kept on this computer. Turning this off deletes them.'),
         el('div', { className: 'filter' }, el('button', { onclick: () => go('setup') }, 'Open setup'), hiddenTips ? el('button', { onclick: () => vscode.postMessage('showTips') }, `Restore hidden tips (${hiddenTips})`) : null)),
       warnsBeforeClose !== undefined && group('When VS Code closes', line('Reopen its chats', select('Reopen chats', s.reopen, [['ask', 'Ask me'], ['always', 'Always'], ['off', 'Off']], v => save('reopen', v))),
-        hint('Chats in terminals end with the window. QuotaBoo remembers which were open.'),
+        hint('Chats in terminals and side panels end with the window. QuotaBoo remembers which were open.'),
         warnsBeforeClose ? hint('VS Code asks before it closes with programs in its terminals.') : commandButton('Ask before closing', 'warnBeforeClose'),
         !warnsBeforeClose && hint('Changes the VS Code setting "Confirm On Exit".')),
       group('Several computers', ...syncLines(sync, { line, hint })),

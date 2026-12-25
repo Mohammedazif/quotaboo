@@ -93,8 +93,9 @@ function create(host) {
   };
 
   return {
-    env: { appName: 'QuotaBoo', clipboard: { writeText: async t => host.copy(t) } },
-    Uri: { file, joinPath: (u, ...parts) => file(path.join(u.fsPath, ...parts)) },
+    env: { appName: 'QuotaBoo', uriScheme: 'quotaboo', clipboard: { writeText: async t => host.copy(t) }, openExternal: async () => false },
+    extensions: { getExtension: () => undefined }, // it has no side panels of other extensions
+    Uri: { file, parse: link => ({ toString: () => link }), joinPath: (u, ...parts) => file(path.join(u.fsPath, ...parts)) },
     StatusBarAlignment: { Left: 1, Right: 2 }, ViewColumn: { Active: -1, One: 1 }, ProgressLocation: { Notification: 15 }, QuickPickItemKind: { Separator: -1, Default: 0 }, TerminalExitReason: { User: 3 }, ConfigurationTarget: { Global: 1 },
     ThemeColor: class { constructor(id) { this.id = id; } }, ThemeIcon: class { constructor(id) { this.id = id; } },
     MarkdownString: class { constructor(value = '') { this.value = value; } appendMarkdown(t) { this.value += t; return this; } },
@@ -121,6 +122,7 @@ function create(host) {
     },
     commands: {
       registerCommand(id, f) { commands.set(id, f); return { dispose: () => commands.delete(id) }; },
+      getCommands: async () => [...commands.keys()],
       async executeCommand(id, ...args) { const f = commands.get(id) || own[id]; return f && f(...args); },
     },
   };

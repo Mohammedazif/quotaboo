@@ -29,6 +29,7 @@ if (remove && !only) {
   let changed = {}; // the sizes from before QuotaBoo changed them
   try { changed = JSON.parse(read(path.join(DATA, 'config.json'))).compactBefore || {}; } catch { /* nothing was changed */ }
   for (const { key, first } of accounts.list()) if (first || changed[key]) setCompact(key, null);
+  fs.rmSync(path.join(DATA, 'programs'), { recursive: true, force: true }); // the hook's notes
 }
 
 // Saves a copy before the first change to a file that isn't ours.

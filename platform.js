@@ -70,37 +70,53 @@ function startOf(pid) {
   } catch { return undefined; }
 }
 
-// Every program and the one that started it, on systems without /proc.
-function parents() {
+// Whether the program of a saved note still runs. Its number starts over with the computer.
+const stillRuns = n => alive(n.pid, n.start) && (process.platform === 'linux' || n.at > Date.now() - os.uptime() * 1e3);
+
+// Every program on systems without /proc: its number -> the one that started it, and its command line.
+function programs(timeout = WIN ? 15e3 : 5e3) {
   let text = '';
+  const options = { encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 32 * 1024 ** 2, stdio: ['ignore', 'pipe', 'ignore'] };
   try {
-    text = WIN ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'], { encoding: 'utf8', windowsHide: true, timeout: 15e3 })
-      : execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8', timeout: 5e3 });
+    text = WIN ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine -replace \'\\s+\', \' \')" }'], options)
+      : execFileSync('ps', ['-axww', '-o', 'pid=,ppid=,command='], options);
   } catch { /* nothing is known */ }
-  return new Map(text.split('\n').map(l => l.trim().split(/\s+/).map(Number)));
+  return new Map(text.split(/\r?\n/).map(l => /^\s*(\d+)\s+(\d+)\s*(.*)$/.exec(l)).filter(Boolean).map(([, pid, parent, command]) => [Number(pid), { parent: Number(parent), command: command.trim() }]));
 }
 
 // Those of these shells that run nothing. One that can't be looked at doesn't count as idle.
 function idle(pids) {
   if (process.platform === 'linux') return pids.filter(p => { try { return !fs.readFileSync(`/proc/${p}/task/${p}/children`, 'utf8').trim(); } catch { return false; } });
-  const all = pids.length ? parents() : new Map();
-  const busy = new Set(all.values());
+  const all = pids.length ? programs() : new Map();
+  const busy = new Set([...all.values()].map(p => p.parent));
   return pids.filter(p => all.has(p) && !busy.has(p));
 }
 
 // The programs this one was started from, closest first.
-function ancestors(from = process.ppid) {
-  let parent = p => Number(/^PPid:\s*(\d+)/m.exec(fs.readFileSync(`/proc/${p}/status`, 'utf8'))[1]);
-  if (process.platform !== 'linux') {
-    const all = parents();
-    parent = p => all.get(p) || 0;
-  }
+function ancestors(from = process.ppid, all = process.platform === 'linux' ? null : programs()) {
+  const parent = p => (all ? all.get(p)?.parent || 0 : Number(/^PPid:\s*(\d+)/m.exec(fs.readFileSync(`/proc/${p}/status`, 'utf8'))[1]));
   const out = [];
   for (let p = from; p > 1 && out.length < 40 && !out.includes(p);) {
     out.push(p);
     try { p = parent(p); } catch { break; }
   }
   return out;
+}
+
+// For a hook: the AI's program that runs it. The shell in between is passed over, because it ends together with the hook.
+// server: the program has no terminal. It serves a side panel, an app or other programs, and can have many chats open.
+const SHELL = /^(?:-?(?:ba|z|da|fi|k)?sh|cmd|powershell|pwsh)$/i;
+const programName = command => path.win32.basename((/^"([^"]+)"|^(.+?\.exe)(?=\s|$)|^(\S+)/i.exec(command) || []).slice(1).find(Boolean) || '').replace(/\.exe$/i, '');
+function programOf(from = process.ppid) {
+  const all = process.platform === 'linux' ? null : programs(WIN ? 5e3 : 1e3); // a hook has 10 seconds
+  const commandOf = p => { try { return all ? all.get(p)?.command || '' : fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').split('\0').join(' '); } catch { return ''; } };
+  if (all && !all.has(from)) return null;
+  const pid = ancestors(from, all).find(p => !SHELL.test(programName(commandOf(p))));
+  return pid ? { pid, start: startOf(pid), server: all ? /\s"?(?:app-server|--hub)(?=["\s=]|$)/.test(commandOf(pid)) : !inTerminal(pid) } : null;
+}
+// A side panel and an app run without a terminal, so nothing can be typed there. Only for Linux.
+function inTerminal(pid) {
+  try { const s = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return s.slice(s.lastIndexOf(')') + 2).split(' ')[4] !== '0'; } catch { return false; }
 }
 
 // Where a VS Code window listens. Windows has no socket files, so there the file only marks a named pipe.
@@ -127,4 +143,4 @@ function openTerminal(cwd, line, failed = () => {}) {
     .on('exit', code => { if (MAC && code) failed(new Error('macOS did not let QuotaBoo open Terminal. Allow it in System Settings > Privacy & Security > Automation.')); }).unref();
 }
 
-module.exports = { WIN, MAC, findBin, launch, notify, notifyCommand, alive, startOf, idle, ancestors, socketOf, quote, callOf, openTerminal, execFile };
+module.exports = { WIN, MAC, findBin, launch, notify, notifyCommand, alive, startOf, stillRuns, idle, ancestors, programOf, inTerminal, socketOf, quote, callOf, openTerminal, execFile };

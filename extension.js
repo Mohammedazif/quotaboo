@@ -251,6 +251,7 @@ function activate(context) {
   const began = Date.now();
   let mine = null; // this window's list
   let noting = null; // while the list is brought up to date
+  let closing = false;
   let closedChats = null; // for the page: { here, windows }
   const lineage = new Map(); // of each chat's program. It never changes, and asking for it is slow on Windows
   const chatsOf = new WeakMap(); // terminal -> the keys of the chats in it
@@ -261,11 +262,42 @@ function activate(context) {
   // Why a chat can't be opened now. It stays in the list, because its drive may only be unplugged.
   const cantOpen = c => (!c.path || !fs.existsSync(c.path) ? 'Folder not found' : !findLog(c.tool, c.id) ? 'Chat not found' : null);
 
+  const pause = ms => new Promise(ok => { setTimeout(ok, ms).unref?.(); });
+  const within = (ms, answer) => Promise.race([answer, pause(ms)]); // nothing, if it takes longer
+
   let restored = new Set(); // the terminals that were there first. VS Code brings back their text, but not what ran in them
   // Terminals by the program in them. One that VS Code hasn't started yet has none, and may not get one for a long time.
   async function terminalsByPid() {
-    const soon = t => Promise.race([t.processId, new Promise(ok => { setTimeout(ok, 2000).unref?.(); })]);
-    return new Map((await Promise.all(vscode.window.terminals.map(async t => [await soon(t), t]))).filter(([pid]) => pid));
+    return new Map((await Promise.all(vscode.window.terminals.map(async t => [await within(2000, t.processId), t]))).filter(([pid]) => pid));
+  }
+
+  // The AIs' own extensions, and how each opens one chat: the step that its own link takes. The link itself makes VS Code ask
+  // you first, so that is only for a version that does it in another way.
+  const PANELS = {
+    claude: { extension: 'anthropic.claude-code', command: 'claude-vscode.primaryEditor.open', link: id => `/open?session=${id}` },
+    codex: { extension: 'openai.chatgpt', editor: 'chatgpt.conversationEditor', link: id => `/local/${id}` },
+    antigravity: { extension: 'google.google-antigravity', command: 'antigravity.openConversation', link: id => `/open-conversation?cascadeId=${id}` },
+  };
+  // The account that an AI's extension uses in this window. Claude's has a setting of its own for that.
+  function panelAccount(ai) {
+    const own = ai === 'claude' && vscode.workspace.getConfiguration('claudeCode').get('environmentVariables');
+    const given = (Array.isArray(own) ? own : []).find(v => v && v.name === accounts.AIS.claude.variable && v.value);
+    return accounts.current(ai, undefined, given ? { [given.name]: given.value } : process.env);
+  }
+  const panelOf = c => (c.panel && PANELS[aiOf(c.tool)] && /^[\w-]{8,}$/.test(c.id) && panelAccount(aiOf(c.tool)) === c.tool && vscode.extensions.getExtension(PANELS[aiOf(c.tool)].extension)) || null;
+  async function showInPanel(c, extension) {
+    const { command, editor, link, extension: name } = PANELS[aiOf(c.tool)];
+    await extension.activate();
+    if (command && (await vscode.commands.getCommands(true)).includes(command)) await vscode.commands.executeCommand(command, c.id);
+    else if (editor && extension.packageJSON?.contributes?.customEditors?.some(e => e.viewType === editor)) await vscode.commands.executeCommand('vscode.openWith', vscode.Uri.parse(`openai-codex://route/local/${c.id}`), editor, { preview: false });
+    else await vscode.env.openExternal(vscode.Uri.parse(`${vscode.env.uriScheme}://${name}${link(c.id)}`));
+  }
+  // Whether a chat still has its editor tab here. VS Code brings those back by itself, but the chat in one only loads when
+  // you look at it. Claude's tabs don't say which chat they hold, so there the title has to do.
+  function hasTab(c) {
+    const title = `${c.name}`.length > 25 ? `${c.name.slice(0, 24)}…` : `${c.name}`;
+    return vscode.window.tabGroups.all.some(g => g.tabs.some(({ input, label }) => (aiOf(c.tool) === 'codex' ? input?.uri?.scheme === 'openai-codex' && input.uri.path === `/local/${c.id}`
+      : aiOf(c.tool) === 'claude' && Boolean(input?.viewType?.includes('claudeVSCodePanel')) && label.trim() === title.trim())));
   }
 
   // Puts chats back where they were, so that empty tabs don't pile up: chat -> a restored terminal in the same folder, in
@@ -285,20 +317,29 @@ function activate(context) {
   }
   const tabName = c => `${nameOf(c.tool)}: ${c.name}`.slice(0, 60);
 
-  // here: the chats in this window's terminals. open: all that are open anywhere.
+  // here: the chats in this window. open: all that are open anywhere.
   async function lookAtChats() {
     const terminals = await terminalsByPid();
     const { sessions } = data;
-    for (const pid of lineage.keys()) if (!sessions.some(s => s.pid === pid)) lineage.delete(pid);
+    for (const pid of lineage.keys()) if (!sessions.some(s => (s.pid || s.host) === pid)) lineage.delete(pid);
+    const inWindow = pid => fs.existsSync(path.join(WINDOWS, `${pid}.sock`));
     const here = [];
     const open = new Set();
     for (const s of sessions) {
-      if (s.pid && !lineage.has(s.pid)) lineage.set(s.pid, ancestors(s.pid));
-      const pids = s.pid ? lineage.get(s.pid) : aiOf(s.tool) === 'codex' ? codexTerminals(s.path) : [];
+      const program = s.pid || s.host;
+      if (program && !lineage.has(program)) lineage.set(program, ancestors(program));
+      const from = lineage.get(program) || [];
+      // An extension starts its programs itself, and a terminal's come from another part of VS Code.
+      const panel = from.includes(process.pid);
+      const pids = s.pid || panel || from.some(inWindow) ? from : aiOf(s.tool) === 'codex' ? codexTerminals(s.path) : [];
       // Codex can keep a chat in its background program after the terminal is gone. That one isn't open.
-      if (s.pid || pids.length || aiOf(s.tool) !== 'codex') open.add(openChats.keyOf(s));
+      if (pids.length || aiOf(s.tool) !== 'codex') open.add(openChats.keyOf(s));
       const t = pids.map(p => terminals.get(p)).find(Boolean);
-      if (!t || !s.path) continue;
+      if (!s.path) continue;
+      if (!t) {
+        if (panel && PANELS[aiOf(s.tool)] && findLog(s.tool, s.id)) here.push({ ...s, panel });
+        continue;
+      }
       if (!chatsOf.has(t)) chatsOf.set(t, new Set());
       chatsOf.get(t).add(openChats.keyOf(s));
       if (findLog(s.tool, s.id)) here.push(s); // without a message there is nothing to come back to
@@ -322,6 +363,8 @@ function activate(context) {
     }
     const { here, open } = await lookAtChats();
     if (first) { mine = openChats.keep(windowNow); mine.takeOver(); restored = new Set(vscode.window.terminals); }
+    for (const c of mine.closed()) if (hasTab(c)) open.add(openChats.keyOf(c));
+    for (const c of mine.chats()) if (c.panel && !open.has(openChats.keyOf(c)) && hasTab(c)) here.push(c);
     mine.saw(here, open, when);
     listClosed(open);
     if (first) offerChats();
@@ -342,6 +385,13 @@ function activate(context) {
   }
 
   async function offerChats() {
+    // The other extensions start at the same time as this one, and may bring back their latest chat themselves.
+    if (mine.closed().some(c => c.panel && !c.asked)) {
+      await pause(openChats.START - (Date.now() - began));
+      if (!mine || closing) return;
+      await lookAgain();
+      if (!mine) return;
+    }
     const waiting = mine.closed().filter(c => !c.asked);
     const ready = waiting.filter(c => !cantOpen(c));
     if (!ready.length) return;
@@ -361,31 +411,52 @@ function activate(context) {
     return (picked || []).map(p => p.c);
   }
 
-  async function reopenChats(chats) {
-    const keys = new Set(chats.map(openChats.keyOf));
-    // You may have opened some of them yourself by now. The same chat in two terminals would mix up its messages.
+  async function lookAgain() {
     await running;
     await refresh(false, true);
     await noting;
+  }
+  async function reopenChats(chats) {
+    const keys = new Set(chats.map(openChats.keyOf));
+    // You may have opened some of them yourself by now. The same chat in two terminals would mix up its messages.
+    await lookAgain();
     if (!mine) return;
     const failed = [];
     let opened = 0;
     const wanted = mine.closed().filter(x => keys.has(openChats.keyOf(x)));
-    const tabs = await emptyTabs(wanted);
-    for (const c of wanted) {
+    const tabs = await emptyTabs(wanted.filter(c => !panelOf(c)));
+    const only = wanted.find(c => c.tool === 'antigravity' && panelOf(c) && !cantOpen(c)); // the latest: its side panel shows one chat
+    const later = wanted.filter(c => only && c !== only && c.tool === 'antigravity' && panelOf(c));
+    const order = [...wanted.filter(c => c !== only && !later.includes(c)), ...(only ? [only] : [])]; // it can take long to start
+    const [moved, other] = [new Set(), new Set()];
+    for (const c of order) {
       const { bin } = data.tools[c.tool] || {};
-      const problem = bin ? cantOpen(c)?.toLowerCase() : `${nameOf(c.tool)} was not found on this computer`;
+      const extension = panelOf(c);
+      const problem = bin || extension ? cantOpen(c)?.toLowerCase() : `${nameOf(c.tool)} was not found on this computer`;
       if (problem) { failed.push(problem); continue; }
       try {
+        if (extension) {
+          await within(20e3, showInPanel(c, extension)); // one that wants you to sign in first may not answer
+          mine.opening(c);
+          opened++;
+          continue;
+        }
         const line = resume({ tool: c.tool, bin, id: c.id });
         const t = tabs.get(c) || terminal(hidden() ? nameOf(c.tool) : tabName(c), c.path, line, opened > 0);
         if (tabs.has(c)) { restored.delete(t); if (!opened) t.show(); t.sendText(line); }
         chatsOf.set(t, new Set([openChats.keyOf(c)]));
+        if (c.panel) (panelAccount(aiOf(c.tool)) === c.tool ? moved : other).add(nameOf(c.tool));
         mine.opening(c);
         opened++;
       } catch (e) { failed.push(e.message); }
     }
     listClosed();
+    const notes = [
+      later.length && `Antigravity shows one chat at a time, so ${later.length} more ${later.length === 1 ? 'is' : 'are'} in the Sessions tab.`,
+      moved.size && `${[...moved].join(' and ')} opened in a terminal, because ${moved.size === 1 ? 'its extension is' : 'their extensions are'} missing.`,
+      other.size && `${[...other].join(' and ')} opened in a terminal, because side panels here use another account.`,
+    ].filter(Boolean);
+    if (notes.length) vscode.window.showInformationMessage(notes.join(' '));
     if (failed.length) vscode.window.showWarningMessage(`QuotaBoo: ${opened ? `reopened ${plural(opened, 'chat')}, but not ${failed.length} more` : `couldn't reopen ${plural(failed.length, 'chat')}`}: ${[...new Set(failed)].join(', ')}.`);
     else if (opened && data.settings.reopen === 'always') vscode.window.showInformationMessage(`Reopened ${plural(opened, 'chat')}.`);
   }
@@ -845,7 +916,8 @@ function activate(context) {
   async function jump(s) {
     try {
       // Codex can keep a chat in a shared background program. Its terminal is then found by its folder.
-      const pids = s.pid ? ancestors(s.pid) : aiOf(s.tool) === 'codex' ? codexTerminals(s.path) : [];
+      const from = s.pid || s.host ? ancestors(s.pid || s.host) : [];
+      const pids = s.pid || from.includes(process.pid) || aiOf(s.tool) !== 'codex' ? from : codexTerminals(s.path);
       const t = await terminalOf(pids);
       if (t) { t.show(); return; }
       if (pids.includes(process.pid)) { vscode.window.showInformationMessage(APP ? 'This chat is in a terminal window of its own.' : 'This chat is in a side panel of this window.'); return; }
@@ -1169,7 +1241,7 @@ function activate(context) {
     vscode.window.tabGroups.onDidChangeTabs(reconnect),
     listen(),
     ...(APP ? [] : [vscode.window.onDidCloseTerminal(t => { if (mine && t.exitStatus?.reason === vscode.TerminalExitReason.User) mine.ended(chatsOf.get(t) || new Set()); }),
-      { dispose: () => mine?.leave() },
+      { dispose: () => { closing = true; mine?.leave(); } },
       vscode.commands.registerCommand('quotaboo.reopenChats', pickClosed)]),
     vscode.commands.registerCommand('quotaboo.desktop', desktop),
     vscode.commands.registerCommand('quotaboo.privacy', () => setOption('privacy', !isPrivate())),

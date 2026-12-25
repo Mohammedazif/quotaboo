@@ -17,6 +17,7 @@ const [ACCOUNT, NAME, OWN] = (() => {
   try { const a = shared('accounts.js'); const key = a.current(TOOL); return [key, a.nameOf(key), a.ownOf(key)]; } catch { return [TOOL, name, name]; }
 })();
 const TURNS = path.join(DATA, 'turns');
+const PROGRAMS = path.join(DATA, 'programs');
 const ASKS = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog', 'agent_needs_input'];
 const readJson = (f, other) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return other; } };
 
@@ -131,7 +132,37 @@ async function antigravity(d) {
   return {};
 }
 
+// Notes which program the chat runs in, so that QuotaBoo can find its terminal or window. Claude Code tells that itself, and
+// so does Linux for Codex and Antigravity. Asking for it takes up to a second on Windows, so there it waits for the end of
+// a reply. The answer counts for an hour, because a program's number can be used again.
+function noteProgram(id, ended) {
+  if (TOOL === 'claude' || (TOOL === 'grok' ? !shared('grok.js').of(shared('accounts.js').homeOf(ACCOUNT)).isNew() : process.platform === 'linux')) return;
+  const { WIN, stillRuns, programOf } = shared('platform.js');
+  const file = path.join(PROGRAMS, `${id}.json`);
+  const age = f => Date.now() - fs.statSync(f).mtimeMs;
+  let n = readJson(file, null);
+  if (!n || !stillRuns(n) || Date.now() - n.found > 3600e3) {
+    if (WIN && !ended) return;
+    n = { ...programOf(), found: Date.now() };
+    if (!n.pid) return;
+    fs.mkdirSync(PROGRAMS, { recursive: true, mode: 0o700 });
+    for (const f of fs.readdirSync(PROGRAMS).map(f => path.join(PROGRAMS, f))) {
+      try { const old = readJson(f, null); if ((!old || !stillRuns(old)) && age(f) > 3600e3) fs.rmSync(f); } catch { /* gone */ }
+    }
+  }
+  const temp = `${file}.${process.pid}`;
+  fs.writeFileSync(temp, JSON.stringify({ ...n, id, tool: ACCOUNT, at: Date.now() }), { mode: 0o600 });
+  fs.renameSync(temp, file);
+}
+
 async function main(d) {
+  const out = await respond(d);
+  const id = String(d.session_id || '').replace(/[^\w-]/g, '');
+  const ended = /^Stop/.test(d.hook_event_name);
+  try { if (id && (ended || d.hook_event_name === 'UserPromptSubmit')) noteProgram(id, ended); } catch { /* the chat is only not found then */ }
+  return out;
+}
+async function respond(d) {
   const config = readJson(path.join(DATA, 'config.json'), {}) || {};
   const id = String(d.session_id || '').replace(/[^\w-]/g, '');
   const turn = path.join(TURNS, id || 'none');

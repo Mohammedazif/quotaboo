@@ -139,7 +139,7 @@ function closedSection(data, tools) {
     w.chats.every(c => c.problem) ? mutedText(w.chats[0].problem) : commandButton(w.place ? 'Open project' : 'Reopen here', { reopenClosed: w.key })])];
   return section('Closed with VS Code', el('span', {}, own.filter(c => !c.problem).length > 1 ? commandButton('Reopen all', { reopenClosed: 'all' }) : null, allButton('closed', all)),
     table(['Chat', 'Project', 'Closed', ''], firstRows('closed', all), 3),
-    hintText('Reopens the full chat in a terminal. If a reply was cut off, type "continue". Kept for 7 days.'));
+    hintText('Reopens the full chat where it was: in a terminal or a side panel. If a reply was cut off, type "continue". Kept for 7 days.'));
 }
 function continuity(data, tools) {
   const ids = tools.map(([id]) => id);

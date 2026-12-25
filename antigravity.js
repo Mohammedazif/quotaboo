@@ -8,7 +8,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { fileURLToPath, pathToFileURL } = require('url');
 const { execFile } = require('child_process');
-const { findBin, launch } = require('./platform.js');
+const { findBin, launch, inTerminal } = require('./platform.js');
 
 const HOME = path.resolve(process.env.QUOTABOO_GEMINI_DIR || path.join(os.homedir(), '.gemini'));
 const DATA = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo');
@@ -118,10 +118,6 @@ function held(root, id) {
     const lock = fs.readFileSync('/proc/locks', 'utf8').split('\n').map(l => l.trim().split(/\s+/)).find(l => (l[5] || '').split(':')[2] === String(ino));
     return lock ? Number(lock[4]) : 0;
   } catch { return 0; }
-}
-// The app and the editor panel run without a terminal, so nothing can be typed there.
-function inTerminal(pid) {
-  try { const s = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return s.slice(s.lastIndexOf(')') + 2).split(' ')[4] !== '0'; } catch { return false; }
 }
 
 // ---- A whole chat, for export and import. Antigravity keeps each in a database of its own, and finds a new one by itself.

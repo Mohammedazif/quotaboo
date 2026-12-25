@@ -115,7 +115,7 @@ test('app: a page gets its files from the app only', () => {
 test('app: it has everything of VS Code that the extension uses', () => {
   const { vs } = start();
   const used = new Set(['extension.js', 'preview.js'].flatMap(f => fs.readFileSync(path.join(SOURCE, f), 'utf8').match(/\bvscode(\??\.[A-Za-z]+)+/g)).map(u => u.replace(/\?/g, '')));
-  const optional = /^vscode\.(openFolder|window\.activeTextEditor|workspace\.(workspaceFolders|name))/;
+  const optional = /^vscode\.(openFolder|openWith|primaryEditor|window\.activeTextEditor|workspace\.(workspaceFolders|name))/;
   const missing = [...used].filter(u => !optional.test(u)).filter(u => u.split('.').slice(1).reduce((o, k) => (o === undefined || o === null ? undefined : o[k]), vs) === undefined);
   assert.ok(used.size > 30);
   assert.deepStrictEqual(missing, []);

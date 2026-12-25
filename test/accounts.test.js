@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
 const { SOURCE, root, linux, put, lines, readJson, envOf, sent, collectIn } = require('./helpers.js');
 const accounts = require('../accounts.js');
 
@@ -164,4 +164,40 @@ test('accounts: commands run in the right folder', () => {
   // One that isn't in the list is offered, when the usual folder is in use as well.
   put(`${dir}/.codex/config.toml`, '');
   assert.deepStrictEqual(run(config, { CODEX_HOME: `${dir}/c2` })[9], ['codex']);
+});
+
+test('accounts: open chats belong to the account they run in', { skip: !linux }, async () => {
+  const { dir, work } = two('open');
+  const at = new Date().toISOString();
+  const said = (id, output) => lines([{ ...reply(id, 0, output), timestamp: at }]);
+  put(`${work('claude')}/sessions/1.json`, JSON.stringify({ pid: process.pid, sessionId: ID(1), cwd: dir, name: 'Mast', status: 'idle' }));
+  put(`${work('claude')}/projects/p/${ID(1)}.jsonl`, said('a', 10));
+  put(`${work('codex')}/sessions/rollout-1-${ID(2)}.jsonl`, codexLog('x', 0, 200, 10));
+  put(`${work('codex')}/session_index.jsonl`, lines([{ id: ID(2), thread_name: 'Keel' }]));
+  put(`${work('grok')}/sessions/f/${ID(3)}/summary.json`, JSON.stringify({ info: { cwd: dir }, generated_title: 'Oar' }));
+  put(`${work('grok')}/sessions/f/${ID(3)}/usage.json`, JSON.stringify({ turns: [turn(0, 40)] }));
+  put(`${work('grok')}/active_sessions.json`, JSON.stringify([{ session_id: ID(3), pid: process.pid, cwd: dir, opened_at: at }]));
+  const lock = `${work('codex')}/thread-writer-locks/${ID(2)}.lock`;
+  put(lock, '');
+  const holder = spawn('flock', ['-o', lock, 'sleep', '20'], { stdio: 'ignore', detached: true });
+  const open = () => collectIn(dir).sessions.map(s => [s.tool, s.name, Boolean(s.pid), Boolean(s.host)]).sort();
+  try {
+    const { ino } = fs.statSync(lock);
+    for (let i = 0; i < 50 && !fs.readFileSync('/proc/locks', 'utf8').includes(`:${ino} `); i++) await new Promise(ok => { setTimeout(ok, 40); });
+    assert.deepStrictEqual(open(), [['claude-2', 'Mast', true, false], ['codex-2', 'Keel', false, true], ['grok-2', 'Oar', true, false]]);
+  } finally { try { process.kill(-holder.pid); } catch { /* ended */ } }
+
+  // With one folder of chats for both accounts, the chat is still found and is open in the second.
+  fs.renameSync(`${work('claude')}/projects`, `${dir}/claude/projects`);
+  fs.symlinkSync(`${dir}/claude/projects`, `${work('claude')}/projects`);
+  const shared = collectIn(dir).sessions.find(s => s.name === 'Mast');
+  assert.deepStrictEqual([shared.tool, shared.last > 0], ['claude-2', true]);
+});
+
+test('accounts: a program noted for one account says nothing about the other', { skip: !linux }, () => {
+  const { dir, work } = two('noted-accounts');
+  for (const [folder, n] of [[`${dir}/codex`, 1], [work('codex'), 2]]) put(`${folder}/sessions/rollout-1-${ID(n)}.jsonl`, codexLog('x', 0, 200, 10));
+  put(`${dir}/system.js`, "Object.defineProperty(process, 'platform', { value: 'darwin' });");
+  for (const [n, tool] of [[1, 'codex-2'], [2, 'codex-2']]) put(`${dir}/data/programs/${ID(n)}.json`, JSON.stringify({ id: ID(n), tool, pid: process.pid, server: true, at: Date.now() - n }));
+  assert.deepStrictEqual(collectIn(dir, { now, env: { NODE_OPTIONS: `--require ${dir}/system.js` } }).sessions.map(s => [s.tool, s.host]).sort(), [['codex', undefined], ['codex-2', process.pid]]);
 });

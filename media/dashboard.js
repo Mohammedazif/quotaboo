@@ -60,7 +60,7 @@ function limitRow(id, l) {
   return el('div', {}, head(el('b', { className: 'num' }, `${level[1]}${Math.round(l.percent)}% used`)),
     el('div', { className: 'track', role: 'meter', 'aria-valuenow': p, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-label': `${l.name || l.label} used` },
       el('div', { className: 'fill', style: { width: `${p}%`, background: level[0] } })),
-    ...[l.resetLabel && `Resets ${l.resetLabel}`, l.forecast && l.forecast.text, l.budget && l.budget.text].filter(Boolean).map(x => el('p', { className: 'muted small' }, x)));
+    ...[l.resetLabel && `Resets ${l.resetLabel}`, l.lastReset, l.forecast && l.forecast.text, l.budget && l.budget.text].filter(Boolean).map(x => el('p', { className: 'muted small' }, x)));
 }
 
 const planName = t => (t.plan ? `${t.plan[0].toUpperCase()}${t.plan.slice(1)} plan` : '');
@@ -708,13 +708,11 @@ function overviewTab(data, tools, sessions, folders) {
     return el('span', { className: 'amount' }, el('b', { className: 'big' }, `${Math.max(0, 100 - Math.round(l.percent))}%`), el('span', l.lasts ? { className: 'muted small', title: 'Estimate, at your usual pace' } : { className: 'muted small', title: 'Needs a little more use' }, l.lasts ? l.lasts.text : l.percent < 100 ? 'no estimate yet' : 'used up'));
   };
   const whose = (id, t) => el('span', { className: 'amount' }, who(id), t.signedOut || t.plan ? el('span', { className: 'muted small plan' }, t.signedOut ? 'Signed out' : planName(t)) : null);
-  // Every message there is. A warning always comes first, and a reset is news for ten minutes, like Buddy's party hat.
+  // Every message that matters now. A warning always comes first, and a reset is news for ten minutes, like Buddy's party hat.
   const reset = data.party && (!only || data.tools[only].name === data.party.name) && data.party;
   const period = reset && Object.values(data.tools).find(t => t.name === reset.name)?.period;
-  const news = reset && Date.now() - Math.max(reset.at, cheeredAt) < 10 * 60e3;
-  const early = reset && reset.due - reset.since > 10 * 60e3; // a gift from the AI's maker, for example
-  const again = reset && `${reset.name} ${period ? `${period}ly ` : ''}limit reset${early ? ' early' : ''}${news ? '!' : `${early ? ':' : ''} ${dateLabel(reset.since || reset.at)}${early ? ` instead of ${dateLabel(reset.due)}` : ''}`}`;
-  const [first, ...others] = (b.alerts?.length ? [...b.alerts, again] : news ? [again, b.text] : [b.text, again]).filter(Boolean);
+  const news = reset && Date.now() - Math.max(reset.at, cheeredAt) < 10 * 60e3 && `${reset.name} ${period ? `${period}ly ` : ''}limit was reset${reset.early ? ' early' : ''}!`;
+  const [first, ...others] = (b.alerts?.length ? [...b.alerts, news] : [news, b.text]).filter(Boolean);
   const hero = el('section', { className: 'card hero' }, buddy(b), el('div', { className: 'left' },
         el('h2', {}, first), ...others.map(text => el('p', { className: 'muted small also' }, text)),
         shown.length ? table(['', ...shown.map(([, name]) => name)], tools.filter(([, t]) => !t.sameAs).map(([id, t]) => [whose(id, t), ...shown.map(([k]) => left(t, k))])) : el('p', { className: 'muted' }, 'No current limit data.')));

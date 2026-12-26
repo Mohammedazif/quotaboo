@@ -1405,11 +1405,15 @@ function finish(tools, state, elsewhere) {
         const week = `${id}-${h.resetsAt}-${h.from}`;
         const later = before ? h.resetsAt - before.resetsAt : 0; // only a little after a free reset early in the week
         if (later > 3 * 864e5 || (later > 3600e3 && l.percent < before.last) || (before && h.from && h.from !== before.from)) history.party = { key: week, name: t.name, at: Date.now() };
-        // When it really happened, and when it was due. "at" is only when it was noticed.
-        if (l.label === 'Week' && history.party && history.party.key === week) {
+        // An extra reset leaves the end of the week as it was. After a gift from the AI's maker, a new week can begin before the
+        // last one was over. The card tells when.
+        if (h.from) l.lastReset = `Last reset: ${dayTime(l.from)}`;
+        else if (l.label === 'Week') {
           const ends = Object.keys((history.peaks || {})[id] || {}).map(Number).filter(end => h.resetsAt - end > 3600e3);
-          Object.assign(history.party, { since: l.from, due: h.from ? h.resetsAt : Math.max(0, ...ends) });
+          const hours = Math.round((Math.max(0, ...ends) - l.from) / 3600e3);
+          if (hours > 0) l.lastReset = `Last reset: ${dayTime(l.from)}, ${hours >= 36 ? `${Math.round(hours / 24)} days` : hours >= 20 ? 'a day' : hours > 1 ? `${hours} hours` : 'an hour'} early`;
         }
+        if (history.party && history.party.key === week) history.party.early = Boolean(l.lastReset) && !h.from;
         if (!t.sameAs) remindUnused(id, t, l);
       }
       if (!t.sameAs) due.push([id, t, l, h]);

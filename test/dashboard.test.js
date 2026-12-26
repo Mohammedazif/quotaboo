@@ -283,26 +283,24 @@ test('pages: every message is shown, a warning first, and a reset is only news f
   const buddy = alerts => { for (const b of Object.values(d.buddy)) Object.assign(b, { text: alerts[0] || 'Plenty left', alerts }); };
   buddy([]);
   assert.deepStrictEqual(messages(), ['Plenty left']);
-  const reset = `${name} ${period}ly limit reset`;
+  const reset = `${name} ${period}ly limit was reset!`;
   d.party = { key: 'codex-1', name, at: Date.now() - 14 * HOUR }; // the dashboard wasn't open then
-  assert.deepStrictEqual(messages(), [`${reset}!`, 'Plenty left']);
+  assert.deepStrictEqual(messages(), [reset, 'Plenty left']);
+  d.party.early = true;
+  assert.deepStrictEqual(messages(), [reset.replace('!', ' early!'), 'Plenty left']);
   const alerts = ['Claude is running low: 9% left', 'Grok may run out early'];
   buddy(alerts); // they come up later, and take its place at once
-  assert.deepStrictEqual(messages(), [...alerts, `${reset}!`]);
-  page.later(11 * MIN);
-  const [one, two, old, ...rest] = messages();
-  assert.deepStrictEqual([one, two, rest], [...alerts, []]);
-  assert.match(old, new RegExp(`^${reset} \\d`)); // now with its time
+  assert.deepStrictEqual(messages(), [...alerts, reset.replace('!', ' early!')]);
+  page.later(11 * MIN); // old news: only the card still tells
+  assert.deepStrictEqual(messages(), alerts);
   buddy([]);
-  assert.deepStrictEqual(messages(), ['Plenty left', old]);
-  Object.assign(d.party, { since: new Date(2026, 11, 26, 4, 20).getTime(), due: new Date(2026, 11, 26, 4, 20).getTime() });
-  assert.match(messages()[1], new RegExp(`^${reset} 26 Dec, 4:20 am$`)); // when it happened, not when it was noticed
-  d.party.due = new Date(2026, 11, 27, 3, 47).getTime();
-  assert.deepStrictEqual(messages()[1], `${reset} early: 26 Dec, 4:20 am instead of 27 Dec, 3:47 am`);
+  assert.deepStrictEqual(messages(), ['Plenty left']);
+  d.tools.codex.limits.find(l => l.short === 'wk').lastReset = 'Last reset: 26 Dec, 4:20 am, a day early';
+  assert.strictEqual(page.show(d, 'overview').split('Last reset: 26 Dec, 4:20 am, a day early').length, 2);
   page.click('Claude'); // only this AI
-  assert.doesNotMatch(page.app.text, /weekly limit reset/);
+  assert.doesNotMatch(page.app.text, /Last reset/);
   d.party = null;
-  assert.deepStrictEqual(pages().show(d, 'overview').includes('limit reset'), false);
+  assert.deepStrictEqual(pages().show(d, 'overview').includes('was reset'), false);
 });
 
 test('pages: Compact is there for the chats that can take it, so not for Codex', () => {

@@ -251,6 +251,7 @@ function pages() {
   for (const n of ['planner', 'features', 'dashboard']) vm.runInContext(fs.readFileSync(path.join(SOURCE, 'media', `${n}.js`), 'utf8'), context, { filename: `${n}.js` });
   const page = {
     app, document, pictures, sent: () => sent.splice(0),
+    later(ms) { vm.runInContext(`{ const { now } = Date; Date.now = () => now() + ${ms}; }`, context); },
     show(data, view, more) { listen({ data: { data: display(copy(data), [data.folders[0]?.path || root]), error: null, ...(view ? { view } : {}), ...more } }); return app.text; },
     find: name => app.all.filter(n => ['button', 'input', 'select'].includes(n.tag) && [n.text, n.attrs['aria-label']].includes(name)),
     one(name) { const [n] = page.find(name); assert.ok(n, `no "${name}" on the page`); return n; },
@@ -272,6 +273,32 @@ test('pages: every one is drawn, full and empty, without a stray value', () => {
     if (data.settings.privacy) assert.doesNotMatch(JSON.stringify(page.app.all.map(n => [n.attrs, n.kids.filter(k => typeof k === 'string')])), PLANTED, `${what} ${view}`);
   }
   assert.match(page.show(none(), 'usage'), /Tokens per day Table No usage\./);
+});
+
+test('pages: every message is shown, a warning first, and a reset is only news for ten minutes', () => {
+  const page = pages();
+  const d = reading();
+  const { name, period } = d.tools.codex;
+  const messages = () => { page.show(d, 'overview'); const h = page.app.all.find(n => n.tag === 'h2'); return [h.text, ...page.app.all.filter(n => /\balso\b/.test(n.className)).map(n => n.text)]; };
+  const buddy = alerts => { for (const b of Object.values(d.buddy)) Object.assign(b, { text: alerts[0] || 'Plenty left', alerts }); };
+  buddy([]);
+  assert.deepStrictEqual(messages(), ['Plenty left']);
+  const reset = `${name} ${period}ly limit reset`;
+  d.party = { key: 'codex-1', name, at: Date.now() - 14 * HOUR }; // the dashboard wasn't open then
+  assert.deepStrictEqual(messages(), [`${reset}!`, 'Plenty left']);
+  const alerts = ['Claude is running low: 9% left', 'Grok may run out early'];
+  buddy(alerts); // they come up later, and take its place at once
+  assert.deepStrictEqual(messages(), [...alerts, `${reset}!`]);
+  page.later(11 * MIN);
+  const [one, two, old, ...rest] = messages();
+  assert.deepStrictEqual([one, two, rest], [...alerts, []]);
+  assert.match(old, new RegExp(`^${reset} \\d`)); // now with its time
+  buddy([]);
+  assert.deepStrictEqual(messages(), ['Plenty left', old]);
+  page.click('Claude'); // only this AI
+  assert.doesNotMatch(page.app.text, /weekly limit reset/);
+  d.party = null;
+  assert.deepStrictEqual(pages().show(d, 'overview').includes('limit reset'), false);
 });
 
 test('pages: Compact is there for the chats that can take it, so not for Codex', () => {

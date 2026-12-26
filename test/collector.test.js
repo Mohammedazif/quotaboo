@@ -275,6 +275,10 @@ test('headline: judges by how long the rest lasts on each plan, never by a perce
   ['About 0.5 h of work left', '92% left', 'A has 92% left', 'Plenty left', 'Enough left', 'B has about 2 h of work left',
     'A may run out early', 'A and B may run out early', '3 AIs may run out early', 'A is used up. C has 40% left']);
   assert.strictEqual(insights.mood([t('A', 8, 0.5), t('B', 60, 4)]).level, 40); // the tank shows the one that lasts longest
+  // All that is true now, the most serious first. One that is nearly used up isn't also called early.
+  const alerts = (...a) => insights.mood(a).alerts;
+  assert.deepStrictEqual(alerts(t('A', 40, 20, true), t('B', 90, 1, true), t('C', 100, 0, true), t('D', 5, 50)), ['C is used up. D has 95% left', 'B is running low: 10% left', 'A may run out early']);
+  assert.deepStrictEqual([alerts(t('A', 8, 0.5)), alerts(t('A', 100)), alerts()], [[], ['All limits used up'], []]);
 });
 
 test('how long it lasts: measured from your use, remembered per window, and rough numbers are left out', () => {

@@ -287,17 +287,20 @@ const roomIn = t => {
 // "Plenty" and "enough" are about hours of your work, never about a percentage, which means little without the plan.
 function mood(tools, warnAt = 80) {
   const known = tools.map(t => ({ name: t.name, ai: t.ai, room: roomIn(t), lasts: t.lasts || null, early: t.limits.some(l => l.short && !l.expired && l.forecast && l.forecast.over) })).filter(x => x.room !== null);
-  if (!known.length) return { level: 100, mood: 'happy', text: 'No limits in use' };
+  if (!known.length) return { level: 100, mood: 'happy', text: 'No limits in use', alerts: [] };
   const hours = x => (!x.room ? -2 : x.lasts ? x.lasts.hours : -1);
   const best = known.reduce((a, b) => ((hours(b) - hours(a) || b.room - a.room) > 0 ? b : a));
   const worst = known.reduce((a, b) => (b.room < a.room ? b : a));
-  if (!best.room) return { level: 0, mood: 'asleep', text: 'All limits used up' };
-  const say = (text, feeling = 'happy') => ({ level: best.room, mood: feeling, text });
+  if (!best.room) return { level: 0, mood: 'asleep', text: 'All limits used up', alerts: ['All limits used up'] };
+  // Every warning that is true now, the most serious first. The dashboard lists them all, and small displays show the first.
+  const low = known.filter(x => x.room <= 100 - warnAt).sort((a, b) => a.room - b.room);
   // Another account of the same AI is no way around its limit, so only another AI is named.
   const other = known.filter(x => x.room && (!x.ai || x.ai !== worst.ai)).sort((a, b) => hours(b) - hours(a) || b.room - a.room)[0];
-  if (worst.room <= 100 - warnAt) return say(worst.room ? `${worst.name} is running low: ${worst.room}% left` : `${worst.name} is used up${other ? `. ${other.name} has ${other.room}% left` : ''}`, 'worried');
-  const early = known.filter(x => x.early).map(x => x.name);
-  if (early.length) return say(`${early.length > 2 ? `${early.length} AIs` : early.join(' and ')} may run out early`);
+  const alerts = low.map(x => (x.room ? `${x.name} is running low: ${x.room}% left` : `${x.name} is used up${other && x === low[0] ? `. ${other.name} has ${other.room}% left` : ''}`));
+  const early = known.filter(x => x.early && !low.includes(x)).map(x => x.name);
+  if (early.length) alerts.push(`${early.length > 2 ? `${early.length} AIs` : early.join(' and ')} may run out early`);
+  const say = (text, feeling = 'happy') => ({ level: best.room, mood: feeling, text, alerts });
+  if (alerts.length) return say(alerts[0], low.length ? 'worried' : 'happy');
   if (!best.lasts) return say(`${known.length > 1 ? `${best.name} has ` : ''}${best.room}% left`);
   if (best.lasts.hours >= 3) return say(best.lasts.hours >= 10 ? 'Plenty left' : 'Enough left');
   return say(`${known.length > 1 ? `${best.name} has ${best.lasts.text}` : `${best.lasts.text[0].toUpperCase()}${best.lasts.text.slice(1)}`} left`);

@@ -33,7 +33,7 @@ const TOOL = ['name', 'ai', 'own', 'signedOut', 'sameAs', 'installed', 'dormant'
 const USE = ['models', 'daily', 'today', 'd7', 'd30', 'last', 'lastLabel', 'agoLabel', 'weekShare', 'limit'];
 const FOLDER = [...USE, 'tools', 'activeTools', 'working'];
 const CHAT = ['tool', 'busy', 'waiting', 'started', 'last', 'lastLabel', 'context', 'contextMax', 'long', 'share', 'tokens', 'compact', 'score', 'issues', 'action', 'stall', 'stopped'];
-const BUDDY = ['level', 'mood', 'text', 'svg'];
+const BUDDY = ['level', 'mood', 'text', 'alerts', 'svg'];
 const MOVE = ['from', 'to', 'name', 'limit', 'percent', 'resetsAt', 'left', 'lasts'];
 const only = (o, keys) => o && Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
 const each = (o, change) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, change(v)]));

@@ -51,7 +51,7 @@ button.name { font-weight:600; color:var(--fg); text-align:left; } button.name:h
 .week { flex:1; max-width:52px; text-align:center; white-space:nowrap; font-size:.8em; }
 .slot { height:72px; background:var(--track); border-radius:4px; margin:3px auto; max-width:24px; display:flex; align-items:flex-end; overflow:hidden; } .slot div { width:100%; border-radius:4px 4px 0 0; }
 .filter { display:flex; gap:6px; flex-wrap:wrap; }
-.hero { display:flex; align-items:center; gap:22px; } .left { flex:1; min-width:0; max-width:340px; } .big { font-size:1.35em; font-weight:600; }
+.hero { display:flex; align-items:center; gap:22px; } .left { flex:1; min-width:0; max-width:340px; } .big { font-size:1.35em; font-weight:600; } .also { margin:2px 0; } .also + .tableWrap, .also + table { margin-top:8px; }
 .buddy { flex:none; width:96px; height:96px; } .buddy svg { width:100%; height:100%; animation:bob 4s ease-in-out infinite; }
 .buddy.worried svg { animation-duration:1.4s; } .buddy.asleep svg { animation-duration:7s; opacity:.85; }
 @keyframes bob { 50% { transform:translateY(-4px); } }

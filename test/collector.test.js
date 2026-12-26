@@ -9,7 +9,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quotaboo-'));
 const linux = process.platform === 'linux';
 Object.assign(process.env, { QUOTABOO_GEMINI_DIR: `${root}/gemini`, HOME: root, USERPROFILE: root, ...Object.fromEntries(['TMPDIR', 'TEMP', 'TMP'].map(k => [k, path.join(root, 'tmp')])), ...(linux ? {} : { QUOTABOO_SILENT: '1' }), CLAUDE_CONFIG_DIR: `${root}/claude`, CODEX_HOME: `${root}/codex`, GROK_HOME: `${root}/grok`, QUOTABOO_DATA_DIR: `${root}/data`, QUOTABOO_OFFLINE: '1' });
 const { shortTime, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, toCsv, claudeWindow, limitName, markWorking, scanLogs } = require('../collector.js');
-test.after(() => fs.rmSync(root, { recursive: true, force: true }));
+test.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 // Alerts from made-up data must never reach the real desktop.
 fs.mkdirSync(`${root}/quiet`);
@@ -396,10 +396,12 @@ test('first start and restart: the dashboard opens by itself once, and a tab tha
     if (config) put(`${dir}/data/config.json`, JSON.stringify(config));
     put(`${dir}/codex/sessions/r.jsonl`, lines([{ timestamp: ts, type: 'session_meta', payload: { id: 'r', cwd: '/srv/one' } }, { type: 'event_msg', timestamp: ts, payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 1 }, last_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 0 } } } }]));
     const env = { ...process.env, QUOTABOO_SILENT: '1', CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_GEMINI_DIR: `${dir}/gemini`, QUOTABOO_DATA_DIR: `${dir}/data` };
-    require('child_process').execFile(process.execPath, [path.join(__dirname, 'start-extension.js'), '0', ...how], { env }, (err, out) => (err ? reject(err) : resolve(out.trim().split('\n'))));
+    require('child_process').execFile(process.execPath, [path.join(__dirname, 'start-extension.js'), '0', ...how], { env }, (err, out) => (err ? reject(err) : resolve(out.trim().split('\n').filter(s => !/^progress/.test(s))))); // only shown when the first reading is slow
   });
   const [first, done, behind, left, kept] = await Promise.all([start('new1', null, 'new'), start('new2', { setupDone: true }, 'new'), start('new3', null, 'new', 'behind'), start('left', { setupDone: true }, 'left'), start('kept', { setupDone: true }, 'kept')]);
-  assert.deepStrictEqual(first.filter(s => !/^progress/.test(s)), ['opens by itself', 'Buddy is loading', 'page setup', 'new: 60% left, sizes false, bar $(graph) Codex wk 40%', 'remembers setupShown', 'new: 60% left, sizes true, bar $(graph) Codex wk 40%']);
+  // It is remembered as soon as there are numbers. On a busy computer that can be before the page is ready.
+  assert.deepStrictEqual(first.filter(s => /^remembers/.test(s)), ['remembers setupShown']);
+  assert.deepStrictEqual(first.filter(s => !/^remembers/.test(s)), ['opens by itself', 'Buddy is loading', 'page setup', 'new: 60% left, sizes false, bar $(graph) Codex wk 40%', 'new: 60% left, sizes true, bar $(graph) Codex wk 40%']);
   assert.deepStrictEqual([done, behind], Array(2).fill(['stays closed, bar $(graph) Codex wk 40%'])); // set up before, or another window is in use
   // Disabling and enabling the extension leaves its tab without a connection. It is replaced in the same place.
   assert.deepStrictEqual(left.slice(0, 3), ['new tab in {"viewColumn":2,"preserveFocus":true}', 'closes 1 tab', 'Buddy is loading']);
@@ -919,7 +921,7 @@ test('clean-up: only offers leftovers, and refuses what is in use', { skip: !lin
   for (const p of ['s/111111', 's/222222', '-p']) age(`tmp/claude-1000/${p}`);
 
   const env = { PATH: '/usr/bin:/bin', HOME: dir, TMPDIR: `${dir}/tmp`, CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_DATA_DIR: `${dir}/data` };
-  const run = code => JSON.parse(execFileSync(process.execPath, ['-e', `const c=require(${JSON.stringify(path.resolve(__dirname, '../cleanup.js'))});const now=Date.now();const gone=[];const erase=f=>{gone.push(f)};console.log(JSON.stringify(${code}))`], { encoding: 'utf8', env }));
+  const run = (code, more) => JSON.parse(execFileSync(process.execPath, ['-e', `const c=require(${JSON.stringify(path.resolve(__dirname, '../cleanup.js'))});const now=Date.now();const gone=[];const erase=f=>{gone.push(f)};console.log(JSON.stringify(${code}))`], { encoding: 'utf8', env: { ...env, ...more } }));
   const chosen = list => run(`(()=>{const r=c.remove(${JSON.stringify(list.map(p => `${dir}/${p}`))},{hosts:[],erase});return {...r,gone}})()`);
   const chat = 'tmp/claude-1000/s/111111';
   const programs = [spawn(`${dir}/${versions}/1.0.2`, ['-c', 'read x'], { stdio: ['pipe', 'ignore', 'ignore'] })];
@@ -939,6 +941,11 @@ test('clean-up: only offers leftovers, and refuses what is in use', { skip: !lin
     const ext = hosts => run(`c.find({hosts:${hosts}})`).find(i => i.id.includes('extensions')).inUse;
     assert.match(ext('[now+36e5,now]'), /^Maybe\. Reload 1 VS Code window$/);
     assert.match(ext('[null]'), /^Maybe/);
+
+    // The same home, reached through a link.
+    fs.symlinkSync(dir, `${dir}-link`);
+    const linked = run('c.find({hosts:[now+36e5]})', { HOME: `${dir}-link`, TMPDIR: `${dir}-link/tmp` });
+    assert.deepStrictEqual(linked.filter(i => /running/.test(i.inUse)).map(i => i.id), [`${dir}-link/${versions}/1.0.2`]);
 
     // Not offered, or in use: nothing would be deleted.
     const no = chosen(['tmp/mine', 'claude/projects', `${versions}/1.0.3`, `${versions}/1.0.2`, 'tmp/claude-1000/s/222222']);

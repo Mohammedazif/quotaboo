@@ -45,7 +45,7 @@ test('setup: every account gets the hooks in its own folder, and gives them back
   assert.deepStrictEqual(which(), ['claude']);
   const out = setup(dir, '--only=claude-2');
   assert.deepStrictEqual(which(), ['claude', 'claude-2']);
-  assert.ok(out.includes(`${work('claude')}/settings.json`) && !out.includes(`${dir}/claude/settings.json`), out);
+  assert.ok(out.includes(path.join(work('claude'), 'settings.json')) && !out.includes(path.join(dir, 'claude', 'settings.json')), out);
   assert.ok(fs.existsSync(`${work('claude')}/commands/continue-in.md`));
   assert.match(setup(dir, '--update'), /Claude · Own settings are already up to date[\s\S]*Claude · My Work settings are already up to date/);
   assert.deepStrictEqual(which(), ['claude', 'claude-2']);

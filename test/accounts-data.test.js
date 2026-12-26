@@ -137,6 +137,19 @@ test('accounts: an account\'s folder inside a project is never exported, also af
   assert.deepStrictEqual(inDir(dir, "return require('./transfer.js').plan([DIR+'/boat/.claude-w']).exact.files"), 0);
 });
 
+test('accounts: nor when the project is opened through a link', { skip: process.platform === 'win32' }, () => {
+  const dir = `${root}/through`;
+  put(`${dir}/disk/boat/a.txt`, 'hello');
+  put(`${dir}/disk/boat/.claude-w/.credentials.json`, 'SECRET');
+  fs.symlinkSync(`${dir}/disk/boat`, `${dir}/boat`);
+  const files = home => {
+    setAccounts(dir, [{ key: 'claude-2', name: 'W', home }]);
+    return inDir(dir, "const t=require('./transfer.js');return [false,true].map(x=>t.projectFiles(DIR+'/boat',x).files.map(f=>f.rel)).concat(t.plan([DIR+'/boat/.claude-w']).exact.files)");
+  };
+  // Whichever way the account's folder was named.
+  for (const at of ['disk/boat', 'boat']) assert.deepStrictEqual(files(`${dir}/${at}/.claude-w`), [['a.txt'], ['a.txt'], 0], at);
+});
+
 test('accounts: automatic compacting is set for each, and put back', () => {
   const dir = `${root}/compact`;
   setAccounts(dir, extras(dir, 'claude', 'codex', 'grok'));

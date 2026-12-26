@@ -78,6 +78,20 @@ test('reopen: of several windows that start together, only one gets a list', asy
   assert.deepStrictEqual(got.flat().sort(), Array.from({ length: 20 }, (_, i) => `race-chat-${i}`).sort());
 });
 
+test('reopen: a list that another window is taking over stays there, and a crash in between does not keep it', () => {
+  const r = load('held');
+  const name = `${gonePid}-00000001.json`;
+  crashed(r.at, name, [A]);
+  const lock = path.join(r.at, `${name}.lock`);
+  fs.writeFileSync(lock, '');
+  const w = r.keep(() => shop);
+  w.takeOver();
+  assert.deepStrictEqual([w.closed(), r.others().length], [[], 1]);
+  fs.utimesSync(lock, Date.now() / 1000 - 60, Date.now() / 1000 - 60);
+  w.takeOver();
+  assert.deepStrictEqual([ids(w.closed()), r.others(), names(r.at).length], [[A.id], [], 1]);
+});
+
 test('reopen: a chat you closed yourself leaves the list, one that ended with its window stays', () => {
   const r = load('closed');
   const w = r.keep(() => shop);

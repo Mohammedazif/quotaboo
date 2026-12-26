@@ -74,7 +74,9 @@ const isHome = folder => inside(folder, os.homedir());
 // that was removed, and for the real place of its folder.
 const realOf = d => { try { return fs.realpathSync(d); } catch { return d; } };
 const ownFolders = () => [...new Set([...Object.values(DIRS), ...['claude', 'codex', 'grok'].flatMap(ai => accounts.foldersOf(ai))].flatMap(d => [d, realOf(d)]))];
-const noFiles = folder => isHome(folder) || !fs.existsSync(folder) || ownFolders().some(d => inside(d, folder));
+// The same folders as they are called inside this project, which can be opened through a link.
+const ownIn = folder => { const at = realOf(folder); return ownFolders().flatMap(d => (inside(at, d) ? [d, path.join(folder, path.relative(at, d))] : [d])); };
+const noFiles = folder => isHome(folder) || !fs.existsSync(folder) || ownFolders().some(d => inside(d, folder) || inside(d, realOf(folder)));
 const holds = (folder, dir) => (isHome(folder) ? plain(folder) === plain(dir) : inside(folder, dir));
 // A folder inside another chosen one goes with that one.
 const outermost = folders => [...new Set(folders)].filter(f => !folders.some(o => o !== f && !isHome(o) && inside(o, f)));
@@ -132,7 +134,7 @@ function chatsIn(folders) {
 // everything but what can be made again, and in both cases no Git history and no files with passwords or keys.
 function projectFiles(root, exact = false) {
   const files = [];
-  const own = ownFolders();
+  const own = ownIn(root);
   const without = new Set();
   let left = 0;
   const add = rel => {

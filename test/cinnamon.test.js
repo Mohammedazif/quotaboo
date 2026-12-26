@@ -112,6 +112,7 @@ test('widget and panel icon: several accounts of one AI', () => {
   const down = { service: { ok: false, text: 'possibly down' } };
   Object.assign(data.tools, { claude: ai('Claude · Own', 'Claude', 20, down), 'claude-2': ai('Claude · Work', 'Claude-2', 70, down), 'claude-3': ai('Claude · Twin', 'Claude-3', 20, { sameAs: 'Claude · Own', ...down }),
     'claude-4': ai('Claude · New', 'Claude-4', null, { signedOut: true }), 'claude-5': ai('Claude · Off', 'Claude-5', 5) });
+  Object.assign(data.tools.codex, { installed: true, dormant: false, bin: '/bin/codex' }); // also where Codex isn't installed
   data.settings['showClaude-5'] = false;
   data.left = { lines: [{ label: 'Week left', items: [{ id: 'claude', name: 'Claude · Own', value: '80%' }, { id: 'claude-2', name: 'Claude · Work', value: '30%' }] }] };
   data.sessions = [{ id: 'aaaaaaaa', tool: 'claude-2', name: 'Chat A', pid: 5, folder: 'boat', context: 0, lastLabel: 'now' }];

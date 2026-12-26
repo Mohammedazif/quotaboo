@@ -47,7 +47,7 @@ const load = Module._load;
 Module._load = (name, ...rest) => (name === 'vscode' ? some(vscode) : load(name, ...rest));
 
 const root = path.resolve(__dirname, '..');
-const context = { subscriptions: [], extensionPath: root, extensionUri: { fsPath: root }, globalState: { get: k => (isNew ? remembered[k] : true), update(k, v) { remembered[k] = v; say(`remembers ${k}`); } }, environmentVariableCollection: nothing() };
+const context = { subscriptions: [], extensionPath: root, extensionUri: { fsPath: root }, globalState: { get: k => (isNew ? remembered[k] : true), update(k, v) { remembered[k] = v; say(`remembers ${k}${/%/.test(bar.text) ? '' : ' too early'}`); } }, environmentVariableCollection: nothing() };
 let ended = false;
 function finish() {
   if (ended) return;

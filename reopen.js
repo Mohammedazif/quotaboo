@@ -2,7 +2,7 @@
 // The chats in the terminals and side panels of a VS Code window, so they can be opened again after it closed. The chats themselves stay in
 // each AI's own files; here are only their ids, names and folders.
 // Every window has a file of its own, and only that window writes to it. Once the window is gone, the next one with the same
-// folders takes the file over. Renaming it first makes sure that only one does.
+// folders takes the file over. A lock beside it makes sure that only one does.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -60,10 +60,18 @@ function others() {
 }
 function claim(name) {
   if (!FILE.test(name)) return null;
-  const file = path.join(DIR, `${name}.${process.pid}`);
-  try { fs.renameSync(path.join(DIR, name), file); } catch { return null; } // another window was first
+  const file = path.join(DIR, name);
+  const lock = `${file}.lock`;
+  // Renaming the file isn't enough: on Windows and macOS that can work for two windows at once.
+  const take = () => { try { fs.closeSync(fs.openSync(lock, 'wx', 0o600)); return true; } catch { return false; } };
+  if (!take()) {
+    try { if (Date.now() - fs.statSync(lock).mtimeMs < 30e3) return null; } catch { return null; } // another window was first
+    remove(lock); // that one crashed right then
+    if (!take()) return null;
+  }
   const r = read(file);
-  return { chats: r ? leftIn(r) : [], done: () => remove(file) };
+  if (!r) { remove(lock); return null; } // another window has just finished
+  return { chats: leftIn(r), done: () => { remove(file); remove(lock); } };
 }
 
 // The list of this window. where(): its program and folders, which can change while it is open.

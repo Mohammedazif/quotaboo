@@ -192,7 +192,8 @@ function find({ programs = running(), hosts } = {}) {
   if (pasted.length) items.push({ tool: 'codex', kind: 'temp', name: 'Images pasted into Codex chats', paths: pasted });
   return items.map(({ busy, replaced, ...item }) => {
     const seen = look(item.paths);
-    const users = (programs || []).filter(p => item.paths.some(d => p.files.some(f => inside(f, d)) || p.command.includes(d)));
+    const places = item.paths.flatMap(d => [d, real(d) || d]); // the system tells the real one when a folder is reached through a link
+    const users = (programs || []).filter(p => places.some(d => p.files.some(f => inside(f, d)) || p.command.includes(d)));
     const names = [...new Set(users.map(p => p.name))];
     let inUse = null;
     if (!programs) inUse = 'Can\'t check on this system';

@@ -456,6 +456,19 @@ test('unused week and new week: reminded once, celebrated for a day', { skip: !l
   assert.deepStrictEqual([at(0, 40, 30), at(7, 40, 30), at(8, 41, 30), at(31, 1, 198), at(60, 5, 198)], [[0, false], [1, false], [1, false], [1, true], [1, false]]);
 });
 
+test('a free reset: told with when it happened and when it was due, also early in the week', { skip: !linux }, () => {
+  const now = by - 300 * h;
+  const dir = `${root}/u2`;
+  const at = (hours, used_percent, end) => {
+    runAt(now + hours * h, dir, { windows: [{ name: '', used_percent, window_minutes: 10080, resets_at: (now + end * h) / 1000 }] });
+    const { party } = JSON.parse(fs.readFileSync(`${dir}/data/latest-3.json`));
+    return party && [party.since, party.due].map(x => Math.round((x - now) / h));
+  };
+  assert.deepStrictEqual([at(0, 40, 30), at(10, 0, 177), at(11, 7, 177)], [null, [9, 30], [9, 30]]); // a day early
+  assert.deepStrictEqual([at(20, 1, 187), at(21, 2, 187)], [[19, 177], [19, 177]]); // and once more on the next day
+  assert.deepStrictEqual(at(188, 1, 355), [187, 187]); // the usual one
+});
+
 // Runs a Claude Code script the way Claude Code does.
 function claudeCode(script, dir, input, env = {}) {
   const r = require('child_process').spawnSync(process.execPath, [path.resolve(__dirname, '../claude-code', script)], { input: JSON.stringify(input), encoding: 'utf8',

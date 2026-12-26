@@ -712,7 +712,8 @@ function overviewTab(data, tools, sessions, folders) {
   const reset = data.party && (!only || data.tools[only].name === data.party.name) && data.party;
   const period = reset && Object.values(data.tools).find(t => t.name === reset.name)?.period;
   const news = reset && Date.now() - Math.max(reset.at, cheeredAt) < 10 * 60e3;
-  const again = reset && `${reset.name} ${period ? `${period}ly ` : ''}limit reset${news ? '!' : ` ${dateLabel(reset.at)}`}`;
+  const early = reset && reset.due - reset.since > 10 * 60e3; // a gift from the AI's maker, for example
+  const again = reset && `${reset.name} ${period ? `${period}ly ` : ''}limit reset${early ? ' early' : ''}${news ? '!' : `${early ? ':' : ''} ${dateLabel(reset.since || reset.at)}${early ? ` instead of ${dateLabel(reset.due)}` : ''}`}`;
   const [first, ...others] = (b.alerts?.length ? [...b.alerts, again] : news ? [again, b.text] : [b.text, again]).filter(Boolean);
   const hero = el('section', { className: 'card hero' }, buddy(b), el('div', { className: 'left' },
         el('h2', {}, first), ...others.map(text => el('p', { className: 'muted small also' }, text)),

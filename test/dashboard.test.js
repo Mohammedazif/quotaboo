@@ -295,6 +295,10 @@ test('pages: every message is shown, a warning first, and a reset is only news f
   assert.match(old, new RegExp(`^${reset} \\d`)); // now with its time
   buddy([]);
   assert.deepStrictEqual(messages(), ['Plenty left', old]);
+  Object.assign(d.party, { since: new Date(2026, 11, 26, 4, 20).getTime(), due: new Date(2026, 11, 26, 4, 20).getTime() });
+  assert.match(messages()[1], new RegExp(`^${reset} 26 Dec, 4:20 am$`)); // when it happened, not when it was noticed
+  d.party.due = new Date(2026, 11, 27, 3, 47).getTime();
+  assert.deepStrictEqual(messages()[1], `${reset} early: 26 Dec, 4:20 am instead of 27 Dec, 3:47 am`);
   page.click('Claude'); // only this AI
   assert.doesNotMatch(page.app.text, /weekly limit reset/);
   d.party = null;

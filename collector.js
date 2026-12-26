@@ -1402,7 +1402,14 @@ function finish(tools, state, elsewhere) {
         Object.assign(l, { from: Math.max(l.resetsAt - l.minutes * 60e3, h.from), base: h.base, budget: insights.dailyBudget(l, h, Date.now(), settings[`budget${t.own}`]) });
         if (l.budget && l.budget.over && settings.budget && !t.sameAs) notifyOnce(`budget-${id}-${h.day.midnight}`, `${t.name}: daily budget reached`, `${l.budget.used}% used today, budget ${l.budget.budget}%.`, 'normal');
         // A new week, or a free reset during one, is worth celebrating.
-        if (before && (h.resetsAt - before.resetsAt > 3 * 864e5 || (h.from && h.from !== before.from))) history.party = { key: `${id}-${h.resetsAt}-${h.from}`, name: t.name, at: Date.now() };
+        const week = `${id}-${h.resetsAt}-${h.from}`;
+        const later = before ? h.resetsAt - before.resetsAt : 0; // only a little after a free reset early in the week
+        if (later > 3 * 864e5 || (later > 3600e3 && l.percent < before.last) || (before && h.from && h.from !== before.from)) history.party = { key: week, name: t.name, at: Date.now() };
+        // When it really happened, and when it was due. "at" is only when it was noticed.
+        if (l.label === 'Week' && history.party && history.party.key === week) {
+          const ends = Object.keys((history.peaks || {})[id] || {}).map(Number).filter(end => h.resetsAt - end > 3600e3);
+          Object.assign(history.party, { since: l.from, due: h.from ? h.resetsAt : Math.max(0, ...ends) });
+        }
         if (!t.sameAs) remindUnused(id, t, l);
       }
       if (!t.sameAs) due.push([id, t, l, h]);

@@ -147,7 +147,7 @@ function claudeLine(st, line, state, lately = true) {
     if (d && d.type === 'ai-title') { st.name = String(d.aiTitle).slice(0, 120); return; }
   }
   if (/^\{"type":"(?!user|assistant|system)/.test(head)) return; // its own notes between the messages
-  const step = lately && !head.includes('"isSidechain":true') && (line.includes('"type":"user"') || line.includes('"turn_duration"'));
+  const step = lately && !head.includes('"isSidechain":true') && (line.includes('"type":"user"') || line.includes('"turn_duration"') || line.includes('"subtype":"informational"'));
   if (!step && !line.includes('"usage"')) return;
   const d = parse(slim(line));
   if (d && !d.isSidechain && lately) activity.event(st, 'claude', d);
@@ -886,16 +886,35 @@ function cleanMarks() {
   }
 }
 
-// Tells you when a limit you had used up is available again.
+// A chat that a used-up limit has stopped. ready: it can go on, but only when you tell it to. self: Claude said that it goes
+// on by itself, which can take a few minutes. After that it needs you too.
+function stopped(limit, t, now = Date.now()) {
+  const { at, resetsAt, self } = limit;
+  if (now - (resetsAt || at) > 864e5) return null; // you have left it
+  const live = t.limits.filter(l => !l.expired);
+  const read = Date.parse(t.limitsAt) > at + 60e3;
+  // A limit can also reset early, for example with a free reset.
+  const over = resetsAt ? now >= resetsAt || (read && live.length > 0 && live.every(l => l.percent < 95)) : read;
+  const ready = over && !live.some(l => l.percent >= 100) && !(self && now < (resetsAt || at) + 10 * 60e3);
+  return { at, ...(resetsAt ? { resetsAt } : {}), ...(self ? { self } : {}), ready };
+}
+
+// Finds the limits you had used up that are available again. You are told once the open chats are known.
 function announceBack(id, t, history) {
-  if (!settings.limits) return;
+  const back = [];
+  if (!settings.limits) return back;
   const now = Date.now();
   for (const [key, h] of Object.entries(history)) {
     if (!key.startsWith(`${id}:`) || !(h.last >= 95) || now < h.resetsAt || now - h.resetsAt > 12 * 3600e3) continue;
     const label = key.slice(id.length + 1);
     if (t.limits.some(l => l.label !== label && !l.expired && l.percent >= 100)) continue; // still blocked by another limit
-    notifyOnce(`back-${id}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${h.resetsAt}`, `${t.name}: ${limitName({ label }).toLowerCase()} has reset`, 'Ready to use.');
+    const [mark, title] = [`back-${id}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${h.resetsAt}`, `${t.name}: ${limitName({ label }).toLowerCase()} has reset`];
+    back.push(sessions => {
+      const n = sessions.filter(s => s.stopped?.ready && (s.tool === id || s.sameAs === t.name)).length;
+      notifyOnce(mark, title, n ? `${n} chat${n === 1 ? '' : 's'} stopped at the limit and can continue.` : 'Ready to use.');
+    });
   }
+  return back;
 }
 
 // The free reset is worth most when the limits are nearly used up.
@@ -1332,6 +1351,7 @@ function finish(tools, state, elsewhere) {
   }
   const who = history.who = history.who || {};
   const homes = history.homes = history.homes || {};
+  const back = [];
   for (const [id, t] of Object.entries(tools)) {
     // Someone else signed in: what is known about the limits so far is of another account. The past weeks only go when it is
     // the same folder, because a window that was started with another one takes that for the first account's.
@@ -1346,7 +1366,7 @@ function finish(tools, state, elsewhere) {
     const replying = Object.entries(state.files).some(([k, st]) => k.startsWith(`${id}:`) && st.activity && st.activity.start && Date.now() - st.activity.at < 30 * 60e3);
     // How serious each limit is. Every display uses this, so they always agree.
     for (const l of t.limits) l.level = l.expired ? null : l.percent >= settings.urgentAt ? 'urgent' : l.percent >= settings.warnAt ? 'high' : null;
-    if (!t.sameAs) announceBack(id, t, history);
+    if (!t.sameAs) back.push(...announceBack(id, t, history));
     for (const l of t.limits) {
       l.resetLabel = l.resetsAt ? dayTime(l.resetsAt) : l.resetText || null;
       l.resetShort = l.resetsAt ? shortTime(l.resetsAt) : l.resetLabel;
@@ -1406,7 +1426,7 @@ function finish(tools, state, elsewhere) {
   for (const k of Object.keys(worth)) if (!Object.keys(worth[k]).length) delete worth[k];
   writeJson(file, history);
   cleanMarks();
-  return { limitWeeks: limitWeeks(tools, state.peaks || {}, history.peaks || {}), party: history.party && Date.now() - history.party.at < 864e5 ? history.party : null };
+  return { back, limitWeeks: limitWeeks(tools, state.peaks || {}, history.peaks || {}), party: history.party && Date.now() - history.party.at < 864e5 ? history.party : null };
 }
 
 // A folder can have counted as the first account's before you added it, in a window that was started in it. Its chats then
@@ -1529,7 +1549,7 @@ async function collect({ force = false, showProgress = false } = {}) {
   }
   const folders = summarizeFolders(state);
   const elsewhere = sync.exchange(config.sync, tools);
-  const { limitWeeks, party } = finish(tools, state, elsewhere);
+  const { back, limitWeeks, party } = finish(tools, state, elsewhere);
   const services = await servicesPending;
   const cache = new Map();
   const firstDay = dayOf(new Date().setDate(new Date().getDate() - 29));
@@ -1567,6 +1587,12 @@ async function collect({ force = false, showProgress = false } = {}) {
   const names = chatNames(state);
   const weeks = costs(tools, sessions, state, names);
   const { origins, ...analysis } = activity.report(state.files, sessions, names, settings);
+  for (const s of sessions) {
+    const found = s.limit && stopped(s.limit, tools[s.tool]);
+    delete s.limit;
+    if (found) Object.assign(s, { stopped: found, action: found.ready ? 'Ready to continue' : 'Stopped at the limit' });
+  }
+  for (const tell of back) tell(sessions.map(s => ({ tool: s.tool, stopped: s.stopped, sameAs: tools[s.tool]?.sameAs })));
   if (settings.sessionAlerts) {
     for (const c of analysis.conflicts) notifyOnce('overlap-' + c.key + '-' + Math.floor(now / 3600e3), 'Possible edit conflict', 'Two active chats recently edited ' + c.file + '.', 'normal');
     for (const s of sessions) if (s.stall) notifyOnce('stall-' + s.tool + '-' + s.id.replace(/[^\w-]/g, '') + '-' + (s.started || dayOf(now)), s.stall, accounts.nameOf(s.tool) + ' · ' + s.name, 'normal');
@@ -1599,7 +1625,7 @@ async function collect({ force = false, showProgress = false } = {}) {
   return result;
 }
 
-module.exports = { slim, STATE, markOf, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv, claudeWindow, limitName, markWorking, aged, scanLogs };
+module.exports = { stopped, slim, STATE, markOf, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv, claudeWindow, limitName, markWorking, aged, scanLogs };
 if (require.main === module) {
   const has = f => process.argv.includes(f);
   const kept = readJson(LATEST, null);

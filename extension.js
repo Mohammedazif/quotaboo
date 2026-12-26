@@ -13,7 +13,7 @@ const notices = require('./notifications.js');
 const accounts = require('./accounts.js');
 const { aiOf, nameOf } = accounts;
 const { command: chatCommand, codexTerminals, openInWindow, writeDraft, resume, compact, ancestors, findLog, login, newChat, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
-const { WIN, findBin, socketOf, callOf, idle } = require('./platform.js');
+const { WIN, findBin, socketOf, callOf, idle, launch } = require('./platform.js');
 const { KEPT } = require('./search.js');
 const net = require('net');
 const { setCompact, fileOf: compactFile, variable, VARIABLE } = require('./compact.js');
@@ -218,6 +218,7 @@ function activate(context) {
     if (!backingUp && backup.info()?.due) backUp().catch(() => {});
     if (!APP) noting = noting || noteChats().catch(() => {}).finally(() => { noting = null; }); // the app's chats have terminals of their own, which stay
     if (!data.settings.privacy && !notices.quiet(data.settings) && data.move && data.move.chats.length) offerMove(data.move);
+    offerContinue().catch(() => {});
     const last = path.join(KEPT, '.checked');
     let checked = 0;
     try { checked = fs.statSync(last).mtimeMs; } catch { /* never */ }
@@ -244,6 +245,136 @@ function activate(context) {
   function moveChat(m) {
     const [only, more] = m.chats;
     continueChat(more ? null : only, m.to, m.from);
+  }
+
+  // ---- Chats that a used-up limit has stopped. Once it has reset, "continue" gets them going again.
+
+  let [continuing, turn] = [0, Promise.resolve()]; // how many are on their way, and the last of them
+  const REMINDERS = path.join(DATA_DIR, 'reminders');
+  const canGoOn = s => Boolean(s.stopped?.ready && /^[\w-]{8,}$/.test(s.id));
+  const continueMark = s => path.join(REMINDERS, `continue-${s.tool}-${s.id}-${s.stopped.at}`);
+  function takeMark(file, text = '') {
+    fs.mkdirSync(REMINDERS, { recursive: true, mode: 0o700 });
+    try { fs.writeFileSync(file, text, { flag: 'wx', mode: 0o600 }); return true; } catch { return false; }
+  }
+  // One window sends it, and once. By hand it can be sent again after two minutes, when that didn't get the chat going.
+  function claim(s, auto) {
+    const mark = continueMark(s);
+    try { if (!auto && Date.now() - fs.statSync(mark).mtimeMs > 2 * 60e3) fs.rmSync(mark); } catch { /* not sent yet */ }
+    return takeMark(mark, auto ? 'auto' : '');
+  }
+  // How often a chat went on without you today. It stops at three, so it can't use up one limit after the other.
+  function timesAlone(s) {
+    const begin = `continue-${s.tool}-${s.id}-`;
+    let names = [];
+    try { names = fs.readdirSync(REMINDERS).filter(n => n.startsWith(begin)); } catch { /* none yet */ }
+    return names.filter(n => {
+      const file = path.join(REMINDERS, n);
+      try { return Date.now() - fs.statSync(file).mtimeMs < 864e5 && fs.readFileSync(file, 'utf8') === 'auto'; } catch { return false; }
+    }).length;
+  }
+  const programsOf = s => (s.pid || s.host ? ancestors(s.pid || s.host) : []);
+  // Codex can keep a chat in a shared background program. Its terminal is then found by its folder.
+  const terminalFor = async s => {
+    const from = programsOf(s);
+    return await terminalOf(from) || (aiOf(s.tool) === 'codex' && !s.pid && !from.includes(process.pid) ? terminalOf(codexTerminals(s.path)) : null);
+  };
+  // Ctrl+S sets aside what you had half typed. Claude Code brings it back after the next message.
+  async function typeContinue(t) {
+    t.sendText('\x13', false);
+    await pause(300);
+    t.sendText('continue');
+  }
+  // Codex takes a message from outside, and leaves what you had half typed alone.
+  const queueContinue = s => new Promise((resolve, reject) => {
+    const bin = data?.tools[s.tool]?.bin;
+    if (!bin) { reject(new Error('Codex was not found on this computer')); return; }
+    execFile(...launch(bin, ['queue', '--thread', s.id, '--message', 'continue'], { cwd: DATA_DIR, env: accounts.envOf(s.tool), timeout: 20e3 }), err => (err ? reject(new Error('this version of Codex may not support it')) : resolve()));
+  });
+  // Where it went: 'sent', 'panel' for a side panel, where only you can type, or 'away' for a terminal that can't be reached.
+  async function sendContinue(s) {
+    const codex = aiOf(s.tool) === 'codex';
+    const t = await terminalFor(s);
+    if (t) { await (codex ? queueContinue(s) : typeContinue(t)); return 'sent'; }
+    const pids = programsOf(s);
+    if (pids.includes(process.pid)) {
+      const extension = panelOf({ ...s, panel: true });
+      if (extension) await within(20e3, showInPanel(s, extension)).catch(() => {});
+      return 'panel';
+    }
+    const where = pids.length && await openInWindow({ pids, goOn: aiOf(s.tool) });
+    if (where === 'panel') return 'panel';
+    if (!codex) return where ? 'sent' : 'away';
+    // With its terminal closed, Codex would answer unseen in the background.
+    if (!where && !s.pid && !codexTerminals(s.path).length) return 'away';
+    await queueContinue(s);
+    return 'sent';
+  }
+  // One after the other: with two AIs back at once, both questions can be answered at the same time.
+  function continueStopped(chosen, auto) {
+    continuing++;
+    turn = turn.then(() => sendAll(chosen, auto)).catch(() => {}).then(() => { continuing--; });
+    return turn;
+  }
+  async function sendAll(chosen, auto) {
+    const went = { sent: 0, panel: 0, away: 0 };
+    const failed = [];
+    try {
+      // A chat may have gone on by now, by itself or because you typed something.
+      await lookAgain();
+      if (error) throw new Error(error);
+      const chats = data.sessions.filter(s => canGoOn(s) && chosen.some(c => c.id === s.id && c.tool === s.tool && c.stopped.at === s.stopped.at));
+      for (const s of chats) {
+        if (!claim(s, auto)) continue;
+        let where = null;
+        try { where = await sendContinue(s); went[where]++; } catch (e) { failed.push(e.message); }
+        if (where !== 'sent') fs.rmSync(continueMark(s), { force: true });
+      }
+    } catch (e) { failed.push(e.message); }
+    const some = n => `${plural(n, 'chat')} ${n === 1 ? 'is' : 'are'}`;
+    const notes = [
+      went.sent && `Sent "continue" to ${plural(went.sent, 'chat')}.`,
+      went.panel && `${some(went.panel)} in a side panel. Type "continue" there.`,
+      went.away && `${some(went.away)} in a terminal that QuotaBoo can't reach. Type "continue" there.`,
+    ].filter(Boolean);
+    if (failed.length) vscode.window.showWarningMessage(`QuotaBoo: couldn't continue ${plural(failed.length, 'chat')}: ${[...new Set(failed)].join(', ')}. Type "continue" there.`);
+    if (notes.length || (!auto && !failed.length)) vscode.window.showInformationMessage(notes.join(' ') || 'Nothing to continue. The chat has already gone on.');
+    if (went.sent) refresh(false, true);
+  }
+  async function continueFrom(id, tool) {
+    const chats = (data?.sessions || []).filter(s => canGoOn(s) && s.tool === tool && (id === 'all' || s.id === id));
+    const picked = chats.length > 1 ? await chooseChats(chats, 'Select chats to continue') : chats;
+    if (picked.length) await continueStopped(picked);
+  }
+
+  async function offerContinue() {
+    const how = data.settings.continueAfter;
+    if (how === 'off' || continuing) return;
+    const chats = data.sessions.filter(s => canGoOn(s) && !fs.existsSync(continueMark(s)));
+    const [alone, ask] = [[], []];
+    for (const s of chats) {
+      // Not long after the reset, or it could surprise you hours later. Where Claude said that it goes on by itself, it may still do so.
+      const since = Date.now() - (s.stopped.resetsAt || Date.now());
+      if (how !== 'always' || s.stopped.self || since > 3600e3 || timesAlone(s) >= 3) ask.push(s);
+      else if (await terminalFor(s)) alone.push(s);
+      else if (since > 5 * 60e3) ask.push(s); // no other window did it
+    }
+    if (alone.length) await continueStopped(alone, true);
+    if (!notices.quiet(data.settings)) for (const tool of new Set(ask.map(s => s.tool))) askToContinue(tool, ask.filter(s => s.tool === tool)).catch(() => {});
+  }
+  async function askToContinue(tool, chats) {
+    let here = vscode.window.state.focused;
+    for (const s of chats) if (!here) here = programsOf(s).includes(process.pid) || Boolean(await terminalFor(s));
+    if (!here) return;
+    // You are asked once about each stop. Of several windows, the one that gets the first mark asks.
+    const marks = chats.map(s => path.join(REMINDERS, `asked-${path.basename(continueMark(s))}`)).filter(f => !fs.existsSync(f)).sort();
+    if (!marks.length || !takeMark(marks[0])) return;
+    for (const f of marks.slice(1)) takeMark(f);
+    const one = chats.length === 1;
+    const [go, some] = [one ? 'Continue' : 'Continue all', 'Choose…'];
+    const answer = await vscode.window.showInformationMessage(`${nameOf(tool)} is back. ${plural(chats.length, 'chat')} stopped at the limit.`, go, ...(one || isPrivate() ? [] : [some]), 'Not now');
+    const picked = answer === go ? chats : answer === some ? await chooseChats(chats, 'Select chats to continue') : [];
+    if (picked.length) await continueStopped(picked);
   }
 
   // ---- The chats that were open when VS Code closed, see reopen.js
@@ -407,8 +538,8 @@ function activate(context) {
     mine.asked(); // the rest stays in the Sessions tab
     if (chosen.length) reopenChats(chosen);
   }
-  async function chooseChats(chats) {
-    const picked = await vscode.window.showQuickPick(chats.map(c => ({ label: c.name, description: `${nameOf(c.tool)}, ${path.basename(c.path)}`, picked: true, c })), { title: 'Select chats to reopen', canPickMany: true, matchOnDescription: true });
+  async function chooseChats(chats, title = 'Select chats to reopen') {
+    const picked = await vscode.window.showQuickPick(chats.map(c => ({ label: c.name, description: `${nameOf(c.tool)}, ${path.basename(c.path)}`, picked: true, c })), { title, canPickMany: true, matchOnDescription: true });
     return (picked || []).map(p => p.c);
   }
 
@@ -963,6 +1094,11 @@ function activate(context) {
       }
       return `opened ${vscode.workspace.name || ''}`;
     }
+    if (r.goOn) {
+      if (!terminal) return r.pids.includes(process.pid) ? 'opened panel' : 'no';
+      if (r.goOn === 'claude') await typeContinue(terminal); // the window that asked does it for Codex
+      return 'opened';
+    }
     if (r.compact && terminal) { typeCompact(terminal); return 'opened'; }
     if (r.compact || !(terminal || r.pids.includes(process.pid))) return 'no';
     const bin = data && data.tools[r.to] && data.tools[r.to].bin;
@@ -1137,6 +1273,7 @@ function activate(context) {
       if (m && m.reopen) reopen(m.reopen, m.tool);
       if (m?.reopenClosed && !isPrivate()) reopenClosed(m.reopenClosed);
       if (m === 'warnBeforeClose' && !APP) warnBeforeClose();
+      if (typeof m?.goOn === 'string' && !isPrivate()) continueFrom(m.goOn, m.tool);
       if (m === 'move' && data && data.move) moveChat(data.move);
       if (m && m.hideTip) hideTip(m.hideTip);
       if (m === 'showTips') saveConfig(c => { delete c.hiddenTips; });

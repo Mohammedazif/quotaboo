@@ -123,7 +123,7 @@ function liveSessions(data, sessions) {
         s.tokens !== undefined && countOf(s.tokens, 'token'), s.context ? `${fmt(s.context)} context` : null),
       s.compact ? hintText('Context is growing quickly. Consider /compact.') : null,
       !data.settings.privacy ? lineOf(commandButton('Jump to chat', { jump: s.id, tool: s.tool }), commandButton('Continue in…', { continueChat: s.id, tool: s.tool }),
-        canCompact(s) && !s.busy ? commandButton('Compact', { compact: s.id, tool: s.tool }) : null) : null))) : hintText('No open chats.'),
+        s.stopped?.ready ? commandButton('Send "continue"', { goOn: s.id, tool: s.tool }) : null, canCompact(s) && !s.busy ? commandButton('Compact', { compact: s.id, tool: s.tool }) : null) : null))) : hintText('No open chats.'),
     hintText('Tokens exclude cached input. Activity updates with each reading. Timers start when a prompt is detected.'));
 }
 // Chats that ended together with their VS Code window. Those of another project are opened there.

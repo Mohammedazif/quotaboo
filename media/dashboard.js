@@ -107,6 +107,10 @@ function attention(data, shown, sessions) {
   const down = new Map(tools.filter(([, t]) => t.service && !t.service.ok).map(([id, t]) => [aiOf(id), t])); // once for each AI
   for (const [, t] of down) add(`${t.name.split(' · ')[0]} is ${t.service.text}.`);
   for (const s of sessions) if (s.waiting) add(`${data.tools[s.tool].name} needs your input: ${cutName(s.name)} (${cutName(s.folder)})`);
+  for (const [id, t] of shown) {
+    const n = sessions.filter(s => s.tool === id && s.stopped?.ready).length;
+    if (n) add(`${t.name} is back. ${countOf(n, 'chat')} stopped at the limit.`, open && 'Continue', () => vscode.postMessage({ goOn: 'all', tool: id }), '★');
+  }
   const limits = tools.flatMap(([, t]) => t.limits.filter(l => !l.expired && !l.idle).map(l => [t, l, `${t.name} ${(l.name || l.label).toLowerCase()}`]));
   for (const [, l, name] of limits) {
     if (l.forecast && l.forecast.over) add(`${name}: ${l.forecast.text.replace(/^R/, 'r')}`);
@@ -553,6 +557,9 @@ function settingsPage(data) {
         hint('Chats in terminals and side panels end with the window. QuotaBoo remembers which were open.'),
         warnsBeforeClose ? hint('VS Code asks before it closes with programs in its terminals.') : commandButton('Ask before closing', 'warnBeforeClose'),
         !warnsBeforeClose && hint('Changes the VS Code setting "Confirm On Exit".')),
+      group('When a limit resets', line('Continue stopped chats', select('Continue stopped chats', s.continueAfter, [['ask', 'Ask me'], ['always', 'Automatically'], ['off', 'Off']], v => save('continueAfter', v))),
+        hint('Sends "continue" to open Claude and Codex chats in terminals. Claude often continues by itself, and those chats are left alone.'),
+        s.continueAfter === 'always' && hint('Chats can use up the new limit while you\'re away. Each one continues at most three times a day.')),
       group('Several computers', ...syncLines(sync, { line, hint })),
       group('Backups', ...backupLines(s, backup, { line, hint, number, select })),
       group('Long chats', part('Auto-compact'), ...installed.map(([id, t]) => shorten(id, t.name)),

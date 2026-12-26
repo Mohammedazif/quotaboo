@@ -6,7 +6,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { root, linux, put, lines, readJson, sent, collectIn } = require('./helpers.js');
 const activity = require('../activity.js');
-const { slim, aged } = require('../collector.js');
+const { slim, aged, stopped } = require('../collector.js');
 
 const MIN = 60e3;
 const NOW = Date.now(); // the same for a whole test, or times would differ by a millisecond now and then
@@ -75,6 +75,88 @@ test('claude: its own status decides, also after a reply was stopped', () => {
   const started = Object.fromEntries(r.sessions.map(s => [s.id, s.started && Math.round((Date.now() - s.started) / MIN)]));
   assert.deepStrictEqual([started.stopped, started.working, started.answered], [null, 40, 3]);
   if (linux) assert.deepStrictEqual(sent(dir).filter(l => /Long reply/.test(l)), ['Long reply Claude · working']);
+});
+
+// What Claude Code writes when a limit is used up, and its notes about going on after the reset.
+claude.limit = (at, resetsAt, more) => ({ ...claude.reply(at, [{ type: 'text', text: "You've hit your 5-hour limit · resets 9pm" }], 'stop_sequence'), message: { id: 'x', model: '<synthetic>', content: [], usage: { input_tokens: 0, output_tokens: 0 } },
+  error: 'rate_limit', apiError: 'usage_limit_reached', isApiErrorMessage: true, apiErrorParams: { rate_limit_info: { resetsAt: Math.round(resetsAt / 1000) } }, ...more });
+claude.says = (at, content) => ({ parentUuid: null, isSidechain: false, type: 'system', subtype: 'informational', content, timestamp: at, cwd: root });
+codex.limit = (at, text) => event(at, { type: 'task_complete', error: { message: `You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again ${text}.`, codex_error_info: 'usage_limit_exceeded' } });
+const SOON = Math.round(NOW / 1000) * 1000 + 60 * MIN;
+
+test('limit: a chat that one has stopped is known until its next reply', () => {
+  const at = NOW - 30 * MIN;
+  const begin = [claude.user(ago(40 * MIN), 'Paint it'), claude.limit(ago(30 * MIN), SOON)];
+  const limit = (...more) => read('claude', [...begin, ...more]).activity.limit;
+  assert.deepStrictEqual(limit(), { at, resetsAt: SOON });
+  assert.strictEqual(read('claude', begin).activity.start, null);
+  const promise = claude.says(ago(30 * MIN), 'Usage limit reached · set to continue automatically at 9pm');
+  assert.deepStrictEqual(limit(promise), { at, resetsAt: SOON, self: true });
+  assert.deepStrictEqual(limit(promise, claude.says(ago(5 * MIN), 'Usage limit has reset · enter to continue')), { at, resetsAt: SOON });
+  // A background task that ends can't start a reply now, and neither does a command that Claude Code answers itself.
+  const task = claude.user(ago(30 * MIN), '<task-notification>done</task-notification>');
+  assert.deepStrictEqual(limit(task, claude.user(ago(20 * MIN), '<local-command-stdout>usage</local-command-stdout>')), { at, resetsAt: SOON });
+  for (const next of [claude.user(ago(4 * MIN), 'Go on'), claude.reply(ago(4 * MIN), [{ type: 'text', text: 'Sure' }], 'end_turn')]) assert.strictEqual(limit(next), undefined);
+  // Other errors are no limit of your plan.
+  for (const more of [{ apiError: undefined }, { error: 'authentication_failed' }]) assert.strictEqual(read('claude', [claude.limit(ago(MIN), SOON, more)]).activity.limit, undefined);
+});
+
+test('limit: Codex only tells the time of the reset in its message', () => {
+  const at = (...d) => new Date(...d).getTime();
+  const evening = new Date(at(2026, 11, 24, 20, 15)).toISOString();
+  const limit = text => { const st = { cwd: root }; activity.event(st, 'codex', codex.limit(evening, text), at(2026, 11, 24, 20, 16)); return st.activity.limit; };
+  const known = { 'at 8:38 PM': at(2026, 11, 24, 20, 38), 'at 1:09 AM': at(2026, 11, 25, 1, 9), 'at 12:05 AM': at(2026, 11, 25, 0, 5), 'at Dec 30th, 2026 12:09 PM': at(2026, 11, 30, 12, 9) };
+  for (const [text, resetsAt] of Object.entries(known)) assert.deepStrictEqual(limit(text), { at: at(2026, 11, 24, 20, 15), resetsAt }, text);
+  assert.deepStrictEqual(limit('later'), { at: at(2026, 11, 24, 20, 15) });
+  const after = more => read('codex', [codex.limit(ago(9 * MIN), 'later'), event(ago(MIN), more)]).activity.limit;
+  assert.strictEqual(after({ type: 'task_started' }), undefined);
+  assert.ok(after({ type: 'token_count' }));
+  assert.strictEqual(read('codex', [event(ago(MIN), { type: 'task_complete', error: { message: 'No network' } })]).activity.limit, undefined);
+});
+
+test('limit: when a stopped chat can go on', () => {
+  const now = NOW;
+  const t = (percent, minutesAgo = 1, more = {}) => ({ limitsAt: ago(minutesAgo * MIN), limits: [{ label: 'Session (5h)', percent, expired: false, ...more }, { label: 'Week', percent: 40, expired: false }] });
+  const ready = (limit, tool) => stopped({ at: now - 60 * MIN, ...limit }, tool, now)?.ready;
+  assert.strictEqual(ready({ resetsAt: now + MIN }, t(100)), false);
+  assert.strictEqual(ready({ resetsAt: now - MIN }, t(3)), true);
+  assert.strictEqual(ready({ resetsAt: now - MIN }, t(100, 5, { expired: true })), true); // not read since
+  const week = t(3); week.limits[1].percent = 100;
+  assert.strictEqual(ready({ resetsAt: now - MIN }, week), false); // another limit still blocks it
+  // It reset early, but a reading from before the stop doesn't show that.
+  assert.strictEqual(ready({ resetsAt: now + 60 * MIN }, t(3)), true);
+  assert.strictEqual(ready({ resetsAt: now + 60 * MIN }, t(3, 70)), false);
+  assert.strictEqual(ready({ resetsAt: now + 60 * MIN }, t(97)), false);
+  assert.strictEqual(ready({ resetsAt: now + 60 * MIN }, { limits: [] }), false);
+  assert.deepStrictEqual([ready({}, t(97)), ready({}, t(3, 70)), ready({}, t(100))], [true, false, false]); // without a time
+  // Claude goes on by itself, so it gets ten minutes for that.
+  assert.deepStrictEqual([5, 11].map(m => ready({ self: true, resetsAt: now - m * MIN }, t(3))), [false, true]);
+  assert.strictEqual(stopped({ at: now - 48 * 60 * MIN, resetsAt: now - 25 * 60 * MIN }, t(3), now), null); // left behind
+  assert.ok(stopped({ at: now - 5 * 24 * 60 * MIN, resetsAt: now + 60 * MIN }, t(100), now)); // a weekly limit
+});
+
+test('limit: the open chats and the alert tell which ones stopped', () => {
+  const dir = `${root}/stopped`;
+  const resets = Math.floor((NOW - 2 * MIN) / MIN) * MIN;
+  const rows = [claude.user(ago(80 * MIN), 'Paint it'), claude.limit(ago(70 * MIN), resets)];
+  openClaude(dir, {
+    'stopped-1': { status: 'idle', rows },
+    'stopped-2': { status: 'idle', rows: [...rows, claude.says(ago(70 * MIN), 'Usage limit reached · set to continue automatically at 9pm')] },
+    'went-on': { status: 'busy', rows: [...rows, claude.user(ago(MIN), 'Go on')] },
+    menu: { status: 'waiting', rows },
+    other: { status: 'idle', rows: [claude.user(ago(80 * MIN), 'Hi'), claude.reply(ago(79 * MIN), [], 'end_turn')] },
+  });
+  const clock = t => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).replace(/\s([AP]M)$/, m => m.trim().toLowerCase()); // Dec 23, 6:30am
+  const limits = (percent, at, end) => ({ claude: { at: new Date(at).toISOString(), plan: 'pro', limits: [{ label: 'session', percent, resetText: clock(end) }] } });
+  collectIn(dir, { now: NOW - 60 * MIN, limits: limits(100, NOW - 60 * MIN, resets) });
+  const r = collectIn(dir, { now: NOW, limits: limits(1, NOW, NOW + 298 * MIN) });
+  assert.deepStrictEqual(Object.fromEntries(r.sessions.map(s => [s.id, [s.action, s.stopped]])), {
+    'stopped-1': ['Ready to continue', { at: NOW - 70 * MIN, resetsAt: resets, ready: true }],
+    'stopped-2': ['Stopped at the limit', { at: NOW - 70 * MIN, resetsAt: resets, self: true, ready: false }],
+    'went-on': ['Thinking', undefined], menu: ['Needs input', undefined], other: ['Idle', undefined],
+  });
+  assert.ok(r.sessions.every(s => !('limit' in s)));
+  if (linux) assert.deepStrictEqual(sent(dir).filter(l => /has reset/.test(l)), ['Claude: 5-hour limit has reset 1 chat stopped at the limit and can continue.']);
 });
 
 test('codex: a long silent reply stays busy, and a stopped one does not', { skip: !linux }, async () => {

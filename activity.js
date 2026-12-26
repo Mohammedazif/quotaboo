@@ -33,6 +33,16 @@ function duration(st, model, end, start) {
   st.times = recent(st.times, { model, end, ms: end - start }, 100);
 }
 
+// Codex only says when a used-up limit resets in its message to you: "try again at 8:38 PM", with a date when it isn't today.
+function againAt(text, at) {
+  const m = /try again at (?:([A-Z][a-z]{2}) (\d{1,2})[a-z]{2}, (\d{4}) )?(\d{1,2}):(\d\d) ([AP])M/.exec(text || '');
+  if (!m) return null;
+  const d = m[1] ? new Date(`${m[1]} ${m[2]}, ${m[3]}`) : new Date(at);
+  d.setHours(m[4] % 12 + (m[6] === 'P' ? 12 : 0), Number(m[5]), 0, 0);
+  if (!m[1] && d.getTime() < at - 60e3) d.setDate(d.getDate() + 1);
+  return d.getTime() || null;
+}
+
 const lastOf = st => Math.max(st.activity?.at || 0, ...Object.values(st.last || {}));
 
 // What can happen in a chat at one moment, and what that changes in its record.
@@ -43,9 +53,11 @@ function steps(st, at, cwd = st.cwd) {
   const idOf = full => hash(process.platform === 'win32' ? full.toLowerCase() : full);
   const s = {
     a,
-    start() { Object.assign(a, { start: at, action: 'Thinking', streak: 0 }); },
+    start() { Object.assign(a, { start: at, action: 'Thinking', streak: 0 }); delete a.limit; },
     stop() { Object.assign(a, { start: null, action: '' }); },
     end(model) { duration(st, model, at, a.start); s.stop(); },
+    // A used-up limit ended the reply. `limit` stays until the next one begins.
+    limited(resetsAt) { a.limit = { at, ...(resetsAt > at ? { resetsAt } : {}) }; },
     // A chat that goes on from another one begins by naming its notes. Later on they may only be talked about.
     input(message) {
       if (a.origin || a.count) return;
@@ -108,11 +120,23 @@ const READERS = {
       // What you stopped, and what Claude Code answers itself, gets no reply.
       if (/^\s*(?:\[Request interrupted|<(?:local-command|bash)-)/.test(text)) s.stop();
       // News from a background task can come in the middle of a reply.
-      else if (!a.start || !/^\s*<task-notification>/.test(text)) { s.start(); s.input(text); }
+      else if (!a.start || !/^\s*<task-notification>/.test(text)) {
+        const { limit } = a;
+        s.start();
+        if (limit && /^\s*<task-notification>/.test(text)) a.limit = limit; // it only starts a reply when there is something left
+        s.input(text);
+      }
     }
     if (d.type === 'assistant') {
-      if (m.model === '<synthetic>') s.stop(); // an error in place of a reply
-      else a.model = m.model || a.model;
+      if (m.model === '<synthetic>') { // an error in place of a reply
+        s.stop();
+        if (d.error === 'rate_limit' && d.apiError === 'usage_limit_reached') s.limited(d.apiErrorParams?.rate_limit_info?.resetsAt * 1000);
+      } else { a.model = m.model || a.model; delete a.limit; }
+    }
+    // Claude Code mostly goes on by itself after the reset. It says so, and also when it needs you for that after all.
+    if (d.type === 'system' && a.limit && typeof d.content === 'string') {
+      if (/set to continue automatically/i.test(d.content)) a.limit.self = true;
+      else if (/enter to continue|automatic continue was turned off/i.test(d.content)) delete a.limit.self;
     }
     for (const b of parts) if (b.type === 'tool_use') s.call(b.name, b.input);
     for (const b of results) {
@@ -127,7 +151,10 @@ const READERS = {
     const p = d.payload || {};
     const item = p.item || {};
     if (p.type === 'task_started') s.start();
-    else if (p.type === 'task_complete') s.end(st.model);
+    else if (p.type === 'task_complete') {
+      s.end(st.model);
+      if (p.error?.codex_error_info === 'usage_limit_exceeded') s.limited(againAt(p.error.message, a.at));
+    }
     else if (p.type === 'turn_aborted') s.stop();
     else if (p.type === 'user_message' || item.type === 'UserMessage') s.input(p.message || item.content);
     else if (p.type === 'function_call' || p.type === 'custom_tool_call') {
@@ -297,6 +324,7 @@ function report(files, sessions, names, settings, now = Date.now()) {
     // The add-on's note can be from an earlier reply, and so can the log's when it is a little behind.
     const started = Math.max(s.started || 0, a.start || 0) || null;
     Object.assign(s, { started: s.busy ? started : null, action: s.waiting ? 'Needs input' : s.busy ? a.action || 'Working' : 'Idle' });
+    if (a.limit && !s.busy && !s.waiting) s.limit = a.limit; // for the collector, which knows whether it has reset
     if (!s.busy || s.waiting) continue;
     if (a.streak >= 3 && now - a.failedAt < TOGETHER) s.stall = 'Repeated failures';
     else if (started && now - started >= settings.stallMinutes * 60000) s.stall = 'Long reply';

@@ -118,7 +118,7 @@ Change or turn off any of these under **Settings > Alerts**.
 | Alert | Default |
 |---|---|
 | Limit running low | At 80% and 95% |
-| Limit has reset | On |
+| Limit has reset, with the number of chats that stopped at it | On |
 | Another AI has room when one runs low | On |
 | Daily budget exceeded | On |
 | Unused weekly limit before reset | 30% or more left |
@@ -188,6 +188,25 @@ Good to know:
 - **Windows and macOS:** Codex, Antigravity and Grok 2 chats need the [add-on](#add-ons), which notes where a chat runs when you send a message. On Windows that is when the first reply ends. Side panel chats of Codex and Antigravity count as open for 30 minutes after their last use.
 - **Codex's background program:** where Codex runs its terminal chats in one shared program, Windows and macOS can't tell which terminal a chat is in, so those aren't included.
 - The desktop app opens chats in your system's terminal, which stays open without it.
+
+## Continue after a limit resets
+
+When a limit runs out in the middle of a task, the chat stops. Once the limit has reset, QuotaBoo asks: *Codex is back. 2 chats stopped at the limit.*
+
+- **Continue all** or **Choose…** sends the message `continue` to open Claude and Codex chats in terminals. You can also do it later, in **Needs attention** or the **Sessions** tab.
+- **Side panels:** only you can type there, so QuotaBoo opens the chat if it can.
+- **Half-typed messages** aren't sent with it. Claude sets yours aside and brings it back, and Codex takes the message without touching it.
+- **Claude often continues by itself** in an open terminal. Those chats are left alone, unless they still haven't continued 10 minutes after the reset.
+
+Under **Settings > When a limit resets** you can choose **Automatically** or **Off**. Automatically is off by default, because a long chat can use up the new limit while you're away. It only sends within an hour of the reset, and at most three times a day for each chat. Otherwise it asks.
+
+Good to know:
+
+- A chat must still be open. A closed one can be opened from the **Chats** tab.
+- Codex needs a version with `codex queue`. With an older one, QuotaBoo asks you to type it yourself.
+- If you changed Claude's shortcut for `Ctrl+S`, a half-typed message can be sent together with `continue`.
+- Chats that stopped more than a day before are left out, counted from the reset.
+- Grok and Antigravity aren't included: no record of a used-up limit was found in their logs.
 
 ## Export and import
 

@@ -1167,3 +1167,223 @@ test('reopen: a window that closes during its first reading leaves the list for 
   const w = start(dir, { folders: [project] });
   await until(() => questions(w).length, 'the question');
 });
+
+// ---- Chats that a used-up limit has stopped
+
+// Adds a stop to the chat's log. The limit has reset `ago` minutes ago.
+function stopAtLimit(dir, { ago = 2, self, id = ID } = {}) {
+  const at = new Date(Date.now() - (ago + 30) * 60e3).toISOString();
+  const file = `${dir}/claude/projects/p/${id}.jsonl`;
+  const before = fs.readFileSync(file, 'utf8').replace(/"timestamp":"[^"]+"/g, `"timestamp":"${at}"`);
+  put(file, before + lines([{ type: 'assistant', timestamp: at, error: 'rate_limit', apiError: 'usage_limit_reached', isApiErrorMessage: true, apiErrorParams: { rate_limit_info: { resetsAt: Math.round(Date.now() / 1000) - ago * 60 } },
+    message: { id: 'm2', model: '<synthetic>', content: [{ type: 'text', text: "You've hit your 5-hour limit" }], usage: { input_tokens: 0, output_tokens: 0 } } },
+  ...(self ? [{ type: 'system', subtype: 'informational', timestamp: at, content: 'Usage limit reached · set to continue automatically at 9pm' }] : [])]));
+}
+// The same chat again, under another id.
+function another(dir, first, more) {
+  const id = ID.replace(/^0/, first);
+  fs.copyFileSync(`${dir}/claude/projects/p/${ID}.jsonl`, `${dir}/claude/projects/p/${id}.jsonl`);
+  put(`${dir}/claude/sessions/${first}.json`, JSON.stringify({ ...readJson(`${dir}/claude/sessions/1.json`), sessionId: id, name: `Zebra ${first}`, ...more }));
+  return id;
+}
+const TYPED = ['\x13', 'continue'];
+const offers = w => w.asked.filter(a => /stopped at the limit/.test(a.text)).map(a => [a.text, a.items]);
+
+test('limit: after the reset, a click sends "continue" once', async () => {
+  const { dir } = home('go-on');
+  stopAtLimit(dir);
+  const w = start(dir, { terminals: [1, process.ppid], choose: (kind, text, items) => items.find(i => i === 'Continue') });
+  await until(() => w.said('Sent "continue" to 1 chat.'), 'the message');
+  assert.deepStrictEqual(offers(w), [['Claude is back. 1 chat stopped at the limit.', ['Continue', 'Not now']]]);
+  assert.deepStrictEqual(w.terminals.map(t => t.sent), [[], TYPED]);
+  const page = await w.open();
+  page.send({ goOn: ID, tool: 'claude' }); // too soon to send it again
+  await until(() => w.said(/^Nothing to continue/), 'the answer');
+  assert.deepStrictEqual([offers(w).length, w.terminals[1].sent], [1, TYPED]);
+  // It didn't help. After two minutes it can be sent again.
+  const mark = names(`${dir}/data/reminders`).find(n => n.startsWith(`continue-claude-${ID}-`));
+  fs.utimesSync(`${dir}/data/reminders/${mark}`, Date.now() / 1000 - 130, Date.now() / 1000 - 130);
+  page.send({ goOn: ID, tool: 'claude' });
+  await until(() => w.terminals[1].sent.length === 4, 'the second time');
+});
+
+test('limit: "Not now" is remembered, the button stays, and you choose from several', async () => {
+  const { dir } = home('go-on-later');
+  stopAtLimit(dir);
+  const second = another(dir, '2');
+  const log = `${dir}/claude/projects/p/${second}.jsonl`;
+  put(log, fs.readFileSync(log, 'utf8').replace(/"timestamp":"[^"]+"/g, `"timestamp":"${new Date(Date.now() - 20 * 60e3).toISOString()}"`)); // it stopped later
+  let w = start(dir, { terminals: [process.ppid], choose: (kind, text, items) => items.find?.(i => i === 'Not now') });
+  await until(() => offers(w).length, 'the question');
+  assert.deepStrictEqual(offers(w), [['Claude is back. 2 chats stopped at the limit.', ['Continue all', 'Choose…', 'Not now']]]);
+  await stop();
+  w = start(dir, { terminals: [process.ppid], choose: (kind, text, items) => (kind === 'pick' ? items.filter(i => i.c.id === second) : undefined) });
+  const page = await w.open();
+  assert.deepStrictEqual(page.data().sessions.map(s => [s.action, s.stopped.ready]), [['Ready to continue', true], ['Ready to continue', true]]);
+  page.send({ goOn: 'x', tool: 'claude' });
+  page.send({ goOn: ID, tool: 'codex' });
+  page.send({ goOn: 'all', tool: 'claude' });
+  await until(() => w.said('Sent "continue" to 1 chat.'), 'the message');
+  await idle();
+  page.send('refresh');
+  await moment();
+  await idle();
+  assert.deepStrictEqual([offers(w), w.terminals[0].sent], [[], TYPED]); // the other one isn't asked about again
+  assert.deepStrictEqual(names(`${dir}/data/reminders`).filter(n => /^continue-claude/.test(n)).map(n => n.includes(second)), [true]);
+});
+
+test('limit: a chat that has gone on, or does so by itself, gets nothing', async () => {
+  const { dir } = home('go-on-self', { config: { continueAfter: 'always' } });
+  stopAtLimit(dir, { self: true });
+  let w = start(dir, { terminals: [process.ppid] });
+  const page = await w.open();
+  await moment();
+  assert.deepStrictEqual([page.data().sessions[0].action, offers(w), w.terminals[0].sent], ['Stopped at the limit', [], []]);
+  await stop();
+  // You typed something between the question and your answer.
+  const other = home('go-on-gone');
+  stopAtLimit(other.dir);
+  const log = `${other.dir}/claude/projects/p/${ID}.jsonl`;
+  w = start(other.dir, { terminals: [process.ppid], choose: (kind, text, items) => {
+    if (/stopped at the limit/.test(text)) fs.appendFileSync(log, lines([{ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: 'Go on' } }]));
+    return items.find(i => i === 'Continue');
+  } });
+  await until(() => w.said(/^Nothing to continue/), 'the answer');
+  assert.deepStrictEqual(w.terminals[0].sent, []);
+});
+
+test('limit: automatically, but not long after the reset, and three times a day', async () => {
+  const { dir } = home('go-on-alone', { config: { continueAfter: 'always' } });
+  stopAtLimit(dir);
+  let w = start(dir, { terminals: [process.ppid] });
+  await until(() => w.said('Sent "continue" to 1 chat.'), 'the message');
+  assert.deepStrictEqual([offers(w), w.terminals[0].sent], [[], TYPED]);
+  await stop();
+  const mark = `${dir}/data/reminders/continue-claude-${ID}-`;
+  for (const n of [1, 2]) put(mark + n, 'auto');
+  fs.rmSync(`${dir}/data/reminders/${names(`${dir}/data/reminders`).find(n => n.startsWith(`continue-claude-${ID}-`) && n.length > path.basename(mark).length + 1)}`);
+  put(`${mark}3`, 'auto');
+  w = start(dir, { terminals: [process.ppid] });
+  await until(() => offers(w).length, 'the question');
+  assert.deepStrictEqual(w.terminals[0].sent, []);
+  await stop();
+  const late = home('go-on-late', { config: { continueAfter: 'always' } });
+  stopAtLimit(late.dir, { ago: 90 });
+  w = start(late.dir, { terminals: [process.ppid] });
+  await until(() => offers(w).length, 'the question');
+  assert.deepStrictEqual(w.terminals[0].sent, []);
+  await stop();
+  put(`${late.dir}/data/config.json`, JSON.stringify({ setupDone: true, continueAfter: 'off' }));
+  fs.rmSync(`${late.dir}/data/reminders`, { recursive: true });
+  fs.rmSync(`${late.dir}/data/latest-3.json`); // it has the earlier setting
+  w = start(late.dir, { terminals: [process.ppid] });
+  await w.open();
+  await moment();
+  assert.deepStrictEqual([offers(w), w.terminals[0].sent], [[], []]);
+});
+
+test('limit: a side panel is opened, another window types itself, and a terminal elsewhere is named', async () => {
+  const { dir } = home('go-on-where', { pid: process.pid });
+  stopAtLimit(dir);
+  const yes = (kind, text, items) => items.find(i => i === 'Continue');
+  let w = start(dir, { installed: EXTENSIONS, can: OPENS, choose: yes });
+  await until(() => w.said('1 chat is in a side panel. Type "continue" there.'), 'the message');
+  assert.deepStrictEqual(opens(w), [['claude-vscode.primaryEditor.open', ID]]);
+  assert.deepStrictEqual(names(`${dir}/data/reminders`).filter(n => n.startsWith('continue-claude')), []); // nothing was sent
+  await stop();
+
+  const far = home('go-on-far');
+  stopAtLimit(far.dir);
+  w = start(far.dir);
+  const page = await w.open();
+  for (const [answer, text] of [['no', "1 chat is in a terminal that QuotaBoo can't reach. Type \"continue\" there."], ['opened panel', '1 chat is in a side panel. Type "continue" there.'], ['opened', 'Sent "continue" to 1 chat.']]) {
+    const other = otherWindow(far.dir, answer);
+    page.send({ goOn: ID, tool: 'claude' });
+    await until(() => w.said(text), text);
+    assert.deepStrictEqual(other.requests.filter(r => r.goOn).map(r => [r.goOn, r.pids.includes(process.ppid)]), [['claude', true]]);
+    await other.close();
+  }
+  await stop();
+
+  // This window is asked by another one.
+  w = start(far.dir, { terminals: [process.ppid] });
+  await w.open();
+  const { openInWindow } = require('../handoff.js');
+  assert.strictEqual(await openInWindow({ pids: [process.ppid], goOn: 'claude' }), true);
+  assert.deepStrictEqual(w.terminals[0].sent, TYPED);
+  assert.strictEqual(await openInWindow({ pids: [process.ppid], goOn: 'codex' }), true); // that one is not typed
+  assert.strictEqual(await openInWindow({ pids: [process.pid], goOn: 'claude' }), 'panel');
+  assert.strictEqual(await openInWindow({ pids: [2], goOn: 'claude' }), false);
+  assert.deepStrictEqual(w.terminals[0].sent, TYPED);
+});
+
+test('limit: Codex takes the message itself, in the account of the chat', { skip: !linux }, async () => {
+  const { dir, project } = home('go-on-codex');
+  const at = new Date(Date.now() - 60 * 60e3).toISOString();
+  const event = payload => ({ timestamp: at, type: 'event_msg', payload });
+  put(`${dir}/codex/sessions/2026/rollout-${CODEX_ID}.jsonl`, lines([{ timestamp: at, type: 'session_meta', payload: { id: CODEX_ID, cwd: project } }, event({ type: 'task_started' }),
+    event({ type: 'task_complete', error: { codex_error_info: 'usage_limit_exceeded', message: 'Try later.' } })]));
+  put(`${dir}/data/codex-limits.json`, JSON.stringify({ at: new Date().toISOString(), tried: Date.now(), windows: [{ name: '', used_percent: 1, window_minutes: 300, resets_at: Date.now() / 1000 + 9000 }] }));
+  put(`${dir}/bin/codex`, `#!/bin/sh\n[ "$1" = queue ] || exit 1\n[ -e '${dir}/old' ] && exit 2\necho "$CODEX_HOME $*" >> '${dir}/queued'\n`);
+  fs.chmodSync(`${dir}/bin/codex`, 0o755);
+  const queued = () => { try { return fs.readFileSync(`${dir}/queued`, 'utf8').trim().split('\n'); } catch { return []; } };
+  const lock = `${dir}/codex/thread-writer-locks/${CODEX_ID}.lock`;
+  put(lock, '');
+  // The chat's shared background program, and Codex in a terminal of its own, see the "jump" test.
+  const behind = spawn('bash', ['-c', `flock '${lock}' sleep 60 >/dev/null 2>&1 </dev/null & echo $!`], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+  const pids = [Number(await new Promise(ok => behind.stdout.once('data', ok))), -behind.pid];
+  try {
+    // Its terminal was closed. Codex would answer all the same, but you wouldn't see it.
+    const w = start(dir, { choose: (kind, text, items) => items.find(i => i === 'Continue') });
+    await until(() => w.said("1 chat is in a terminal that QuotaBoo can't reach. Type \"continue\" there."), 'the message');
+    assert.deepStrictEqual(queued(), []);
+
+    fs.mkdirSync(`${dir}/tty`);
+    fs.symlinkSync('/bin/bash', `${dir}/tty/codex`);
+    put(`${dir}/tty/run`, `cd '${project}' && exec script -qfc "'${dir}/tty/codex' -c 'sleep 60; :'" /dev/null\n`);
+    const shell = spawn('bash', ['-c', `bash '${dir}/tty/run' >/dev/null 2>&1 </dev/null & echo $!`], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+    const pid = Number(await new Promise(ok => shell.stdout.once('data', ok)));
+    pids.push(pid);
+    w.terminals.push(newTerminal({ processId: Promise.resolve(pid) }));
+    await until(() => require('../handoff.js').codexTerminals(project).includes(pid), 'its terminal');
+    const page = await w.open();
+    put(`${dir}/old`, '');
+    page.send({ goOn: CODEX_ID, tool: 'codex' });
+    await until(() => w.said(/^QuotaBoo: couldn't continue 1 chat: this version of Codex may not support it\. Type "continue" there\.$/), 'the reason');
+    fs.rmSync(`${dir}/old`);
+    page.send({ goOn: CODEX_ID, tool: 'codex' });
+    await until(() => w.said('Sent "continue" to 1 chat.'), 'the message');
+    assert.deepStrictEqual(queued(), [`${dir}/codex queue --thread ${CODEX_ID} --message continue`]);
+    assert.deepStrictEqual(w.terminals[0].sent, []); // nothing is typed
+  } finally {
+    for (const p of pids) try { process.kill(p); } catch { /* ended */ }
+  }
+});
+
+test('limit: with two accounts back at once, both answers count', async () => {
+  const work = path.join(root, 'go-on-both', 'claude-work');
+  const { dir } = home('go-on-both', { config: { accounts: [{ key: 'claude-2', name: 'Work', home: work }] } });
+  stopAtLimit(dir);
+  fs.cpSync(`${dir}/claude`, work, { recursive: true });
+  const id = ID.replace(/^0/, '2');
+  fs.renameSync(`${work}/projects/p/${ID}.jsonl`, `${work}/projects/p/${id}.jsonl`);
+  put(`${work}/sessions/1.json`, JSON.stringify({ ...readJson(`${work}/sessions/1.json`), sessionId: id }));
+  put(`${dir}/data/claude-2-limits.json`, JSON.stringify({ tried: Date.now() }));
+  const w = start(dir, { terminals: [process.ppid], choose: (kind, text, items) => items.find(i => i === 'Continue') });
+  await until(() => w.terminals[0].sent.length === 4, 'both messages');
+  assert.deepStrictEqual([w.terminals[0].sent, offers(w).length], [[...TYPED, ...TYPED], 2]);
+});
+
+test('limit: Privacy mode asks without names, and its page has no button', async () => {
+  const { dir } = home('go-on-private', { config: { privacy: true } });
+  stopAtLimit(dir);
+  another(dir, '2');
+  const w = start(dir, { terminals: [process.ppid] });
+  const page = await w.open();
+  await until(() => offers(w).length, 'the question');
+  assert.deepStrictEqual(offers(w), [['Claude is back. 2 chats stopped at the limit.', ['Continue all', 'Not now']]]);
+  assert.ok(!/zebra/i.test(JSON.stringify([w.asked, page.data()])));
+  page.send({ goOn: 'all', tool: 'claude' });
+  await moment();
+  assert.deepStrictEqual(w.terminals[0].sent, []);
+});

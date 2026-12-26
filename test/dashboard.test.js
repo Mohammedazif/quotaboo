@@ -300,6 +300,30 @@ test('pages: chats that closed with VS Code can be opened again, here or in thei
   for (const d of [none, inPrivate(reading())]) assert.doesNotMatch(pages().show(d, 'sessions'), /Closed with VS Code/);
 });
 
+test('pages: chats that a limit has stopped can continue after the reset', () => {
+  const page = pages();
+  const d = reading();
+  const own = d.sessions.filter(s => s.tool === 'claude');
+  assert.doesNotMatch(page.show(d, 'overview'), /is back\./);
+  for (const s of d.sessions) Object.assign(s, { busy: false, stopped: { at: 1, ready: s.tool === 'claude' } });
+  assert.match(page.show(d, 'overview'), new RegExp(`is back\\. ${own.length} chats? stopped at the limit\\.`));
+  page.sent();
+  page.click('Continue');
+  page.show(d, 'sessions');
+  for (const b of page.find('Send "continue"')) b.onclick();
+  assert.deepStrictEqual(page.sent(), [{ goOn: 'all', tool: 'claude' }, ...own.map(s => ({ goOn: s.id, tool: 'claude' }))]);
+  const hidden = inPrivate(d);
+  assert.match(page.show(hidden, 'overview'), /is back\./);
+  assert.strictEqual(page.find('Continue').length, 0);
+  page.show(hidden, 'sessions');
+  assert.strictEqual(page.find('Send "continue"').length, 0);
+  assert.match(page.show(d, 'settings'), /When a limit resets/);
+  assert.doesNotMatch(page.app.text, /three times a day/);
+  d.settings.continueAfter = 'always';
+  assert.match(page.show(d, 'settings'), /three times a day/);
+  assert.deepStrictEqual(['ask', 'always', 'off', 'yes', null].map(v => Boolean(problem({}, 'continueAfter', v))), [false, false, false, true, true]);
+});
+
 test('settings: reopening chats, and closing with a question, which only VS Code has', () => {
   const page = pages();
   const d = reading();

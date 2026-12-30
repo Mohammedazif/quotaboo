@@ -1,6 +1,6 @@
-# QuotaBoo
-
-**Know what's left.**
+<p align="center"><img src="media/logo.png" alt="QuotaBoo logo" width="112"></p>
+<h1 align="center">QuotaBoo</h1>
+<p align="center"><b>Know what's left.</b></p>
 
 QuotaBoo shows your Claude Code, Codex, Grok and Google Antigravity (Gemini) limits and token use, from the command line and the editor extensions. It runs on your computer and needs no account of its own.
 

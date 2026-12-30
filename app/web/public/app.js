@@ -373,7 +373,7 @@ async function setListening(on) {
       await api('alerts', { push: sub, hello: true });
     } else await api('alerts', {});
     listening = on;
-  } catch (e) { toast(e.status ? e.message : on ? 'Alerts could not be turned on. They need internet and the certificate.' : 'Try again.'); }
+  } catch (e) { toast(e.status ? e.message : on ? 'Alerts couldn’t be turned on. Try again.' : 'Try again.'); }
   finally { if (data && page === 'Alerts') render(); }
 }
 function alertSwitch() {
@@ -384,7 +384,7 @@ function alertSwitch() {
   b.append(icon('Alerts', 22), el('span', 'grow', 'Alerts on this phone'), el('i', 'knob'));
   b.setAttribute('role', 'switch');
   b.setAttribute('aria-checked', String(Boolean(listening)));
-  return div('block', b, text('Also when QuotaBoo is closed. Sent encrypted through ' + (apple ? 'Apple' : 'your browser’s maker') + '.'));
+  return div('block', b, text('You get them even when this app is closed.'));
 }
 function schedule(ms) { clearTimeout(timer); timer = setTimeout(refresh, ms); }
 function failure(e) {

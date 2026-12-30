@@ -313,3 +313,24 @@ test('a chat moves from its own terminal to a shared one, and says so in the old
   await until(async () => (await shared.screen(copy.id)).text.replace(/\n/g, '').includes('--fork-session'));
   assert.equal((await shared.list()).find(p => p.id === copy.id).chat, undefined);
 });
+
+test('a file from the phone gets a safe name of its own, for its owner only, and goes after 30 days', async () => {
+  const fs = require('node:fs'), inbox = root + '/data/from-phone';
+  const remote = createRemote({ terminal: stub().terminal });
+  const place = await remote.receive('../../.ssh/My photo (1).PNG', Buffer.from('one'));
+  assert.equal(place, inbox + '/My-photo-1.PNG');
+  assert.equal(fs.readFileSync(place, 'utf8'), 'one');
+  assert.equal(await remote.receive('My photo (1).PNG', Buffer.from('two')), inbox + '/My-photo-1-2.PNG');
+  assert.equal(fs.readFileSync(place, 'utf8'), 'one');
+  for (const [name, safe] of [['', 'file'], ['.bashrc', 'file.bashrc'], ['a\n$(id);b.txt', 'a-id-b.txt'], ['Bär.jpg', 'Bär.jpg'], ['..', 'file']])
+    assert.equal(await remote.receive(name, Buffer.from('x')), inbox + '/' + safe + (name === '..' ? '-2' : ''));
+  if (linux) {
+    assert.equal(fs.statSync(inbox).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(place).mode & 0o777, 0o600);
+  }
+  const old = Date.now() / 1000 - 31 * 86400;
+  fs.utimesSync(place, old, old);
+  await remote.receive('new.txt', Buffer.from('x'));
+  assert.ok(!fs.existsSync(place) && fs.existsSync(inbox + '/My-photo-1-2.PNG'));
+  await assert.rejects(createRemote({ terminal: { available: false } }).receive('a', Buffer.from('x')), /Install tmux/);
+});

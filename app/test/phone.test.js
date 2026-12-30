@@ -290,8 +290,8 @@ test('phone: an alert goes to the phones that want it and aren\'t looking, once'
   const { alertKey } = (await call('state', {}, cookie)).body;
   const endpoint = 'https://web.push.apple.com/abc';
   const keys = { p256dh: Buffer.from([4, ...Array(64).fill(1)]).toString('base64url'), auth: Buffer.alloc(16).toString('base64url') };
-  assert.strictEqual((await call('alerts', { push: { endpoint, keys }, hello: true }, cookie)).status, 200);
-  assert.deepStrictEqual(sent.splice(0), [[endpoint, 'Alerts are on', alertKey]]);
+  assert.strictEqual((await call('alerts', { push: { endpoint, keys } }, cookie)).status, 200);
+  assert.deepStrictEqual(sent, []); // nothing only to say that they are on
   phone.pass();
   all.push({ at: Date.now() + 1, title: 'While it looks' });
   phone.pass();
@@ -300,7 +300,7 @@ test('phone: an alert goes to the phones that want it and aren\'t looking, once'
   all.push({ at: Date.now(), title: 'Claude is done' }, { at: Date.now() + 1, title: 'In quiet hours', muted: true });
   phone.pass();
   phone.pass();
-  assert.deepStrictEqual(sent.splice(0).map(s => s[1]), ['Claude is done']);
+  assert.deepStrictEqual(sent.splice(0), [[endpoint, 'Claude is done', alertKey]]);
   answer = 'gone'; // the icon was deleted from the phone
   all.push({ at: Date.now() + 2, title: 'Again' });
   phone.pass();

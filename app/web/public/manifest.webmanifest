@@ -4,7 +4,6 @@
   "id": "/",
   "scope": "/",
   "display": "standalone",
-  "theme_color": "#f5f6fa",
   "background_color": "#f5f6fa",
   "icons": [
     { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },

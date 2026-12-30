@@ -225,9 +225,8 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
       notify: () => { invite = null; if (step !== 'done') step = 'connect'; closeSetup(); asked(); changed(); } });
     try {
       const setupFor = async () => { step = 'prepare'; const url = await openSetup(`${origin}/`); asked(); changed(); if (!url) throw new Error('No setup'); return url; };
-      const handle = handler({ origin, pair, remote: createRemote({ projects: projects() }), check: files.check ? checkAt() : null, setup: setupFor,
-        alerts: { key: sender().public, added: to => deliver(to, { title: 'Alerts are on', body: 'You get them on this phone too now.' }) } });
-      server = https.createServer({ ...LIMITS, cert: fs.readFileSync(files.cert), key: fs.readFileSync(files.key), minVersion: 'TLSv1.2' }, handle);
+      const handle = handler({ origin, pair, remote: createRemote({ projects: projects() }), check: files.check ? checkAt() : null, setup: setupFor, alerts: { key: sender().public } });
+      server = https.createServer({ ...LIMITS, requestTimeout: 90000, cert: fs.readFileSync(files.cert), key: fs.readFileSync(files.key), minVersion: 'TLSv1.2' }, handle);
     } catch (e) { server = null; pair = null; fail({ text: `Phone access could not start: ${e.message}` }); return; }
     const mine = server;
     starting = true;

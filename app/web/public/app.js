@@ -59,6 +59,8 @@ const icons = {
   system: 'M21 12A9 9 0 1 1 3 12 9 9 0 1 1 21 12Z',
   check: 'M4 13 9 18 20 6', close: 'M6 6 18 18M6 18 18 6',
   scan: 'M4 8V5.5Q4 4 5.5 4H8M16 4H18.5Q20 4 20 5.5V8M20 16V18.5Q20 20 18.5 20H16M8 20H5.5Q4 20 4 18.5V16M8 8H11V11H8ZM13.5 13.5H16V16H13.5Z',
+  plus: 'M12 5V19M5 12H19',
+  read: 'M6 3H15L19 7V21H6Q5 21 5 20V4Q5 3 6 3ZM9 9H13M9 13H15M9 17H15',
   search: 'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM16 16 21 21',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7V12L15 14',
   refresh: 'M20 9A8.5 8.5 0 1 0 20 15M20 4V9H15',
@@ -114,7 +116,13 @@ try {
 function appearance() {
   const dark = scheme === 'Dark' || (scheme === 'System' && systemDark.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  document.querySelector('meta[name=theme-color]').content = pane || chat ? (dark ? '#1c1e24' : '#ffffff') : (dark ? '#101114' : '#f5f6fa');
+  const color = pane || chat ? (dark ? '#1c1e24' : '#ffffff') : (dark ? '#101114' : '#f5f6fa');
+  // New elements, because the iPhone tries both looks while the app is closed and may keep the wrong colour behind the time.
+  for (const m of document.querySelectorAll('meta[name=theme-color]')) {
+    const again = m.cloneNode();
+    again.content = color;
+    m.replaceWith(again);
+  }
 }
 systemDark.addEventListener('change', appearance);
 appearance();
@@ -345,10 +353,18 @@ function hear() {
     toast(first.title + '. ' + first.body);
   }
   heard = at;
-  if (page === 'Alerts' && !pane && !chat && at > lastSeen) {
-    lastSeen = at;
-    try { localStorage.setItem('quotaboo-alerts', String(at)); } catch { /* session only */ }
-  }
+  if (page !== 'Alerts' || pane || chat || document.hidden) return;
+  tidy();
+  if (at <= lastSeen) return;
+  lastSeen = at;
+  try { localStorage.setItem('quotaboo-alerts', String(at)); } catch { /* session only */ }
+}
+// Whoever looks at the alerts here doesn't need them in the phone's notification panel any more.
+async function tidy() {
+  try {
+    const there = await navigator.serviceWorker?.getRegistration();
+    for (const n of await there?.getNotifications() || []) n.close();
+  } catch { /* this browser can't */ }
 }
 // What this phone said before, told to the laptop again, which forgets it together with the phone.
 async function listen() {
@@ -370,7 +386,7 @@ async function setListening(on) {
     if (old && (!on || keyOf(old) !== data.alertKey)) await old.unsubscribe();
     if (on) {
       const sub = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(data.alertKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)) });
-      await api('alerts', { push: sub, hello: true });
+      await api('alerts', { push: sub });
     } else await api('alerts', {});
     listening = on;
   } catch (e) { toast(e.status ? e.message : on ? 'Alerts couldn’t be turned on. Try again.' : 'Try again.'); }
@@ -392,6 +408,10 @@ function failure(e) {
   if (e.status === 423) { forget(); center(title('Privacy mode')); schedule(1000); return; }
   toast(e.status ? e.message : 'No answer from your computer. Try again.');
 }
+// Drawing the page again between finger down and finger up would lose the tap. It waits for the next reading then.
+let pressed = false;
+addEventListener('pointerdown', () => { pressed = true; }, true);
+for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => setTimeout(() => { pressed = false; }), true);
 async function refresh() {
   if (polling) return schedule(500);
   if (document.hidden) return;
@@ -422,7 +442,7 @@ async function refresh() {
       if (terminal) { chat = active; return openPane(terminal, true); }
       if (active) return openChat(active, true);
     }
-    if (!sheet && !pane && !chat && !['INPUT', 'SELECT'].includes(document.activeElement?.tagName) &&
+    if (!pressed && !sheet && !pane && !chat && !['INPUT', 'SELECT'].includes(document.activeElement?.tagName) &&
         signature !== previous) {
       previous = signature;
       render();
@@ -658,6 +678,58 @@ async function openChat(s, restoring = false) {
     if (stamp === epoch) { chat = { ...s, turns: [] }; render(); failure(e); }
   }
 }
+// A reply as its AI meant it: headings, lists, code and tables. Built from text only, never from HTML.
+function words(s) {
+  const out = [];
+  const mark = /(`+)([^]+?)\1|\*\*([^]+?)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)|(^|[\s(])\*([^*\s][^*\n]*)\*(?=$|[\s.,;:!?)])/;
+  for (let m; (m = mark.exec(s)); s = s.slice(m.index + m[0].length)) {
+    out.push(s.slice(0, m.index));
+    if (m[2]) out.push(el('code', '', m[2].trim()));
+    else if (m[3]) out.push(el('strong', '', ...words(m[3])));
+    else if (m[4]) out.push(/^https?:\/\//.test(m[5]) ? Object.assign(el('a', '', ...words(m[4])), { href: m[5], target: '_blank', rel: 'noreferrer' }) : el('span', '', ...words(m[4])));
+    else out.push(m[6], el('em', '', m[7]));
+  }
+  return [...out, s].filter(Boolean);
+}
+const cells = line => line.trim().replace(/^\||\|$/g, '').replace(/\\\|/g, '\u0001').split('|').map(c => c.replace(/\u0001/g, '|').trim());
+function written(source) {
+  const lines = String(source).split('\n'), out = [];
+  const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  const table = i => lines[i].includes('|') && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1] || '') && lines[i + 1].includes('|');
+  const other = i => !lines[i].trim() || /^\s*(```|#{1,6}\s|>)/.test(lines[i]) || item.test(lines[i]) || table(i);
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i];
+    if (!line.trim()) { i++; continue; }
+    if (/^\s*```/.test(line)) {
+      const code = [];
+      for (i++; i < lines.length && !/^\s*```\s*$/.test(lines[i]); i++) code.push(lines[i]);
+      i++;
+      out.push(el('pre', '', code.join('\n')));
+    } else if (table(i)) {
+      const [head, ...rows] = [cells(line)];
+      for (i += 2; i < lines.length && lines[i].includes('|'); i++) rows.push(cells(lines[i]));
+      out.push(div('wide', el('table', '', el('thead', '', el('tr', '', ...head.map(c => el('th', '', ...words(c))))),
+        el('tbody', '', ...rows.map(r => el('tr', '', ...head.map((_, n) => el('td', '', ...words(r[n] || '')))))))));
+    } else if (item.test(line)) {
+      const m = item.exec(line), more = [m[3]];
+      for (i++; i < lines.length && /^\s{2,}/.test(lines[i]) && !other(i); i++) more.push(lines[i].trim());
+      const point = div('point', el('span', '', /\d/.test(m[2]) ? m[2] : '•'), div('', ...words(more.join('\n'))));
+      point.classList.toggle('deep', m[1].length > 1);
+      out.push(point);
+    } else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      out.push(el('hr'));
+      i++;
+    } else if (/^#{1,6}\s/.test(line)) {
+      out.push(el('h3', '', ...words(line.replace(/^#+\s+/, ''))));
+      i++;
+    } else {
+      const quote = /^\s*>/.test(line), part = [];
+      do part.push(lines[i++].replace(quote ? /^\s*>\s?/ : /^$/, '')); while (i < lines.length && (quote ? /^\s*>/.test(lines[i]) : !other(i)));
+      out.push(el(quote ? 'blockquote' : 'p', '', ...words(part.join('\n'))));
+    }
+  }
+  return out;
+}
 function conversation() {
   const p = byID(chat.terminal);
   const heading = detailHeader(page, div('detail-title', el('h3', 'cut', chat.name), el('small', 'cut', [tool(chat.tool), chat.folder].filter(Boolean).join(' · '))),
@@ -665,7 +737,7 @@ function conversation() {
   const stats = [chat.tokens && num(chat.tokens) + ' tokens', chat.contextMax && num(chat.context) + ' / ' + num(chat.contextMax) + ' context'].filter(Boolean);
   const turns = !chat.turns ? [empty('Loading…')] : !chat.turns.length ? [empty('No messages yet.')] :
     chat.turns.flatMap(t => [div('message own', el('b', '', 'You'), div('bubble', t.ask)),
-      t.reply && div('message', div('line', badge(chat.tool), el('b', '', tool(chat.tool))), div('bubble', t.reply))]);
+      t.reply && div('message', div('line', badge(chat.tool), el('b', '', tool(chat.tool))), div('bubble written', ...written(t.reply)))]);
   const go = !p && wayOf(chat);
   const reply = p ? button('Reply in terminal', () => openPane(p), 'primary') : button('Continue here', () => continueSheet(chat), 'primary');
   reply.prepend(icon('Terminals', 19));
@@ -861,6 +933,59 @@ function measure(screen) {
   return { cols: Math.max(30, Math.min(200, Math.floor(inside / (width / 50 || 8)) - 1)), rows: Math.max(10, Math.min(100, Math.floor(tall / parseFloat(style.lineHeight)))) };
 }
 
+// Photos and files from this phone. The computer keeps them, and their place there is typed into the terminal.
+const MOST = 25e6;
+let picker; // Android closes the page while somebody chooses, so this has to outlive it
+// Smaller, in a format that every AI reads, and without the place where it was taken.
+async function lighter(file) {
+  if (!/^image\/(jpeg|heic|heif)$/.test(file.type)) return file;
+  try {
+    const img = await createImageBitmap(file);
+    const k = Math.min(1, 2400 / Math.max(img.width, img.height));
+    const c = Object.assign(el('canvas'), { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const jpeg = await new Promise(done => c.toBlob(done, 'image/jpeg', .88));
+    if (jpeg) return new File([jpeg], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' });
+  } catch { /* sent as it is */ }
+  return file;
+}
+async function bring(files, id, program) {
+  dismiss();
+  if (data?.demo) return toast('This is only a demo.');
+  try {
+    for (const [i, original] of files.entries()) {
+      toast('Sending ' + (files.length > 1 ? i + 1 + ' of ' + files.length : original.name) + '…');
+      const file = await lighter(original);
+      if (file.size > MOST) throw Error(original.name + ' is over 25 MB.');
+      const response = await fetch('/api/file', {
+        method: 'POST', cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(90000),
+        headers: { 'Content-Type': 'application/octet-stream', 'X-QuotaBoo': '1', 'X-Name': encodeURIComponent(file.name) }, body: file,
+      });
+      const r = await response.json();
+      if (!response.ok) throw Error(r.error);
+      await api('input', { id, program, text: r.place + ' ', submit: false });
+    }
+    toast('Added. Write your message and send it.');
+  } catch (e) { toast(e.name === 'TimeoutError' || e.name === 'TypeError' ? 'That didn’t arrive. Try again.' : e.message); }
+}
+function addSheet(id, program) {
+  const choose = button('Photo or file', () => {
+    picker = Object.assign(el('input'), { type: 'file', multiple: true });
+    picker.onchange = () => { const files = [...picker.files].slice(0, 10); if (files.length) bring(files, id, program); };
+    picker.click();
+  }, 'primary');
+  const paste = button('Paste a picture', async () => {
+    try {
+      const files = [];
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find(t => t.startsWith('image/'));
+        if (type) files.push(new File([await item.getType(type)], 'pasted.' + type.slice(6).replace('jpeg', 'jpg'), { type }));
+      }
+      if (files.length) bring(files, id, program); else toast('No picture is copied.');
+    } catch { toast('That can’t be pasted. Use Photo or file.'); }
+  }, 'second');
+  showSheet('Add from this phone', choose, navigator.clipboard?.read && paste, text('Your computer keeps a copy for 30 days.'));
+}
 function consoleView() {
   const current = pane;
   const stamp = epoch;
@@ -936,6 +1061,7 @@ function consoleView() {
       live.classList.add('on');
       live.textContent = data.demo ? 'Demo' : 'Live';
       if (program !== r.program) showProgram(r.program);
+      asText.hidden = !programProvider(r.program) || !about();
       program = r.program;
       enable(!sending);
     } catch (e) {
@@ -984,12 +1110,27 @@ function consoleView() {
   const form = el('form', 'composer', input, insert, submit);
   input.oninput = () => enable(ready);
   form.onsubmit = e => { e.preventDefault(); if (input.value) send({ text: input.value, submit: true }); };
-  controls.push(...buttons, ...more, enter, insert, submit);
+  const add = iconButton('plus', 'Add a photo or file', () => addSheet(current.id, program), 'add');
+  form.prepend(add);
+  input.onpaste = e => {
+    const files = [...e.clipboardData?.files || []];
+    if (files.length && ready) { e.preventDefault(); bring(files, current.id, program); }
+  };
+  controls.push(...buttons, ...more, enter, insert, submit, add);
+  // The same chat as text that fits this phone. A terminal can't move its tables.
+  const about = () => data?.sessions.find(s => s.terminal === current.id && s.id);
+  const asText = iconButton('read', 'Read as text', () => {
+    const s = about();
+    if (!s) return toast('This chat can be read in a minute.');
+    if (chat?.id === s.id && history.state?.depth > 1) { history.back(); return setTimeout(() => chat && !pane && openChat(chat), 60); }
+    openChat(s);
+  });
   const live = el('span', 'live', 'Syncing');
   const pick = button(div('detail-title', div('line', name, icon('down', 15)), el('small', 'line', live, el('span', 'cut', current.folder || paneLabel(current)))), switchTerminal, 'pick-terminal');
+  asText.hidden = true;
   enable(false);
   queueMicrotask(read); // once it is on the page, so that it can be measured
-  return [detailHeader(chat ? 'Chat' : page, named(pick, 'Switch terminal'), iconButton('close', 'Close terminal', () => closeSheet({ ...current, program: program || current.program }))),
+  return [detailHeader(chat ? 'Chat' : page, named(pick, 'Switch terminal'), div('line tight', asText, iconButton('close', 'Close terminal', () => closeSheet({ ...current, program: program || current.program })))),
     screen, div('keyboard', extraKeys, div('keys', ...buttons, expand, enter), form)];
 }
 
@@ -1097,6 +1238,7 @@ function render() {
 // Keep a route in memory while the app is backgrounded. Drop all rendered content,
 // drafts and search results, and check the grant and pane identity again on return.
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) appearance();
   if (document.hidden) {
     const route = data && { page, pane: pane?.id, chat: chat?.id, tool: chat?.tool };
     forget();

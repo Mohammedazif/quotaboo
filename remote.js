@@ -6,7 +6,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const { LATEST, DIRS } = require('./collector.js');
 const { hide } = require('./handoff.js');
-const { ancestors } = require('./platform.js');
+const { ancestors, quote } = require('./platform.js');
 const { terminals } = require('./shared-terminals.js');
 const { continueHere, way } = require('./continue-here.js');
 const { since } = require('./notifications.js');
@@ -114,6 +114,26 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
       return Boolean(readConfig().privacy || snapshot()?.settings?.privacy);
     } catch { return true; } // unreadable settings or a partial reading
   }
+  // A photo or file from the phone. It gets a name of its own here, and the answer is what to type for it in a terminal.
+  const inbox = path.join(DIRS.data, 'from-phone');
+  async function receive(called, bytes) {
+    if (!terminal.available) throw problem('Install tmux on the computer first.');
+    const all = String(called).normalize('NFC').split(/[\\/]/).pop();
+    const ext = (/\.[A-Za-z0-9]{1,8}$/.exec(all) || [''])[0];
+    const stem = all.slice(0, all.length - ext.length).replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'file';
+    await fs.promises.mkdir(inbox, { recursive: true, mode: 0o700 });
+    for (const old of await fs.promises.readdir(inbox)) {
+      const file = path.join(inbox, old);
+      const stat = await fs.promises.lstat(file).catch(() => null);
+      if (stat?.isFile() && Date.now() - stat.mtimeMs > 30 * 864e5) await fs.promises.unlink(file).catch(() => {});
+    }
+    for (let n = 1; ; n++) {
+      const file = path.join(inbox, stem + (n > 1 ? '-' + n : '') + ext);
+      try { await fs.promises.writeFile(file, bytes, { flag: 'wx', mode: 0o600 }); }
+      catch (e) { if (e.code === 'EEXIST' && n < 9999) continue; throw problem('This file can\'t be saved on the computer.'); }
+      return /^[\p{L}\p{M}\p{N}/._-]+$/u.test(file) ? file : quote(file);
+    }
+  }
   function check() {
     if (locked()) throw problem('Paused. Privacy mode is on.');
   }
@@ -204,7 +224,7 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
       throw problem('Unknown action.');
     } finally { reading = false; }
   }
-  return { state, action, locked };
+  return { state, action, receive, locked };
 }
 
 module.exports = { createRemote, dashboard };

@@ -55,7 +55,7 @@
 [hidden] { display: none !important }
 body, p, h1, h2, h3, pre { margin: 0 }
 html, body { height: 100%; overflow: hidden; overscroll-behavior: none }
-body { position: fixed; inset: 0; overflow-wrap: anywhere; letter-spacing: -.15px }
+body { position: fixed; inset: 0; background: var(--bg); overflow-wrap: anywhere; letter-spacing: -.15px }
 #app { height: 100%; display: flex; flex-direction: column }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain }
 button, input, select { color: inherit; font: inherit; letter-spacing: inherit; border: none; min-width: 0; border-radius: 13px; background: none }
@@ -97,6 +97,7 @@ svg { flex: none; display: block }
 .group > .spread .grow + .grow { text-align: right }
 .empty { text-align: center; color: var(--muted); padding: 32px 20px; font-size: 14px }
 .count { color: var(--muted); font-size: 13px; font-weight: 640; background: var(--edge); border-radius: 99px; padding: 3px 8px; letter-spacing: 0 }
+.second { background: var(--tint); min-height: 50px; padding: 0 18px; border-radius: 15px; font-weight: 640 }
 .link { color: var(--accent); font-size: 14px; gap: 1px; padding-inline: 4px }
 .link svg { stroke-width: 2.2 }
 .round, .quiet, .term-shortcut { width: 44px; height: 44px; border-radius: 50%; flex: none }
@@ -238,6 +239,8 @@ nav [aria-current] svg { fill: var(--selected) }
   align-items: center; background: var(--card);
 }
 .detail-head > :last-child { justify-self: end }
+.detail-head:has(.tight) { grid-template-columns: 54px minmax(0,1fr) auto }
+.tight { gap: 0 }
 .detail-head .round { border: none; background: none }
 .detail-title { text-align: center; min-width: 0 }
 .detail-title .line { justify-content: center; gap: 5px }
@@ -255,6 +258,24 @@ nav [aria-current] svg { fill: var(--selected) }
 .message .badge svg { width: 18px; height: 18px }
 .own b { color: var(--muted); margin-right: 8px }
 .bubble { white-space: pre-wrap; background: var(--card); border: 1px solid var(--edge); padding: 13px 16px; max-width: 92%; border-radius: 6px 21px 21px; line-height: 1.56; overflow-wrap: anywhere }
+/* The parts of a reply */
+.written { white-space: normal; max-width: 100%; min-width: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: 11px }
+.written p, .written blockquote, .point > div { white-space: pre-line; margin: 0; min-width: 0 }
+.written h3 { font-size: 16px; margin-top: 5px }
+.written code { font: .88em ui-monospace, "SFMono-Regular", Consolas, monospace; background: var(--tint); border-radius: 5px; padding: 1px 4px }
+.written pre { font: 12.5px/1.5 ui-monospace, "SFMono-Regular", Consolas, monospace; background: var(--tint); border-radius: 12px; padding: 11px 13px; overflow-x: auto; overflow-wrap: normal }
+.written a { color: var(--accent) }
+.written hr { width: 100%; border: none; border-top: 1px solid var(--edge); margin: 2px 0 }
+.written blockquote { border-left: 3px solid var(--edge); padding-left: 11px; color: var(--muted) }
+.point { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px }
+.point.deep { margin-left: 18px }
+.point + .point { margin-top: -5px }
+.wide { overflow-x: auto; overscroll-behavior-x: contain; border: 1px solid var(--edge); border-radius: 12px }
+.wide table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.45 }
+.wide :is(th,td) { text-align: left; vertical-align: top; padding: 9px 11px; min-width: 104px; overflow-wrap: break-word }
+.wide th { background: var(--tint); font-weight: 680 }
+.wide tbody tr + tr td { border-top: 1px solid var(--edge) }
+.wide :is(th,td) + :is(th,td) { border-left: 1px solid var(--edge) }
 .own .bubble { background: #2b5eea; color: white; border: none; border-radius: 21px 6px 21px 21px; max-width: 86% }
 .reply { padding: 14px 18px calc(14px + var(--safe-bottom)); border-top: 1px solid var(--edge); background: var(--card); text-align: center }
 .reply button { width: 100% }
@@ -278,6 +299,7 @@ nav [aria-current] svg { fill: var(--selected) }
 .composer:focus-within { border-color: #769dff }
 .composer input { flex: 1; padding: 8px 0; outline: none; background: none; border-radius: 0 }
 .composer button { flex: none; min-height: 42px; padding: 0 6px; color: var(--accent); font-size: 14px }
+.composer .add { width: 34px; padding: 0; margin-left: -8px; background: none; border: none; color: var(--muted) }
 .composer .primary { width: 42px; border-radius: 12px; color: white; background: #3569fa }
 .center { flex: 1; min-height: 0; overflow-y: auto; display: grid; place-items: center; padding: calc(24px + var(--safe-top)) 24px calc(24px + var(--safe-bottom)); background: radial-gradient(ellipse at 50% 22%,var(--selected),transparent 54%) }
 .welcome { width: min(100%,360px); text-align: center; display: grid; grid-template-columns: minmax(0,1fr); gap: 16px }

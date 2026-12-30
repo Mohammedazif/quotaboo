@@ -7,6 +7,7 @@ const { valid } = require('./push.js');
 
 const assets = new Map(Object.entries({
   '/': ['index.html', 'text/html; charset=utf-8'],
+  '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/fonts/DMSans-Latin.woff2': ['fonts/DMSans-Latin.woff2', 'font/woff2'],
@@ -32,6 +33,19 @@ const basic = {
 };
 const policy = check => "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'" + (check ? ' ' + check : '') + "; img-src 'self'; style-src 'self'; font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const nameOf = agent => /iPhone|iPod/.test(agent) ? 'iPhone' : /iPad/.test(agent) ? 'iPad' : /Android/.test(agent) ? 'Android phone' : /Macintosh/.test(agent) ? 'Mac or iPad' : 'Browser';
+const MOST = 25e6; // bytes of one file from a phone
+async function bytesOf(req) {
+  if (req.headers['content-type'] !== 'application/octet-stream' || req.headers['x-quotaboo'] !== '1') fail(415, 'Expected an app request.');
+  if (Number(req.headers['content-length']) > MOST) fail(413, 'This file is over 25 MB.');
+  let size = 0;
+  const parts = [];
+  for await (const part of req) {
+    if ((size += part.length) > MOST) fail(413, 'This file is over 25 MB.');
+    parts.push(part);
+  }
+  if (!size) fail(400, 'This file is empty.');
+  return Buffer.concat(parts);
+}
 async function read(req) {
   if (req.headers['content-type'] !== 'application/json' || req.headers['x-quotaboo'] !== '1') fail(415, 'Expected an app request.');
   let size = 0;
@@ -48,7 +62,7 @@ async function read(req) {
 }
 
 // check: an address that only answers a phone that trusts this laptop's certificate. setup: starts the steps for that.
-// alerts: { key, added(push) }, when phones can get alerts while they aren't looking.
+// alerts: { key }, when phones can get alerts while they aren't looking.
 function handler({ origin, remote, pair, demo = false, check = null, setup = null, alerts = null }) {
   const site = new URL(origin);
   const secure = site.protocol === 'https:';
@@ -89,6 +103,15 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
       }
       if (req.method !== 'POST' || !/^\/api\/[a-z]+$/.test(req.url)) fail(404, 'Not found.');
       if (req.headers.origin !== origin || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) fail(403, 'Unexpected origin.');
+      if (!demo && req.url === '/api/file') {
+        const allowed = () => { pair.auth(key, true); if (remote.locked()) fail(423, 'Paused. Privacy mode is on.'); };
+        allowed(); // before anything is read
+        let called = 'file';
+        try { called = decodeURIComponent(req.headers['x-name'] || called); } catch { /* another name is fine */ }
+        const bytes = await bytesOf(req);
+        allowed();
+        return send(200, { place: await remote.receive(called, bytes) });
+      }
       const body = await read(req);
       const route = req.url.slice(5);
       if (!demo && (route === 'pair' || route === 'ask')) {
@@ -121,7 +144,6 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         const push = body.push ? valid(body.push) : null;
         if (body.push && !push) fail(400, 'This browser\'s alerts can\'t be used.');
         pair.subscribe(key, push);
-        if (push && body.hello === true) alerts.added(push);
         return send(200, {});
       }
       if (!demo && route === 'home') return send(200, { key: pair.home(key) });

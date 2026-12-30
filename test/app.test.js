@@ -119,6 +119,12 @@ test('app: it has everything of VS Code that the extension uses', () => {
   const missing = [...used].filter(u => !optional.test(u)).filter(u => u.split('.').slice(1).reduce((o, k) => (o === undefined || o === null ? undefined : o[k]), vs) === undefined);
   assert.ok(used.size > 30);
   assert.deepStrictEqual(missing, []);
-  // The app's own version must be the extension's.
-  assert.strictEqual(require('../app/package.json').version, require('../package.json').version);
+});
+
+// The app has more in it than the extension, like phone access, so it counts its versions itself. What both share has the extension's.
+test('app: its version is never behind the extension\'s, and the shared part says the extension\'s', () => {
+  const [app, own] = ['../app/package.json', '../package.json'].map(f => require(f).version);
+  assert.ok(app.localeCompare(own, 'en', { numeric: true }) >= 0, `${app} is older than ${own}`);
+  assert.strictEqual(require('../app/package-lock.json').version, app);
+  assert.strictEqual(/^const APP = '(.+?)';/m.exec(fs.readFileSync(path.join(SOURCE, 'collector.js'), 'utf8'))[1], own);
 });

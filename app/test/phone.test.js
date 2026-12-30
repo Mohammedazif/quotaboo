@@ -32,9 +32,10 @@ const put = (file, text) => fs.writeFileSync(file, text);
 const remote = { locked: () => false, state: async () => ({ host: 'laptop', tools: [] }), action: async route => ({ route }) };
 
 async function begin(more = {}) {
-  const seen = { asked: 0, remembered: null, projects: null };
-  const port = await freePort();
-  const phone = create({ port, wifi: wifi(), findBin: () => '/usr/bin/tmux', projects: () => ['/boat'], createRemote: o => { seen.projects = o.projects; return remote; }, asked: () => { seen.asked++; }, remember: v => { seen.remembered = v; }, ...more });
+  const seen = { asked: 0, projects: null, kept: { ...more.kept }, shown: [] };
+  const port = more.port || await freePort();
+  const phone = create({ port, wifi: wifi(), findBin: () => '/usr/bin/tmux', projects: () => ['/boat'], createRemote: o => { seen.projects = o.projects; return remote; }, asked: () => { seen.asked++; }, show: s => seen.shown.push(s),
+    store: { get: k => seen.kept[k] && JSON.parse(seen.kept[k]), set: (k, v) => { seen.kept[k] = JSON.stringify(v); } }, ...more });
   const call = (route, body = {}, cookie = '') => new Promise((ok, no) => {
     const origin = `https://${HOST}:${port}`;
     const req = https.request(`${origin}/api/${route}`, { method: 'POST', ca: fs.readFileSync(cert), agent: false, headers: { origin, cookie, 'content-type': 'application/json', 'x-quotaboo': '1' } }, res => {
@@ -77,7 +78,7 @@ test('phone: a new phone gets the certificate, connects with the number, and lea
   phone.act({ do: 'connect' });
   await assert.rejects(fetch(url)); // the setup page is gone
   const { invite } = phone.state();
-  assert.match(invite.pin, /^\d{5} \d{5}$/);
+  assert.match(invite.pin, /^\d{3} \d{3}$/);
   assert.ok(invite.qr.size > 20 && invite.qr.shape.startsWith('M'));
   const asked = await call('pair', { code: invite.pin.replace(' ', '') });
   assert.strictEqual(seen.asked, 1);
@@ -89,8 +90,29 @@ test('phone: a new phone gets the certificate, connects with the number, and lea
   phone.act({ do: 'control', id: '000' }); // another number changes nothing
   assert.strictEqual(phone.phones(), 0);
   phone.act({ do: 'control', id: asked.body.waiting });
-  assert.deepStrictEqual([phone.phones(), phone.state().step, seen.remembered], [1, 'done', true]);
+  assert.deepStrictEqual([phone.phones(), phone.state().step, phone.state().phones[0].control], [1, 'done', true]);
   assert.deepStrictEqual((await call('screen', {}, asked.cookie)).body, { route: 'screen' });
+  phone.act({ do: 'access', id: asked.body.waiting, role: 'view' });
+  assert.strictEqual((await call('screen', {}, asked.cookie)).status, 403);
+
+  // Off is a pause: the phone is let in again, without a code, also after a restart.
+  phone.act({ do: 'stop' });
+  assert.deepStrictEqual([phone.on(), phone.state().on], [false, false]);
+  await assert.rejects(call('state', {}, asked.cookie));
+  phone.act({ do: 'start' });
+  await until(() => phone.state().on);
+  assert.strictEqual(phone.state().step, 'done');
+  assert.strictEqual((await call('state', {}, asked.cookie)).status, 200);
+  phone.stop();
+  const next = await begin({ kept: seen.kept, port });
+  t.after(() => next.phone.stop());
+  next.phone.restore();
+  await until(() => next.phone.state().on);
+  assert.strictEqual((await call('state', {}, asked.cookie)).body.control, false);
+  next.phone.stop();
+  phone.act({ do: 'start' });
+  await until(() => phone.state().on);
+
   phone.act({ do: 'remove', id: asked.body.waiting });
   assert.strictEqual((await call('state', {}, asked.cookie)).status, 401);
   assert.ok(phone.state().invite); // ready for the next one
@@ -100,7 +122,7 @@ test('phone: a new phone gets the certificate, connects with the number, and lea
 });
 
 test('phone: "Only the dashboard" can\'t reach terminals or chats, and a refused phone gets nothing', { skip: noOpenssl }, async t => {
-  const { phone, call } = await begin({ known: true });
+  const { phone, call } = await begin({ kept: { phoneTrusted: 'true' } });
   t.after(() => { phone.watch(false); phone.stop(); });
   phone.watch(true);
   phone.act({ do: 'start' });
@@ -116,25 +138,28 @@ test('phone: "Only the dashboard" can\'t reach terminals or chats, and a refused
 });
 
 test('phone: no code is made while nobody looks', { skip: noOpenssl }, async t => {
-  const { phone } = await begin({ known: true });
+  const { phone } = await begin({ kept: { phoneTrusted: 'true' } });
   t.after(() => { phone.watch(false); phone.stop(); });
   phone.act({ do: 'start' });
-  await until(() => phone.on());
+  await until(() => phone.state().on);
   assert.strictEqual(phone.state().invite, null);
   phone.watch(true);
   assert.ok(phone.state().invite);
 });
 
-test('phone: another network turns it off and says why', { skip: noOpenssl }, async t => {
+test('phone: without its network it waits, and goes on by itself', { skip: noOpenssl }, async t => {
   const card = wifi();
-  const { phone } = await begin({ known: true, wifi: card });
+  const { phone } = await begin({ kept: { phoneTrusted: 'true' }, wifi: card });
   t.after(() => phone.stop());
   phone.act({ do: 'start' });
-  await until(() => phone.on());
-  card.here = false;
+  await until(() => phone.state().on);
+  Object.assign(card, { addresses: () => [], address() { throw new Error('none'); } });
   phone.look();
-  assert.strictEqual(phone.on(), false);
-  assert.match(phone.state().problem.text, /network changed/);
+  assert.deepStrictEqual([phone.on(), phone.state().on, phone.state().problem.waiting], [true, false, true]);
+  Object.assign(card, { addresses: () => [{ ip: HOST, name: 'wlan0', usual: true }], address: () => HOST });
+  phone.act({ do: 'start' }); // or five seconds later by itself
+  await until(() => phone.state().on);
+  assert.strictEqual(phone.state().problem, null);
 });
 
 test('phone: what stops it is said in words, with what to do', { skip: noOpenssl }, async t => {
@@ -151,6 +176,7 @@ test('phone: what stops it is said in words, with what to do', { skip: noOpenssl
   assert.match(several.phone.state().problem.text, /chosen/);
 
   const none = await begin({ wifi: wifi({ addresses: () => [], address() { throw new Error('none'); } }) });
+  t.after(() => none.phone.stop());
   none.phone.act({ do: 'start' });
   assert.match(none.phone.state().problem.text, /home network/);
 
@@ -168,4 +194,79 @@ test('phone: the window can only ask for what it has buttons for', async () => {
   const { phone } = await begin();
   for (const m of [null, 'start', { do: 'constructor' }, { do: '__proto__' }, { do: 'control', id: '1' }, { do: 'prepare' }, { do: 'connect' }, { do: 'done' }]) phone.act(m);
   assert.strictEqual(phone.on(), false);
+});
+
+test('phone: only a phone that trusts the certificate gets on from the setup', { skip: noOpenssl }, async t => {
+  const card = wifi({ paths: () => ({ cert, key, check: { cert, key } }) });
+  const { phone, call, port } = await begin({ wifi: card });
+  t.after(() => { phone.watch(false); phone.stop(); });
+  phone.watch(true);
+  phone.act({ do: 'start' });
+  const { url } = await until(() => phone.state().setup);
+  const page = await (await fetch(url)).text();
+  const check = /fetch\("(https:[^"]+)"/.exec(page)[1];
+  assert.strictEqual(new URL(check).port, String(port + 2));
+  const ask = (to, options) => new Promise((ok, no) => https.get(to, { agent: false, ...options }, res => { let text = ''; res.on('data', d => { text += d; }).on('end', () => ok(text)); }).on('error', no));
+  const steps = () => { const { seen, loaded, refused } = phone.state().setup; return [seen, loaded, Boolean(refused)]; };
+  await assert.rejects(ask(check, {})); // it doesn't trust this computer
+  assert.deepStrictEqual(steps(), [true, false, false]); // it can't yet
+  await (await fetch(new URL('QuotaBoo.cer', url))).arrayBuffer();
+  await assert.rejects(ask(check, {}));
+  await until(() => steps()[2]); // the window says which step is missing
+  assert.strictEqual(phone.state().step, 'prepare');
+  await ask(new URL('/other', check).href, { ca: fs.readFileSync(cert) });
+  assert.strictEqual(phone.state().step, 'prepare');
+  const link = await ask(check, { ca: fs.readFileSync(cert) }); // where the phone goes on, so one scan is enough
+  assert.ok(link.startsWith(`https://${HOST}:${port}/#pair=`) && !page.includes('#pair='));
+  assert.strictEqual(await ask(check, { ca: fs.readFileSync(cert) }), link); // asking again doesn't use up a code
+  assert.deepStrictEqual([phone.state().step, Boolean(phone.state().invite)], ['connect', true]);
+  assert.strictEqual((await fetch(url)).status, 200); // the phone may still look at the page
+
+  // A phone that got in past Safari's warning is led back to the setup, and stays connected.
+  const { cookie, body } = await call('pair', { code: link.split('=')[1] });
+  assert.strictEqual(phone.state().waiting, body.waiting);
+  phone.act({ do: 'control', id: body.waiting });
+  const again = (await call('setup', {}, cookie)).body.url;
+  assert.strictEqual(phone.state().step, 'prepare');
+  assert.strictEqual(await ask(/fetch\("(https:[^"]+)"/.exec(await (await fetch(again)).text())[1], { ca: fs.readFileSync(cert) }), `https://${HOST}:${port}/`);
+  assert.strictEqual(phone.state().step, 'done');
+});
+
+test('phone: the certificate is optional, and each kind of phone gets its own steps', { skip: noOpenssl }, async t => {
+  const { phone, call, port } = await begin({ wifi: wifi({ paths: () => ({ cert, key, check: { cert, key } }) }) });
+  t.after(() => { phone.watch(false); phone.stop(); });
+  phone.watch(true);
+  phone.act({ do: 'start' });
+  const { url } = await until(() => phone.state().setup);
+  assert.strictEqual(phone.state().setup.kind, null);
+  const as = async agent => (await fetch(url, { headers: { 'user-agent': agent } })).text();
+  const android = await as('Mozilla/5.0 (Linux; Android 16; Pixel 10) Chrome/143.0 Mobile Safari/537.36');
+  assert.ok(/Install anyway/.test(android) && !/Certificate Trust Settings|Safari/.test(android));
+  assert.strictEqual(phone.state().setup.kind, 'android');
+  const apple = await as('Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) Safari/604.1');
+  assert.ok(/Certificate Trust Settings/.test(apple) && !/Install anyway|Chrome/.test(apple));
+  assert.strictEqual(phone.state().setup.kind, 'apple');
+  // Without it, the phone goes to the app itself, and no code is in that address. The window shows the number to type.
+  const on = await fetch(new URL('connect', url), { redirect: 'manual' });
+  assert.deepStrictEqual([on.status, on.headers.get('location')], [302, `https://${HOST}:${port}/`]);
+  const now = phone.state();
+  assert.deepStrictEqual([now.step, now.trusted, now.setup], ['connect', false, null]);
+  const { body } = await call('pair', { code: now.invite.pin.replace(' ', '') });
+  assert.strictEqual(phone.state().waiting, body.waiting);
+});
+
+test('phone: the window lists the shared terminals, opens one here and closes one', { skip: noOpenssl }, async t => {
+  let list = [{ id: 'a', program: 'claude', folder: 'boat', session: '4', pid: 1, tty: '/dev/pts/9' }];
+  const closed = [];
+  const { phone, seen } = await begin({ shared: { available: true, list: async () => list, close: async x => { closed.push(x.id); list = []; } } });
+  t.after(() => phone.watch(false));
+  phone.watch(true);
+  await until(() => phone.state().terminals.open.length);
+  assert.deepStrictEqual(phone.state().terminals.open, [{ id: 'a', program: 'claude', folder: 'boat' }]);
+  phone.act({ do: 'show', id: 'b' });
+  phone.act({ do: 'show', id: 'a' });
+  assert.deepStrictEqual(seen.shown, ['4']);
+  phone.act({ do: 'close', id: 'a' });
+  await until(() => !phone.state().terminals.open.length);
+  assert.deepStrictEqual(closed, ['a']);
 });

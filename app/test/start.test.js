@@ -25,7 +25,7 @@ test('the app opens the dashboard, asks its questions, and stays in the tray', {
   put(`${root}/data/state-9.json`, JSON.stringify({ version: 9, files: {}, peaks: { claude: Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map(n => [end - n * 7 * 864e5, 30 + n])) } }));
   put(`${root}/claude/sessions/1.json`, JSON.stringify({ pid: process.pid, sessionId: '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10', cwd: project, name: 'Boat', status: 'idle', updatedAt: Date.now() }));
   if (linux) for (const [name, does] of [['claude', 'exit 0'], ['x-terminal-emulator', `echo "$@" > "${root}/opened"`]]) { put(`${root}/bin/${name}`, `#!/bin/sh\n${does}\n`); fs.chmodSync(`${root}/bin/${name}`, 0o755); }
-  const env = envOf(root, { QUOTABOO_SILENT: '1', QUOTABOO_APP_DIR: path.join(root, 'app'), TERM: 'dumb', XDG_CONFIG_HOME: path.join(root, 'config'), QUOTABOO_PHONE_PORT: String(await freePort()) });
+  const env = envOf(root, { QUOTABOO_SILENT: '1', QUOTABOO_APP_DIR: path.join(root, 'app'), TERM: 'dumb', XDG_CONFIG_HOME: path.join(root, 'config'), QUOTABOO_PHONE_PORT: String(await freePort()), TMUX_TMPDIR: root }); // never the shared terminals of this computer
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawn(require('electron'), [path.join(__dirname, 'inside.js'), ...(process.env.QUOTABOO_APP_ARGS || '').split(' ').filter(Boolean)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '', said = '';
@@ -43,7 +43,7 @@ test('the app opens the dashboard, asks its questions, and stays in the tray', {
   assert.deepStrictEqual(steps.export, { wrong: 'Use at least 10 characters', toast: 'Exported 1 chat', opened: ['out.tar.gz'] });
   assert.deepStrictEqual(steps.monitor, { left: true, top: true });
   if (process.platform !== 'darwin') assert.deepStrictEqual(steps.popup, { left: true, fits: true, closed: true });
-  assert.deepStrictEqual(steps.phone, { left: 30, control: true, chat: { ask: 'Paint the boat', reply: 'Done.' }, gone: true, wide: [], errors: [] });
+  assert.deepStrictEqual(steps.phone, { left: 30, control: true, chat: { ask: 'Paint the boat', reply: 'Done.' }, alive: true, stayed: true, next: false, windows: 1, fits: [true, true], gone: true, wide: [], errors: [] });
   if (linux) assert.deepStrictEqual(steps.continued, [true, true]);
   assert.deepStrictEqual(steps.escape, [1, 0]);
   assert.strictEqual(steps['not saved'], true);

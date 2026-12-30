@@ -1,10 +1,13 @@
 {
-  "name": "QuotaBoo Remote",
+  "name": "QuotaBoo",
   "short_name": "QuotaBoo",
-  "start_url": "/",
+  "id": "/",
   "scope": "/",
   "display": "standalone",
   "theme_color": "#f5f6fa",
   "background_color": "#f5f6fa",
-  "icons": [{ "src": "/logo.png", "sizes": "256x256", "type": "image/png" }]
+  "icons": [
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
 }

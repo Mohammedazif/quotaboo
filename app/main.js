@@ -1,7 +1,7 @@
 'use strict';
 // QuotaBoo in its own window. The dashboard, readings, alerts and backups are the extension's own files, started here with
 // vscode.js in place of VS Code. This file adds what only an app has: windows, dialogs, the tray icon and the menu.
-const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, net, protocol, screen, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, protocol, screen, session, shell } = require('electron');
 const { EventEmitter } = require('events');
 const { execFile, spawn } = require('child_process');
 const { pathToFileURL } = require('url');
@@ -73,18 +73,18 @@ let small = null;
 const pages = new Map(); // id of its webContents -> { html, page }
 const icon = nativeImage.createFromPath(path.join(CORE, 'media', 'logo.png'));
 
-function newWindow({ type, title, main, ...options }) {
-  const about = encodeURIComponent(JSON.stringify({ type, main: Boolean(main) }));
-  const win = new BrowserWindow({
-    title, icon, show: false, autoHideMenuBar: true, ...options,
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false, additionalArguments: [`--quotaboo-page=${about}`] },
-  });
-  const web = win.webContents;
-  // The pages are the app's own. Links open in the browser, and nothing else is ever loaded in these windows.
+// main: the dashboard. asks: this page can show the questions.
+const preferences = about => ({ preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false, additionalArguments: [`--quotaboo-page=${encodeURIComponent(JSON.stringify(about))}`] });
+// The pages are the app's own. Links open in the browser, and nothing else is ever loaded in them.
+function stayInside(web) {
   const outside = url => { if (/^https:\/\//.test(url)) shell.openExternal(url); };
   web.setWindowOpenHandler(({ url }) => { outside(url); return { action: 'deny' }; });
   web.on('will-navigate', (e, url) => { e.preventDefault(); outside(url); });
   web.on('will-attach-webview', e => e.preventDefault());
+}
+function newWindow({ type, title, main, ...options }) {
+  const win = new BrowserWindow({ title, icon, show: false, autoHideMenuBar: true, ...options, webPreferences: preferences({ type, main: Boolean(main), asks: Boolean(main) }) });
+  stayInside(win.webContents);
   win.on('page-title-updated', e => e.preventDefault()); // a window keeps the title it was given
   return win;
 }
@@ -146,16 +146,23 @@ function serve(request) {
   return refuse();
 }
 
-// ---- Questions, shown in the main window by preload.js
+// ---- Questions, shown in the main window by preload.js. The phone's page lies over the dashboard there, so both show them.
 
-let ready = false; // the main window can show them
+let ready = false; // the dashboard can show them
 let last = 0;
 const asked = new Map(); // id -> { q, on }
 const notices = new Set();
 const texts = new Set(); // windows with notes
-ipcMain.on('dialogs-ready', e => { if (!mainPage || e.sender !== mainPage.win.webContents) return; ready = true; for (const [id, { q }] of asked) mainPage.tell('ask', { id, ...q }); });
+const askers = () => [ready && mainPage, phonePage?.ready && phonePage].filter(Boolean);
+const tellAll = (what, m) => { for (const p of askers()) p.tell(what, m); };
+ipcMain.on('dialogs-ready', e => {
+  const page = pages.get(e.sender.id)?.page;
+  if (!page || (page !== mainPage && page !== phonePage)) return;
+  if (page === mainPage) ready = true; else page.ready = true;
+  for (const [id, { q }] of asked) page.tell('ask', { id, ...q });
+});
 ipcMain.handle('answer', (e, { id, event, value }) => {
-  const a = mainPage && e.sender === mainPage.win.webContents && asked.get(id);
+  const a = askers().includes(pages.get(e.sender.id)?.page) && asked.get(id);
   return a ? a.on(event, value) : null;
 });
 
@@ -173,8 +180,8 @@ function put(q, on) {
       n.show();
     }
   }
-  if (ready) mainPage.tell('ask', { id, ...q });
-  return { close() { if (asked.delete(id) && ready) mainPage.tell('end', id); }, update(now) { const a = asked.get(id); if (!a) return; Object.assign(a.q, now); if (ready) mainPage.tell('update', { id, ...now }); } };
+  tellAll('ask', { id, ...q });
+  return { close() { if (asked.delete(id)) tellAll('end', id); }, update(now) { const a = asked.get(id); if (!a) return; Object.assign(a.q, now); tellAll('update', { id, ...now }); } };
 }
 const ask = (q, check = () => null) => new Promise(done => {
   const open = put(q, async (event, value) => {
@@ -249,30 +256,65 @@ function togglePopup() {
 // ---- Phone access, see phone.js
 
 let phonePage = null;
+const sharedTerminals = require(path.join(CORE, 'shared-terminals.js'));
 const phone = phoneAccess.create({
-  createRemote: options => require(path.join(CORE, 'remote.js')).createRemote(options),
+  createRemote: options => require(path.join(CORE, 'remote.js')).createRemote({ ...options,
+    save: (key, value) => mainPage.emit('message', { set: key, value }) }), // like the dashboard's own switch, so it shows there at once
   projects: () => {
     const used = ((readJson(path.join(DATA_DIR, 'latest-3.json')) || {}).folders || []).map(f => f.path)
       .filter(f => typeof f === 'string' && path.isAbsolute(f) && path.resolve(f) !== path.resolve(os.tmpdir()) && fs.existsSync(f));
     return [...new Set([...used.slice(0, 12), os.homedir()])];
   },
   ...(process.env.QUOTABOO_PHONE_PORT ? { port: Number(process.env.QUOTABOO_PHONE_PORT) } : {}), // for tests
-  findBin, known: state.phoneKnown === true, remember: v => remember('phoneKnown', v),
+  shared: sharedTerminals.terminals({ projects: [] }),
+  show: session => openTerminal(os.homedir(), sharedTerminals.attach(findBin('tmux'), session), e => vscode.window.showErrorMessage(`QuotaBoo: ${e.message}`)),
+  findBin, store: { get: k => state[k], set: remember },
   changed() { if (phonePage) phonePage.send(phone.state()); status(); },
   asked: () => phoneWindow(), // it comes to the front with the question
 });
+// Its page lies over the dashboard, in the same window. The dashboard stays as it was underneath.
 function phoneWindow() {
-  if (phonePage) { phonePage.show(); return; }
-  const page = phonePage = newPage({ type: 'quotaboo.phone', title: 'QuotaBoo on your phone', size: { width: 540, height: 780 } });
-  page.on('closed', () => { phonePage = null; phone.watch(false); });
+  if (!mainPage) { Promise.resolve(command('open')()).then(() => { if (mainPage) phoneWindow(); }); return; }
+  mainPage.show();
+  if (phonePage) { phonePage.view.webContents.focus(); return; }
+  const { win } = mainPage;
+  const view = new WebContentsView({ webPreferences: preferences({ type: 'quotaboo.phone', main: false, asks: true }) });
+  const web = view.webContents;
+  const { id } = web;
+  stayInside(web);
+  const page = phonePage = new EventEmitter();
+  const tell = (what, m) => { if (!web.isDestroyed()) web.send(what, m); };
+  const fit = () => { const { width, height } = win.contentView.getBounds(); view.setBounds({ x: 0, y: 0, width, height }); };
+  const watch = () => phone.watch(phonePage === page && win.isVisible()); // codes are only made while somebody can see them
+  const close = () => {
+    if (phonePage !== page) return;
+    phonePage = null;
+    pages.delete(id);
+    watch();
+    win.off('show', watch).off('hide', watch);
+    win.contentView.off('bounds-changed', fit);
+    win.contentView.removeChildView(view);
+    win.webContents.focus();
+    web.close();
+  };
+  Object.assign(page, { view, ready: false, tell, send: m => tell('page', m) });
   page.on('message', m => {
     if (!m) return;
-    if (m.do === 'ready') { phone.watch(true); page.send(phone.state()); }
+    if (m.do === 'ready') { watch(); page.send(phone.state()); }
+    else if (m.do === 'back') close();
     else if (m.do === 'copy') clipboard.writeText(String(m.text));
     else if (m.do === 'terminal') command('sharedTerminal')();
     else phone.act(m);
   });
-  page.load(phoneAccess.html(ORIGIN));
+  web.on('render-process-gone', () => { if (!quitting) close(); });
+  win.on('show', watch).on('hide', watch);
+  win.contentView.on('bounds-changed', fit);
+  view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#1f1f1f' : '#ffffff');
+  fit();
+  win.contentView.addChildView(view);
+  web.focus();
+  pages.set(id, { page, html: phoneAccess.html(ORIGIN) });
+  web.loadURL(`${ORIGIN}/page/${id}`).catch(() => {});
 }
 
 // ---- Tray and menu
@@ -400,7 +442,9 @@ process.on('uncaughtException', e => {
 
 async function start() {
   const scripts = { '/card.js': card.SCRIPT, '/text.js': TEXT_JS, '/phone.js': fs.readFileSync(path.join(__dirname, 'phone-view.js'), 'utf8') };
+  const phoneStyle = fs.readFileSync(path.join(__dirname, 'phone.css'), 'utf8');
   protocol.handle('quotaboo', request => {
+    if (new URL(request.url).pathname === '/phone.css') return new Response(phoneStyle, { headers: { 'content-type': 'text/css' } });
     const own = scripts[new URL(request.url).pathname];
     return own ? new Response(own, { headers: { 'content-type': 'text/javascript' } }) : serve(request);
   });
@@ -413,6 +457,7 @@ async function start() {
   await shellPath();
   require(path.join(CORE, 'extension.js')).activate(context);
   await vscode.commands.executeCommand('quotaboo.open');
+  phone.restore();
 }
 
 leaveAppImage();

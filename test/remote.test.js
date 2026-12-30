@@ -23,11 +23,11 @@ function stub() {
   const mock = { program: 'claude', pid: process.pid, calls };
   mock.terminal = terminals({ projects: [project], bin: 'tmux',
     execute: async (bin, args, input) => {
-      if (bin !== 'tmux') return ' pts/1 S+ excluded\n pts/3 S+ bash\n';
+      assert.equal(bin, 'tmux');
       assert.deepEqual(args.slice(0, 2), ['-L', 'quotaboo']);
       calls.push({ args, input });
       const cmd = args[2];
-      if (cmd === 'list-panes' || cmd === 'new-session') return '7878 $1 @2 %3 ' + mock.pid + ' /dev/pts/1 ' + mock.program + '\n';
+      if (cmd === 'list-panes' || cmd === 'new-session') return '7878 $1 @2 %3 ' + mock.pid + ' /dev/pts/1 ' + (mock.chat || '-') + ' ' + mock.program + '\n';
       if (cmd === 'capture-pane') return 'Run npm test?\n\n';
       return '';
     } });
@@ -50,7 +50,6 @@ test('remote view has usage and reset percentages, no raw metadata or chat ident
   assert.equal(p.target, '%3');
   if (linux) {
     assert.equal(control.sessions[0].terminal, p.id);
-    assert.deepEqual(control.terminal.local, [{ tty: 'pts/3', program: 'bash' }]);
   }
 });
 
@@ -139,4 +138,108 @@ test('real tmux can create, read and type in an isolated server', { skip: !linux
     await wait();
   }
   assert.fail('Expected output from the isolated shared terminal');
+});
+
+test('an AI that is off on the laptop is off on the phone, and the phone can change it', async () => {
+  const use = n => ({ today: { input: n }, d7: { input: n }, d30: { input: n } });
+  const boat = root + '/boat';
+  put(latest, JSON.stringify({ ...reading, tools: { claude: { name: 'Claude', own: 'Claude', ...use(5) }, grok: { name: 'Grok', own: 'Grok', ...use(7) }, codex: { name: 'Codex', own: 'Codex', installed: false } },
+    folders: [{ name: 'boat', path: boat, tools: ['claude', 'grok'], ...use(12), by: { claude: use(5), grok: use(7) } }, { name: 'shed', path: root, tools: ['grok'], ...use(7), by: { grok: use(7) } }],
+    sessions: [{ id: logId, tool: 'claude', name: 'One' }, { id: 'b', tool: 'grok', name: 'Two' }], storage: { tools: { claude: { total: 1 }, grok: { total: 2 } } } }));
+  put(config, '{"showGrok":false,"showSpend":true}');
+  const r = createRemote({ terminal: stub().terminal });
+  const off = await r.state(false);
+  assert.deepEqual(off.ais, [{ id: 'claude', name: 'Claude', on: true }, { id: 'grok', name: 'Grok', on: false }]);
+  assert.deepEqual([off.tools.map(t => t.id), off.sessions.map(s => s.name), off.storage.map(s => s.id)], [['claude'], ['One'], ['claude']]);
+  assert.deepEqual(off.folders.map(f => [f.name, f.tools, f.today]), [['boat', ['claude'], 5]]);
+  await r.action('show', { id: 'grok', on: true }, noCheck);
+  assert.deepEqual((await r.state(false)).tools.map(t => t.id), ['claude', 'grok']);
+  assert.deepEqual(JSON.parse(require('fs').readFileSync(config, 'utf8')), { showGrok: true, showSpend: true });
+  for (const bad of [{ id: 'privacy', on: false }, { id: '__proto__', on: true }, { id: 'claude', on: 'x' }]) await assert.rejects(r.action('show', bad, noCheck), /Choose an AI/);
+  put(config, '{}');
+  put(latest, JSON.stringify(reading));
+});
+
+test('a phone closes only the terminal and program it shows', async () => {
+  const mock = stub();
+  const r = createRemote({ terminal: mock.terminal });
+  const [{ id }] = await mock.terminal.list();
+  await assert.rejects(r.action('close', { id, program: 'bash' }, noCheck), /Another program/);
+  await assert.rejects(r.action('close', { id: '%3', program: 'claude' }, noCheck), /closed/);
+  assert.ok(!mock.calls.some(c => c.args.includes('kill-pane')));
+  await r.action('close', { id, program: 'claude' }, noCheck);
+  assert.deepEqual(mock.calls.at(-1).args.slice(2), ['kill-pane', '-t', '%3']);
+});
+
+test('a chat that was opened in a shared terminal is found there again, until its AI ends', { skip: !linux }, async () => {
+  const mock = stub();
+  put(latest, JSON.stringify({ ...reading, sessions: [{ id: logId, tool: 'codex', name: 'Boat', path: project, host: 1 }] }));
+  const r = createRemote({ terminal: mock.terminal });
+  mock.program = 'codex';
+  const go = async () => { const [s] = (await r.state(true)).sessions; return [Boolean(s.terminal), s.go]; };
+  assert.deepEqual(await go(), [false, 'copy']); // a side panel has it
+  mock.chat = 'codex:' + logId;
+  assert.deepEqual(await go(), [true, undefined]);
+  assert.equal((await r.action('continue', { tool: 'codex', id: logId }, noCheck)).id, (await mock.terminal.list())[0].id);
+  mock.program = 'bash';
+  assert.deepEqual(await go(), [false, 'copy']);
+  await assert.rejects(r.action('continue', { tool: 'codex', id: 'other-chat-id' }, noCheck), /Choose an open chat/);
+  put(latest, JSON.stringify(reading));
+});
+
+test('a chat moves from its own terminal to a shared one, and says so in the old one', { skip: !linux || !require('../platform.js').findBin('tmux') }, async t => {
+  const fs = require('fs');
+  const { execFile } = require('child_process');
+  const { continueHere, way } = require('../continue-here.js');
+  const { alive } = require('../platform.js');
+  const tmux = socket => (bin, args, input) => new Promise((resolve, reject) => {
+    const child = execFile(bin, ['-S', root + '/' + socket, '-f', '/dev/null', ...args.slice(2)], { timeout: 4000, env: { ...process.env, TMUX: '', SHELL: '/bin/sh' } },
+      (err, out, stderr) => err ? reject(Object.assign(err, { stderr })) : resolve(out));
+    child.stdin.on('error', () => {}).end(input);
+  });
+  const bin = require('../platform.js').findBin('tmux');
+  const until = async look => { for (let n = 0; n < 60; n++) { const r = await look(); if (r) return r; await new Promise(ok => setTimeout(ok, 100)); } assert.fail('Waited too long'); };
+  const fake = root + '/bin/claude';
+  put(fake, '#!/bin/sh\necho "chat $*"\nwhile :; do sleep 0.1; done\n');
+  fs.chmodSync(fake, 0o755);
+  const own = terminals({ projects: [root], execute: tmux('old.sock'), bin }), shared = terminals({ projects: [root], execute: tmux('new.sock'), bin });
+  t.after(() => Promise.all([own, shared].map((_, i) => tmux(['old.sock', 'new.sock'][i])(bin, ['-L', 'quotaboo', 'kill-server']).catch(() => {}))));
+
+  const old = await own.open(root, noCheck);
+  await own.start(old, `'${fake}' --resume ${logId}`, '');
+  const pid = await until(async () => Number((fs.readFileSync(`/proc/${old.pid}/task/${old.pid}/children`, 'utf8').trim().split(' ').find(p => p && /^claude/.test(fs.readFileSync(`/proc/${p}/comm`, 'utf8'))))));
+  const s = { tool: 'claude', id: logId, path: root, pid };
+  assert.equal(way(s), 'move');
+  assert.equal(way({ tool: 'claude', pid: 1 }), 'copy');
+  assert.equal(way({ tool: 'antigravity', pid: 1 }), undefined);
+  const note = status => put(`${root}/claude/sessions/${pid}.json`, JSON.stringify({ pid, sessionId: logId, status }));
+  const move = more => continueHere({ s, open: true, bin: fake, terminal: shared, check: noCheck, ask: async () => false, ...more });
+
+  // It stays where it is while it works, when another chat is open there, or when the phone was removed meanwhile.
+  note('busy');
+  await assert.rejects(move(), /working now/);
+  note('idle');
+  await assert.rejects(move({ s: { ...s, id: 'another-chat' } }), /Another chat/);
+  let asked = 0;
+  await assert.rejects(move({ check: () => { if (++asked === 2) throw Error('removed'); } }), /removed/);
+  assert.ok(alive(pid));
+  assert.equal((await shared.list()).length, 0);
+
+  const requests = [];
+  const { id } = await move({ ask: async r => { requests.push(r); return false; } });
+  assert.ok(!alive(pid));
+  const [pane] = await shared.list();
+  assert.equal(pane.id, id);
+  assert.equal(pane.chat, 'claude:' + logId);
+  assert.ok(requests[0].pids.includes(old.pid) && requests[0].attach === pane.session);
+  await until(async () => (await shared.screen(id)).text.includes(`chat --resume ${logId}`));
+  await until(async () => (await own.screen(old.id)).text.replace(/\n/g, '').includes(`tmux -L quotaboo attach-session -t '$${pane.session}'`));
+  fs.rmSync(`${root}/claude/sessions/${pid}.json`);
+
+  // One that is closed just opens, and one in a side panel becomes a copy.
+  const again = await move({ open: false });
+  await until(async () => (await shared.screen(again.id)).text.includes('chat --resume'));
+  const copy = await move({ s: { ...s, pid: 1 } });
+  await until(async () => (await shared.screen(copy.id)).text.replace(/\n/g, '').includes('--fork-session'));
+  assert.equal((await shared.list()).find(p => p.id === copy.id).chat, undefined);
 });

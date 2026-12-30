@@ -22,6 +22,12 @@ for theme in light dark; do
   render "$tmp/$theme.svg" 64 "media/logo-$theme.png"
 done
 
+# Linux looks for the app's icon in folders of these sizes only. A single big one is never found.
+if [ -d app ]; then
+  mkdir -p app/icons
+  for size in 16 24 32 48 64 128 256 512; do render media/logo.svg "$size" "app/icons/${size}x${size}.png"; done
+fi
+
 if [[ ${1:-} != --app-only ]]; then
   render media/logo.svg 1024 logo-options/5-buddy-transparent.png
   render "$tmp/light.svg" 1024 logo-options/5-buddy-light.png

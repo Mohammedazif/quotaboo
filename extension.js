@@ -1111,6 +1111,16 @@ function activate(context) {
       if (r.goOn === 'claude') await typeContinue(terminal); // the window that asked does it for Codex
       return 'opened';
     }
+    // A phone carries on with the chat that ran in this terminal. Now it shows the shared one, so the chat is here too.
+    if (r.attach !== undefined) {
+      const bin = terminal && /^\d+$/.test(r.attach) && findBin('tmux');
+      const shell = bin && await terminal.processId;
+      for (let i = 0; bin && i < 10; i++) {
+        if (idle([shell]).length) { terminal.sendText(require('./shared-terminals.js').attach(bin, r.attach)); return 'opened'; }
+        await new Promise(ok => setTimeout(ok, 100));
+      }
+      return 'no';
+    }
     if (r.compact && terminal) { typeCompact(terminal); return 'opened'; }
     if (r.compact || !(terminal || r.pids.includes(process.pid))) return 'no';
     const bin = data && data.tools[r.to] && data.tools[r.to].bin;

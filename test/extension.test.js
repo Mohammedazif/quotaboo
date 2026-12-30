@@ -1317,6 +1317,23 @@ test('limit: a side panel is opened, another window types itself, and a terminal
   assert.deepStrictEqual(w.terminals[0].sent, TYPED);
 });
 
+test('phone: a terminal whose chat moved shows the shared one, but only when nothing else runs in it', { skip: !linux || !require('../platform.js').findBin('tmux') }, async t => {
+  const far = home('attach-far');
+  const shell = require('child_process').spawn('sleep', ['60']);
+  t.after(() => shell.kill());
+  const w = start(far.dir, { terminals: [shell.pid, process.ppid] });
+  await w.open();
+  const { openInWindow } = require('../handoff.js');
+  assert.strictEqual(await openInWindow({ pids: [shell.pid], attach: '7' }), true);
+  assert.strictEqual(w.terminals[0].sent.length, 1);
+  assert.match(String(w.terminals[0].sent[0]), /tmux' -L quotaboo attach-session -t '\$7'/);
+  assert.strictEqual(await openInWindow({ pids: [process.ppid], attach: '7' }), false); // this test runs in that one
+  for (const attach of ['7; ls', '', '-1', null]) assert.strictEqual(await openInWindow({ pids: [shell.pid], attach }), false);
+  assert.deepStrictEqual([w.terminals[0].sent.length, w.terminals[1].sent.length], [1, 0]);
+  shell.kill();
+  await stop();
+});
+
 test('limit: Codex takes the message itself, in the account of the chat', { skip: !linux }, async () => {
   const { dir, project } = home('go-on-codex');
   const at = new Date(Date.now() - 60 * 60e3).toISOString();

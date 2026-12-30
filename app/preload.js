@@ -3,7 +3,7 @@
 // (messages and a memory), VS Code's names for colours, and in the main window the questions that extension.js asks.
 const { contextBridge, ipcRenderer } = require('electron');
 
-const { type, main } = JSON.parse(decodeURIComponent((process.argv.find(a => a.startsWith('--quotaboo-page=')) || '').slice(16) || '%7B%7D'));
+const { type, main, asks } = JSON.parse(decodeURIComponent((process.argv.find(a => a.startsWith('--quotaboo-page=')) || '').slice(16) || '%7B%7D'));
 
 let state;
 if (main) try { state = JSON.parse(localStorage.getItem(type)) ?? undefined; } catch { /* nothing kept */ }
@@ -146,7 +146,7 @@ const KINDS = {
   },
 };
 
-if (main) {
+if (asks) {
   ipcRenderer.on('ask', (e, { id, ...q }) => { if (!shown.has(id)) shown.set(id, KINDS[q.kind](id, q)); });
   ipcRenderer.on('update', (e, { id, ...q }) => shown.get(id)?.update?.(q));
   ipcRenderer.on('end', (e, id) => { shown.get(id)?.close(); shown.delete(id); });
@@ -163,7 +163,7 @@ addEventListener('DOMContentLoaded', () => {
   const theme = () => { document.body.classList.toggle('vscode-dark', dark.matches); document.body.classList.toggle('vscode-light', !dark.matches); };
   dark.addEventListener('change', theme);
   theme();
-  if (!main) return;
+  if (!asks) return;
   const holder = el('div', { id: 'quotaboo-dialogs' });
   root = holder.attachShadow({ mode: 'closed' });
   root.adoptedStyleSheets = [sheet(LOOK)];

@@ -8,6 +8,8 @@ const { LATEST, DIRS } = require('./collector.js');
 const { hide } = require('./handoff.js');
 const { ancestors } = require('./platform.js');
 const { terminals } = require('./shared-terminals.js');
+const { continueHere, way } = require('./continue-here.js');
+const { readSettings, problem: refused, changeConfig } = require('./settings.js');
 
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o?.[k] !== undefined).map(k => [k, o[k]]));
 const problem = message => Object.assign(new Error(message), { public: true });
@@ -15,11 +17,28 @@ const tokens = u => (u?.input || 0) + (u?.output || 0);
 const usage = t => ({ today: tokens(t.today), week: tokens(t.d7), month: tokens(t.d30) });
 const sessionFields = ['tool', 'name', 'folder', 'last', 'busy', 'waiting', 'action', 'context', 'contextMax', 'tokens', 'score', 'issues', 'stall', 'share'];
 
+// The AIs to show, like on the dashboard: installed, in use, and not switched off in the settings.
+function shownIn(d, settings) {
+  const installed = Object.entries(d?.tools || {}).filter(([, t]) => t.installed !== false);
+  const some = installed.some(([, t]) => !t.dormant);
+  return new Set(installed.filter(([, t]) => settings['show' + t.own] !== false && !(some && t.dormant)).map(([id]) => id));
+}
+
 // Build a new response. The snapshot itself includes local paths, account settings and process details.
-function dashboard(d) {
+function dashboard(d, settings = {}) {
+  const shown = shownIn(d, settings);
+  const folders = (d?.folders || []).map(f => {
+    const parts = f.by && Object.keys(f.by).some(id => !shown.has(id)) && d.tools ? Object.keys(f.by).filter(id => shown.has(id)) : null;
+    if (!parts) return { ...pick(f, ['name', 'tools', 'last', 'working']), ...usage(f) };
+    const each = parts.map(id => usage(f.by[id]));
+    const sum = k => each.reduce((n, u) => n + u[k], 0);
+    return parts.length && { name: f.name, tools: (f.tools || []).filter(id => shown.has(id)), last: f.last, working: Array.isArray(f.working) ? f.working.filter(id => shown.has(id)) : f.working,
+      today: sum('today'), week: sum('week'), month: sum('month') };
+  }).filter(Boolean);
   return {
     generatedAt: d?.generatedAt || null,
-    tools: Object.entries(d?.tools || {}).map(([id, t]) => ({
+    ais: Object.entries(d?.tools || {}).filter(([, t]) => t.own && t.installed !== false).map(([id, t]) => ({ id, name: t.name, on: settings['show' + t.own] !== false })),
+    tools: Object.entries(d?.tools || {}).filter(([id]) => shown.has(id)).map(([id, t]) => ({
       id, ...pick(t, ['name', 'plan', 'signedOut', 'sameAs', 'limitsAt', 'planEndsLabel', 'reserve', 'room']),
       ...usage(t), cached: t.d30?.cached || 0,
       limits: (t.limits || []).map(l => ({
@@ -29,11 +48,11 @@ function dashboard(d) {
       daily: (t.daily || []).map(u => ({ date: u.date, tokens: tokens(u) })),
       models: Object.entries(t.models || {}).map(([name, u]) => ({ name, tokens: tokens(u) })).sort((a, b) => b.tokens - a.tokens),
     })),
-    folders: (d?.folders || []).map(f => ({ ...pick(f, ['name', 'tools', 'last', 'working']), ...usage(f) })),
+    folders,
     alerts: (d?.notifications || []).map(n => pick(n, ['at', 'title', 'body', 'muted'])),
     tips: (d?.tips || []).map(t => pick(t, ['title', 'text'])),
     disk: pick(d?.storage?.disk, ['free', 'total', 'low']),
-    storage: Object.entries(d?.storage?.tools || {}).map(([id, t]) => ({ id, ...pick(t, ['total', 'chats', 'temp']) })),
+    storage: Object.entries(d?.storage?.tools || {}).filter(([id]) => shown.has(id) || !d.tools?.[id]).map(([id, t]) => ({ id, ...pick(t, ['total', 'chats', 'temp']) })),
   };
 }
 
@@ -56,7 +75,7 @@ async function answer() {
   if (query) {
     const { items } = require('./search.js').search(query, null, 35);
     fs.writeFileSync(1, JSON.stringify(items.map(c => ({
-      ...pick(c, ['tool', 'id', 'folder', 'at', 'notes']), name: hide(c.name), text: hide(c.text),
+      ...pick(c, ['tool', 'id', 'folder', 'at', 'notes', 'path']), name: hide(c.name), text: hide(c.text),
     }))));
   } else {
     const file = findLog(tool, id);
@@ -67,26 +86,31 @@ async function answer() {
 }
 if (require.main === module && process.argv[2] === '--read') answer().catch(() => { process.exitCode = 1; });
 
-function createRemote({ projects = [os.homedir()], terminal = terminals({ projects }) } = {}) {
-  let version, data, summary, reading = false;
+const configFile = path.join(DIRS.data, 'config.json');
+function readConfig() {
+  try { return JSON.parse(fs.readFileSync(configFile, 'utf8')); }
+  catch (e) { if (e.code !== 'ENOENT') throw e; return {}; }
+}
+
+// save: how a setting is changed. The app does it through its dashboard, so that shows it at once.
+function createRemote({ projects = [os.homedir()], terminal = terminals({ projects }), save = (key, value) => changeConfig(configFile, c => { if (!refused(c, key, value)) c[key] = value; }) } = {}) {
+  let version, data, summary, reading = false, moving = false;
   const results = new Map();
   function snapshot() {
     let stat;
     try { stat = fs.statSync(LATEST); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    const stamp = stat && [stat.ino, stat.mtimeMs, stat.size].join(':');
+    const settings = readSettings(readConfig());
+    const stamp = (stat ? [stat.ino, stat.mtimeMs, stat.size].join(':') : '') + JSON.stringify(Object.entries(settings).filter(([k]) => k.startsWith('show')));
     if (stamp !== version || !summary) {
       data = stat ? JSON.parse(fs.readFileSync(LATEST, 'utf8')) : null;
-      summary = dashboard(data);
+      summary = dashboard(data, settings);
       version = stamp;
     }
     return data;
   }
   function locked() {
     try {
-      let config = {};
-      try { config = JSON.parse(fs.readFileSync(path.join(DIRS.data, 'config.json'), 'utf8')); }
-      catch (e) { if (e.code !== 'ENOENT') throw e; }
-      return Boolean(config.privacy || snapshot()?.settings?.privacy);
+      return Boolean(readConfig().privacy || snapshot()?.settings?.privacy);
     } catch { return true; } // unreadable settings or a partial reading
   }
   function check() {
@@ -95,15 +119,15 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
   async function state(control) {
     const host = os.hostname();
     if (locked()) return { locked: true };
-    let panes = [], local = [], terminalError;
+    let panes = [], terminalError;
     if (control) {
       try { panes = await terminal.list(); }
       catch { terminalError = 'Cannot reach the QuotaBoo tmux server.'; }
-      local = await terminal.local(panes);
     }
     check();
     const d = snapshot();
-    const sessions = (d?.sessions || []).map(s => {
+    const shown = new Set(summary.tools.map(t => t.id));
+    const sessions = (d?.sessions || []).filter(s => shown.has(s.tool) || !d.tools?.[s.tool]).map(s => {
       const row = pick(s, sessionFields);
       row.name = hide(String(s.name || 'Untitled'));
       if (control) {
@@ -114,13 +138,29 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
           const matching = panes.filter(p => chain.includes(p.pid));
           if (matching.length === 1) row.terminal = matching[0].id;
         }
+        row.terminal ??= paneWith(panes, s)?.id;
+        if (!row.terminal && terminal.available) row.go = way(s);
       }
       return row;
     });
     const shared = panes.map(p => pick(p, ['id', 'program', 'folder', 'session', 'window', 'target']));
     return { host, ...summary, sessions, ...(control ? {
-      terminal: { available: terminal.available, error: terminalError, shared, local, projects: projects.map(f => path.basename(f) || '/') },
+      terminal: { available: terminal.available, error: terminalError, shared, projects: projects.map(f => path.basename(f) || '/') },
     } : {}) };
+  }
+  // The shared terminal that a chat was opened in from here. When its AI has ended, only a shell is left.
+  const paneWith = (panes, { tool, id }) => panes.find(p => p.chat === `${tool}:${id}` && !/^-?(?:ba|z|da|fi|k)?sh$/.test(p.program));
+  async function carryOn({ tool, id }, verify) {
+    if (moving) throw problem('Another chat is opening. Try again shortly.');
+    moving = true;
+    try {
+      const s = (snapshot()?.sessions || []).find(x => x.tool === tool && x.id === id);
+      const old = results.get(JSON.stringify([tool, id]));
+      if (typeof tool !== 'string' || typeof id !== 'string' || !s && !(Date.now() - old?.at < 600000)) throw problem('Choose an open chat or search again.');
+      const there = paneWith(await terminal.list(), { tool, id });
+      if (there) return { id: there.id };
+      return await continueHere({ s: s || { tool, id, path: old.path }, open: Boolean(s), bin: data?.tools?.[tool]?.bin, terminal, check: verify });
+    } finally { moving = false; }
   }
   async function action(route, body, authorize) {
     const verify = () => { authorize(); check(); };
@@ -128,6 +168,14 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
     if (route === 'screen') return terminal.screen(body.id);
     if (route === 'input') return terminal.input(body, verify);
     if (route === 'create') return terminal.create(body.project, verify);
+    if (route === 'close') return terminal.close(body, verify);
+    if (route === 'continue') return carryOn(body, verify);
+    if (route === 'show') {
+      const own = Object.hasOwn(snapshot()?.tools || {}, String(body.id)) && data.tools[body.id].own;
+      if (!own || typeof body.on !== 'boolean') throw problem('Choose an AI that is on this laptop.');
+      save('show' + own, body.on);
+      return {};
+    }
     if (reading) throw problem('Another chat is loading. Try again shortly.');
     reading = true;
     try {
@@ -135,14 +183,14 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
         if (typeof body.query !== 'string' || body.query.trim().length < 2 || body.query.length > 150) throw problem('Enter 2 to 150 characters.');
         const items = await logs({ query: body.query.trim() });
         verify();
-        for (const c of items) if (!c.notes) results.set(JSON.stringify([c.tool, c.id]), Date.now());
+        for (const c of items) if (!c.notes) results.set(JSON.stringify([c.tool, c.id]), { at: Date.now(), path: c.path });
         while (results.size > 250) results.delete(results.keys().next().value);
-        return { items };
+        return { items: items.map(({ path: _, ...c }) => c) };
       }
       if (route === 'chat') {
         const { tool, id } = body;
         if (typeof tool !== 'string' || typeof id !== 'string' ||
-            !(data?.sessions || []).some(s => s.tool === tool && s.id === id) && !(Date.now() - results.get(JSON.stringify([tool, id])) < 600000))
+            !(data?.sessions || []).some(s => s.tool === tool && s.id === id) && !(Date.now() - results.get(JSON.stringify([tool, id]))?.at < 600000))
           throw problem('Choose an open chat or search again.');
         const chat = await logs({ tool, id });
         verify();

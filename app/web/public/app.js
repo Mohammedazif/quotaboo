@@ -1,7 +1,11 @@
 'use strict';
 const root = document.querySelector('#app');
 const notice = document.querySelector('#notice');
-const code = new URLSearchParams(location.hash.slice(1)).get('pair');
+const given = new URLSearchParams(location.hash.slice(1));
+const code = given.get('pair');
+// The icon on the home screen opens the address it was made from. That holds a key that works once, see homeKey().
+let once = given.get('app');
+const installed = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 if (location.hash) history.replaceState(null, '', '/');
 const fmt = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 const num = n => fmt.format(n || 0);
@@ -57,6 +61,8 @@ const icons = {
   search: 'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM16 16 21 21',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7V12L15 14',
   refresh: 'M20 9A8.5 8.5 0 1 0 20 15M20 4V9H15',
+  share: 'M12 15V3M8 6.5 12 3 16 6.5M8 10H6V21H18V10H16',
+  shield: 'M12 3 20 6V11Q20 18 12 21 4 18 4 11V6ZM8.5 12 11 14.5 15.5 9.5',
   lock: 'M7 10V7a5 5 0 0 1 10 0v3M6 10H18Q20 10 20 12V19Q20 21 18 21H6Q4 21 4 19V12Q4 10 6 10ZM12 14V17',
 };
 function icon(name, size = 22) {
@@ -155,14 +161,38 @@ function themes() {
   });
   return div('segments themes', ...buttons);
 }
-function device() {
+// Which AIs are shown is one setting for the laptop and the phone.
+function aiSwitches() {
+  if (!data.ais?.length) return [];
+  const rows = data.ais.map(ai => {
+    const b = named(button(null, async () => {
+      const on = b.getAttribute('aria-checked') !== 'true';
+      const mark = v => { b.setAttribute('aria-checked', String(v)); b.lastChild.textContent = v ? 'On' : 'Off'; };
+      mark(on);
+      b.disabled = true;
+      try {
+        await api('show', { id: ai.id, on });
+        const r = await api('state');
+        if (r.locked || r.waiting) return refresh();
+        data = r;
+        render();
+      } catch (e) { mark(!on); failure(e); }
+      finally { b.disabled = false; }
+    }, 'ai ' + ai.id.split('-')[0]), 'Show ' + ai.name);
+    b.append(providerLogo(ai.id) || icon('Chats', 22), el('span', 'cut', ai.name), el('small', '', ai.on ? 'On' : 'Off'));
+    b.setAttribute('role', 'switch');
+    b.setAttribute('aria-checked', String(ai.on));
+    b.disabled = !data.control;
+    return b;
+  });
+  return [row(el('h3', '', 'AIs'), small(data.control ? 'Same as on your laptop' : 'Change these on your laptop')), div('ais', ...rows)];
+}
+function settings() {
   showSheet('Connection',
-    div('line equipment', div('badge online', icon('laptop', 25)), label(data.host, data.demo ? 'Demo · Simulated activity' : location.protocol === 'https:' ? 'Connected over HTTPS' : 'Local connection')),
-    div('panel stack', row('Access', el('b', '', data.control ? 'Control' : 'Dashboard')),
-      text(data.control ? 'You can read chats and run commands as the laptop user.' : 'You can see usage, project names and chat activity.'),
-      row('Last reading', data.generatedAt ? age(data.generatedAt) : 'Unavailable')),
-    el('h3', '', 'Appearance'), themes(),
-    data.demo ? text('This demo has no access to a laptop.') : button('Disconnect this device', logout, 'danger'));
+    div('line panel equipment', div('badge online', icon('laptop', 25)),
+      label(data.host, data.demo ? 'Demo · Simulated activity' : (data.control ? 'Full access' : 'Only the dashboard') + (data.generatedAt ? ' · ' + age(data.generatedAt) : '')),
+      !data.demo && named(button('Disconnect', logout, 'danger leave'), 'Disconnect this phone')),
+    ...aiSwitches(), el('h3', '', 'Appearance'), themes());
 }
 function toast(message) {
   clearTimeout(toastTimer);
@@ -174,7 +204,7 @@ async function api(route, body = {}) {
   const response = await fetch('/api/' + route, {
     method: 'POST', cache: 'no-store', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-QuotaBoo': '1' },
-    body: JSON.stringify(body), signal: AbortSignal.timeout(route === 'search' ? 35000 : 12000),
+    body: JSON.stringify(body), signal: AbortSignal.timeout(route === 'search' ? 35000 : route === 'continue' ? 25000 : 12000),
   });
   const value = await response.json();
   if (!response.ok) throw Object.assign(Error(value.error), { status: response.status });
@@ -197,18 +227,24 @@ function forget() {
 const center = (...items) => root.replaceChildren(el('main', 'center', div('welcome', logo(), ...items)));
 function signIn(message) {
   forget();
-  const input = Object.assign(el('input', 'code'), { type: 'text', inputMode: 'numeric', placeholder: '00000 00000', maxLength: 11, required: true, autocomplete: 'one-time-code' });
+  const input = Object.assign(el('input', 'code'), { type: 'text', inputMode: 'numeric', placeholder: '000 000', maxLength: 7, required: true, autocomplete: 'one-time-code' });
   input.setAttribute('aria-label', 'Pairing code');
-  const submit = el('button', 'primary', 'Pair this device', icon('next', 16));
+  const submit = el('button', 'primary', 'Connect');
   const form = el('form', 'pin', input, submit);
+  // The sixth digit sends it.
+  input.oninput = () => {
+    const pin = input.value.replace(/\D/g, '').slice(0, 6);
+    input.value = pin.length > 3 ? pin.slice(0, 3) + ' ' + pin.slice(3) : pin;
+    if (pin.length === 6) pair(pin);
+  };
   form.onsubmit = e => {
     e.preventDefault();
     const pin = input.value.replace(/\s/g, '');
-    if (!/^\d{10}$/.test(pin)) return toast('Enter the 10 digits shown on your laptop.');
+    if (!/^\d{6}$/.test(pin)) return toast('Type the 6 digits that your laptop shows.');
     pair(pin);
   };
-  center(title('Pair with your laptop'), el('p', '', 'Enter the 10-digit code that QuotaBoo shows on your laptop.'), form,
-    message && el('p', 'warn', message), small('Codes last two minutes. Get a new one in QuotaBoo on the laptop.'));
+  center(title('Connect to your laptop'), el('p', '', 'In QuotaBoo on your laptop, choose Phone. Then type the 6-digit number it shows.'),
+    message && el('p', 'warn', message), form);
 }
 async function pair(value) {
   center(title('Connecting…'));
@@ -216,14 +252,39 @@ async function pair(value) {
   catch (e) { signIn(e.status ? e.message : 'Cannot reach your laptop.'); }
 }
 function waiting(number) {
-  center(title('Confirm on your laptop'), div('panel code', number), el('p', '', 'Check that the laptop shows this number too. Then choose there what this phone may do.'), link('Cancel', logout));
+  center(title('Allow it on your laptop'), div('panel code', number), el('p', '', 'Your laptop shows this same number. Choose there what this phone can do.'), div('spin'), link('Cancel', logout));
   schedule(1200);
 }
 async function logout() {
   forget();
   center(title('Disconnecting…'));
   try { await api('logout'); signIn(); }
-  catch { center(title('Sign-out incomplete'), text('Revoke this device on your laptop or retry.'), button('Retry', logout)); }
+  catch { center(title('Not disconnected yet'), text('Try again, or remove this phone on your laptop.'), button('Retry', logout)); }
+}
+async function resume(key) {
+  try { await api('resume', { key }); schedule(50); }
+  catch (e) { if (e.status) signIn(); else { once = key; schedule(3000); } }
+}
+// In the browser, the address gets a key for the home screen icon, so that starts connected.
+let keyed = false;
+async function homeKey() {
+  if (keyed || installed || !/^https?:$/.test(location.protocol)) return;
+  keyed = true;
+  try {
+    const { key } = await api('home');
+    if (key) history.replaceState(history.state, '', '/#app=' + key);
+  } catch { /* the icon asks for a number then */ }
+}
+// You can pass the browser's warning by hand. Then the icon can stay empty and a new start can warn again, so say what is missing.
+let untrusted = false, tried = false;
+async function trust(check) {
+  if (tried || !check) return;
+  tried = true;
+  try { await fetch(check + '/', { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(8000) }); }
+  catch { untrusted = true; previous = ''; if (data && !sheet && !pane && !chat) render(); }
+}
+async function fixTrust() {
+  try { location.href = (await api('setup')).url; } catch (e) { failure(e); }
 }
 function schedule(ms) { clearTimeout(timer); timer = setTimeout(refresh, ms); }
 function failure(e) {
@@ -240,6 +301,9 @@ async function refresh() {
     const r = await api('state');
     if (stamp !== epoch) return;
     if (r.waiting) return waiting(r.waiting);
+    once = null;
+    homeKey();
+    trust(r.check);
     if (r.locked) {
       forget();
       center(title('Privacy mode'), text('Sharing is paused. Check Privacy mode and refresh QuotaBoo on the laptop.'), link('Disconnect', logout));
@@ -264,10 +328,17 @@ async function refresh() {
     schedule(5000);
   } catch (e) {
     if (stamp !== epoch) return;
-    if (e.status === 401) return signIn();
+    if (e.status === 401) {
+      if (!once) return signIn();
+      const key = once;
+      once = null;
+      return resume(key);
+    }
+    const route = restore || (data && { page, pane: pane?.id, chat: chat?.id, tool: chat?.tool });
     forget();
-    center(title('Laptop unavailable'), text('Check that phone access is on in QuotaBoo, the laptop is awake, and both are on the same network.'), button('Reconnect', refresh));
-    schedule(5000);
+    restore = route;
+    center(title('Waiting for your laptop'), el('p', '', 'This connects by itself. On the laptop, QuotaBoo must be open with Phone turned on, and both need the same Wi-Fi.'), div('spin'));
+    schedule(3000);
   } finally {
     polling = false;
     if (epoch !== stamp && data) schedule(1000);
@@ -312,6 +383,7 @@ function limits(id) {
   showSheet('Quota details', ...cards, id && data.tools.length > 1 && link('View all limits', () => limits()));
 }
 function quotaPanel() {
+  if (!data.tools.length && data.ais?.some(a => !a.on)) return div('panel empty stack', 'Every AI is turned off.', button('Choose AIs', settings, 'primary compact'));
   if (!data.tools.length) return empty(data.generatedAt ? 'No limits available.' : 'Open QuotaBoo on the laptop for the first reading.');
   const all = link('Details', () => limits());
   all.append(icon('next', 15));
@@ -364,6 +436,21 @@ function chatRow(s) {
   const shortcut = terminal && iconButton('Terminals', 'Open terminal for ' + s.name, () => openPane(terminal), 'term-shortcut');
   return div('chat-row', r, shortcut);
 }
+const hidden = new Set(); // the notes you closed
+for (const note of ['home-tip', 'trust-tip']) try { if (localStorage.getItem('quotaboo-' + note) === 'seen') hidden.add(note); } catch { /* shown again */ }
+const hide = (note, label) => iconButton('close', label, () => {
+  hidden.add(note);
+  try { localStorage.setItem('quotaboo-' + note, 'seen'); } catch { /* until the next start */ }
+  render();
+}, 'quiet');
+function notes() {
+  if (untrusted) return hidden.has('trust-tip') ? null : div('panel note', div('badge', icon('shield')), div('grow', el('h3', '', 'Want it on your home screen?'),
+    text('It works in the browser now. For an app icon, this phone has to trust your laptop first.'), button('Set it up', fixTrust, 'primary compact')), hide('trust-tip', 'Hide this note'));
+  const android = /Android/.test(navigator.userAgent);
+  if (installed || data.demo || hidden.has('home-tip') || !(android || /iPhone|iPad/.test(navigator.userAgent))) return null;
+  return div('panel note', div('badge', icon('share')), div('grow', el('h3', '', 'Keep QuotaBoo on your home screen'),
+    text(android ? 'Tap the browser’s menu ⋮, then Add to Home screen.' : 'Tap Share, then Add to Home Screen.')), hide('home-tip', 'Hide this tip'));
+}
 function home() {
   const all = link('View all', () => { results = undefined; query = ''; filter = 'All'; go('Chats'); });
   all.append(icon('next', 15));
@@ -376,7 +463,7 @@ function home() {
     data.control && data.terminal?.shared.length > 0 && div('block', heading('Shared terminals', link('View all', () => go('Terminals'))),
       grouped(data.terminal.shared.slice(0, 4).map(terminalRow))),
     data.alerts.length > 0 && div('block', heading('Latest alerts', link('View all', () => go('Alerts'))), grouped(data.alerts.slice(0, 3).map(alertRow))));
-  return [div('spread overview-title', title('Overview'), status),
+  return [div('spread overview-title', title('Overview'), status), notes(),
     div('overview-grid', div('overview-main', quotaPanel(), sessions), side)];
 }
 function choices(options, current, click) {
@@ -440,7 +527,7 @@ function showParent() {
   if (pane && chat) openChat(chat, true);
   else {
     go(page);
-    window.scrollTo(0, returnScroll);
+    scroller()?.scrollTo(0, returnScroll);
   }
 }
 window.addEventListener('popstate', () => {
@@ -448,7 +535,7 @@ window.addEventListener('popstate', () => {
 });
 async function openChat(s, restoring = false) {
   if (!chat && !pane) {
-    returnScroll = window.scrollY;
+    returnScroll = scroller()?.scrollTop || 0;
     if (!restoring) enterDetail();
   }
   chat = s;
@@ -477,68 +564,114 @@ function conversation() {
   const turns = !chat.turns ? [empty('Loading recent messages…')] : !chat.turns.length ? [empty('No recent messages available.')] :
     chat.turns.flatMap(t => [div('message own', el('b', '', 'You'), div('bubble', t.ask)),
       t.reply && div('message', div('line', badge(chat.tool), el('b', '', tool(chat.tool))), div('bubble', t.reply))]);
-  const reply = button('Open terminal to reply', () => openPane(p), 'primary');
+  const go = !p && wayOf(chat);
+  const reply = p ? button('Open terminal to reply', () => openPane(p), 'primary') : button('Continue here', () => continueSheet(chat), 'primary');
   reply.prepend(icon('Terminals', 19));
   return [heading, div('messages', (stats.length || chat.last) ? div('conversation-stats', chat.last && status(chat), small(stats.join(' · '))) : null, ...turns),
-    div('reply', p ? reply : text('No shared terminal is linked to this chat. Reply on your laptop.'))];
+    div('reply', p || go ? reply : text(data.terminal?.available ? 'Close this chat on your laptop to continue it here.' : 'To reply from here, install tmux on your laptop.'))];
 }
-function terminalRow(p) {
+// How this chat can go on in a shared terminal. One that is closed on the laptop just opens again.
+function wayOf(c) {
+  if (!data.control || !data.terminal?.available || c.notes) return null;
+  const open = data.sessions.find(s => s.id === c.id && s.tool === c.tool);
+  return open ? open.go : 'open';
+}
+function continueSheet(c) {
+  const s = data.sessions.find(x => x.id === c.id && x.tool === c.tool) || c;
+  const how = wayOf(c);
+  const wait = how === 'move' && s.busy;
+  const about = wait ? 'It is working in its terminal on the laptop. You can continue here once it has finished.'
+    : how === 'move' ? 'It closes in its terminal on the laptop and opens again in a shared one, with everything that was said. Then you can use it on both. Tasks it still runs in the background end.'
+    : how === 'join' ? 'It opens here too. The laptop keeps showing it.'
+    : how === 'copy' ? 'This chat is open where a phone can’t type, like a side panel. You get a copy that begins with everything said so far.'
+    : 'It opens again on the laptop, in a shared terminal.';
+  const start = button(how === 'copy' ? 'Continue in a copy' : 'Continue here', () => enter(start, 'Opening…', () => api('continue', { id: c.id, tool: c.tool })), 'primary');
+  start.disabled = wait;
+  showSheet('Continue here', div('line', badge(c.tool), label(c.name, [tool(c.tool), c.folder].filter(Boolean).join(' · '))), text(about),
+    how === 'move' && s.waiting && !wait && text('It is waiting for an answer there. That question is dropped, so tell it here how to go on.'), start);
+}
+// Runs something that gives a shared terminal, and shows that.
+async function enter(b, busy, run) {
+  const stamp = epoch, current = sheet;
+  for (const e of sheet.querySelectorAll('select, .primary')) e.disabled = true;
+  b.textContent = busy;
+  try {
+    const { id } = await run();
+    const r = await api('state');
+    if (stamp !== epoch || sheet !== current) return;
+    dismiss();
+    if (r.locked) return refresh();
+    data = r;
+    const p = byID(id);
+    if (p) openPane(p);
+    else { render(); toast('That terminal has closed again. Look at the laptop.'); }
+  } catch (e) { if (stamp === epoch) { dismiss(); failure(e); } }
+}
+function closeSheet(p) {
   const s = sessionFor(p);
-  const heading = p.folder || p.program || 'Shell';
-  const info = [s ? tool(s.tool) : p.program, paneLabel(p)].filter(Boolean).join(' · ');
-  const b = button(null, () => openPane(p), 'row terminal-row');
+  const end = button('Close terminal', async () => {
+    end.disabled = true;
+    try {
+      await api('close', { id: p.id, program: p.program });
+      const r = await api('state');
+      dismiss();
+      if (r.locked) return refresh();
+      data = r;
+      if (pane) leaveDetail(); else render();
+      toast('Terminal closed.');
+    } catch (e) { dismiss(); failure(e); }
+  }, 'danger');
+  showSheet('Close this terminal?', div('line', programBadge(p, s), label(s?.name || p.folder || 'Shell', [p.program, paneLabel(p)].join(' · '))),
+    text((s?.busy ? 'It is working now, and that stops. ' : '') + (s || programProvider(p.program) ? 'The chat is kept, and you can open it again later. ' : 'What runs in it ends. ') + 'It closes on the laptop too.'), end);
+}
+function programBadge(p, s) {
   const provider = s?.tool || programProvider(p.program);
-  b.append(provider ? badge(provider) : div('badge', icon('Terminals')), label(heading, info));
+  return provider ? badge(provider) : div('badge', icon('Terminals'));
+}
+function terminalRow(p, arrow = true) {
+  const s = sessionFor(p);
+  const heading = s?.name || p.folder || p.program || 'Shell';
+  const info = (s ? [tool(s.tool), s.folder] : [p.program, paneLabel(p)]).filter(Boolean).join(' · ');
+  const b = button(null, () => openPane(p), 'row terminal-row');
+  b.append(programBadge(p, s), label(heading, info));
   if (s) b.append(status(s));
-  b.append(chev());
+  if (arrow) b.append(chev());
   return b;
 }
 function newTerminal() {
   const options = data.terminal.projects.map((name, i) => Object.assign(el('option', '', name), { value: String(i), selected: i === selectedProject }));
   const select = Object.assign(el('select', '', ...options), { id: 'project' });
   select.onchange = () => { selectedProject = Number(select.value); };
-  const add = button('Start shell', async () => {
-    const stamp = epoch;
-    const current = sheet;
-    add.disabled = select.disabled = true;
-    add.textContent = 'Starting…';
-    try {
-      const { id } = await api('create', { project: selectedProject });
-      const r = await api('state');
-      if (stamp !== epoch || sheet !== current) return;
-      dismiss();
-      if (r.locked) return refresh();
-      data = r;
-      const p = byID(id);
-      if (p) openPane(p);
-      else { render(); toast('Shell closed. Check tmux on the laptop.'); }
-    } catch (e) { if (stamp === epoch) { dismiss(); failure(e); } }
-  }, 'primary');
+  const add = button('Start shell', () => enter(add, 'Starting…', () => api('create', { project: selectedProject })), 'primary');
   showSheet('New terminal', Object.assign(el('label', 'stack', 'Starting folder', select), { htmlFor: select.id }),
     text('The shell runs on ' + data.host + ' and stays open after you disconnect.'), add);
 }
+const elsewhere = () => sorted().filter(s => !byID(s.terminal) && s.go);
+function elsewhereRow(s) {
+  const b = button(null, () => continueSheet(s), 'row terminal-row');
+  b.append(badge(s.tool), label(s.name, [tool(s.tool), s.folder].filter(Boolean).join(' · ')), status(s), chev());
+  return b;
+}
 function terminals() {
   const t = data.terminal;
-  if (!data.control || !t) return [title('Terminals'), empty('Dashboard access only. Pair again with control permission to use terminals.')];
+  if (!data.control || !t) return [title('Terminals'), empty('This phone can only see the dashboard. Give it full access on your laptop, under Phone.')];
   const add = button('New shell', newTerminal, 'primary compact');
   add.prepend(icon('plus', 18));
   return [row(title('Terminals'), t.available && add),
     !t.available && empty('Install tmux on your laptop. Then turn phone access off and on again to share terminals.'),
     t.available && div('block', heading('Shared terminals', small(t.shared.length + ' open')),
-      grouped(t.shared.map(terminalRow), t.error || 'Open a shared terminal on the laptop or start a new shell here.')),
-    t.local.length > 0 && div('block', heading('On laptop only', icon('lock', 16)),
-      grouped(t.local.map(p => div('line', div('badge', icon('Terminals')), label(p.program, p.tty)))),
-      text('To control a new session here, use Open Shared Terminal in QuotaBoo.'))];
+      grouped(t.shared.map(p => div('chat-row', terminalRow(p, false), iconButton('close', 'Close ' + (p.folder || p.program) + ', ' + paneLabel(p), () => closeSheet(p), 'term-shortcut'))), t.error || 'Start a shell here, or continue one of the chats below.')),
+    t.available && elsewhere().length > 0 && div('block', heading('Open on your laptop'), grouped(elsewhere().map(elsewhereRow)),
+      text('Tap a chat to continue it on this phone.'))];
 }
 function openPane(p, restoring = false) {
   dismiss();
   if (!restoring && !pane) enterDetail();
-  if (!chat && !pane) returnScroll = window.scrollY;
+  if (!chat && !pane) returnScroll = scroller()?.scrollTop || 0;
   pane = p;
   epoch++;
   schedule(2500);
   render();
-  window.scrollTo(0, 0);
 }
 function switchTerminal() {
   const panes = data.terminal?.shared || [];
@@ -639,11 +772,11 @@ function consoleView() {
   input.oninput = () => enable(ready);
   form.onsubmit = e => { e.preventDefault(); if (input.value) send({ text: input.value, submit: true }); };
   controls.push(...buttons, ...more, enter, insert, submit);
-  const pick = button(div('detail-title', div('line', name, icon('down', 15)), el('small', 'cut', [current.folder, paneLabel(current)].filter(Boolean).join(' · '))), switchTerminal, 'pick-terminal');
-  const live = div('live', 'Syncing');
+  const live = el('span', 'live', 'Syncing');
+  const pick = button(div('detail-title', div('line', name, icon('down', 15)), el('small', 'line', live, el('span', 'cut', current.folder || paneLabel(current)))), switchTerminal, 'pick-terminal');
   enable(false);
   read();
-  return [detailHeader(chat ? 'Chat' : page, named(pick, 'Switch terminal'), live),
+  return [detailHeader(chat ? 'Chat' : page, named(pick, 'Switch terminal'), iconButton('close', 'Close terminal', () => closeSheet({ ...current, program: program || current.program }))),
     screen, div('keyboard', extraKeys, div('keys', ...buttons, expand, enter), form)];
 }
 
@@ -706,7 +839,7 @@ function go(tab) {
   page = tab;
   chat = pane = undefined;
   render();
-  window.scrollTo(0, 0);
+  scroller()?.scrollTo(0, 0);
   schedule(100);
 }
 async function manualRefresh(e) {
@@ -717,20 +850,22 @@ async function manualRefresh(e) {
   button.disabled = false;
   if (data && !sheet && !pane && !chat && page === 'Home') toast('Showing the latest laptop reading.');
 }
+// The page itself never moves. Only what is between the top and the tabs scrolls.
+const scroller = () => root.querySelector('.scroll');
 function render() {
   appearance();
+  const at = scroller()?.scrollTop || 0;
   if (pane || chat) {
     const screen = el('main', pane ? 'detail console' : 'detail conversation', ...(pane ? consoleView() : conversation()));
     root.replaceChildren(screen);
     return;
   }
-  const host = button(el('span', 'cut', data.host), device, 'host');
-  host.title = 'Connection and appearance';
+  const host = button(el('span', 'cut', data.host), settings, 'host');
+  host.title = 'Connection, AIs and appearance';
   host.prepend(el('i', 'dot'));
   host.append(icon('down', 15));
-  const theme = iconButton('system', 'Appearance', () => showSheet('Appearance', themes()));
   const brand = div('line brand', logo(), 'QuotaBoo', data.demo && el('span', 'demo', 'Demo'));
-  const head = el('header', 'mast', brand, div('line device', host, theme));
+  const head = el('header', 'mast', brand, div('line device', host));
   const main = el('main', 'page ' + page.toLowerCase(), ...tabs[page]());
   const nav = el('nav', '', ...Object.keys(tabs).map(tab => {
     const b = button(tab, () => go(tab));
@@ -739,7 +874,8 @@ function render() {
     if (tab === 'Chats' && data.sessions.some(s => s.waiting)) b.className = 'attention';
     return b;
   }));
-  root.replaceChildren(head, main, nav);
+  root.replaceChildren(head, div('scroll', main), nav);
+  scroller().scrollTop = at;
   const strip = main.querySelector('.dials');
   if (strip) strip.scrollLeft = dialScroll;
 }
@@ -763,4 +899,5 @@ function sizeViewport() {
 window.visualViewport?.addEventListener('resize', sizeViewport);
 window.visualViewport?.addEventListener('scroll', sizeViewport);
 sizeViewport();
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('/sw.js').catch(() => { /* without it, the icon needs the laptop to open */ });
 if (code) pair(code); else refresh();

@@ -303,26 +303,32 @@ If you sync the AIs' own folders, such as `~/.claude`, the same chats count once
 
 ## Phone access
 
-See your limits and chats on your iPhone, and type in shared terminals, while the phone and the computer are on the same Wi-Fi. This is part of the [desktop app](#desktop-app), and off until you turn it on.
+See your limits and chats on your iPhone or Android phone, and type in shared terminals, while the phone and the computer are on the same Wi-Fi. This is part of the [desktop app](#desktop-app), and off until you turn it on.
 
 **Once:** install two programs, on Linux with `sudo apt install mkcert tmux`. `mkcert` makes the certificate for a safe connection, and `tmux` is for terminals on the phone.
 
 1. In the app, choose **Phone** at the top of the dashboard, or **Use on your phone…** in the tray menu. Then **Turn on**.
-2. The first time, scan the code to set up the iPhone. The phone shows each step. Compare the certificate's fingerprint before you install it.
-3. Choose **Next** and scan the new code. Your phone shows a number. If the app shows the same one, choose what the phone may do.
+2. Scan the code with the phone's camera, and follow the steps it shows. They install a certificate, only once. The phone then opens QuotaBoo by itself.
+3. If the phone and the app show the same number, choose what the phone may do.
 
 | Choice | The phone can |
 |---|---|
-| **Allow everything** | See the dashboard, read and search chats, and run commands on this computer as you |
-| **Only the dashboard** | See limits, usage, and the names of chats and projects |
+| **Allow full access** | See the dashboard, read and search chats, and run commands on this computer as you |
+| **Allow only the dashboard** | See limits, usage, and the names of chats and projects |
 
-- **Next time:** turn it on, scan, allow. A phone stays connected for 8 hours, until you disconnect it, or until QuotaBoo quits.
-- **Terminals:** the phone can only type in shared ones. Start one on the phone, with **Open shared terminal…** in the Phone window, or with `tmux -L quotaboo new-session`. Terminals that were already open, and side panels of VS Code, can't be controlled.
-- **Closing the Phone window** doesn't end it. The tray menu says when it's on. **Turn off** disconnects every phone. Shared terminals go on.
+- **The certificate is optional.** Without it, choose **Skip this step** and scan the next code. The browser then warns that the connection is not private. On your own Wi-Fi you can go on: **Show Details > visit this website** on an iPhone, **Advanced > Proceed** on Android. The app icon needs the certificate.
+- **Installing it:** on an iPhone, downloading isn't enough. Install it under **Settings > General > VPN & Device Management**, then turn it on under **Settings > General > About > Certificate Trust Settings**, at the very bottom. On Android, search the settings for **CA certificate**.
+- **After that** the phone connects by itself whenever phone access is on. Turning it off is a pause. **Remove** ends a phone's access, and one that isn't used for 30 days is forgotten.
+- **Continue a chat on the phone:** open it there and tap **Continue here**. Other programs can't type into a terminal that is already open, so the chat ends there and opens again in a shared terminal, with everything that was said. That works once it has finished its reply, and tasks it runs in the background end.
+  - In VS Code, the same terminal tab then shows the shared terminal, if the QuotaBoo extension is installed there. Any other terminal shows the command to open it.
+  - Codex stays open on the computer too. A chat in a side panel is continued in a copy.
+- **Terminals:** start one on the phone, with **New shared terminal…** on the Phone page, or with `tmux -L quotaboo new-session`. Close it on the phone or on the Phone page.
+- **AIs:** tap the computer's name on the phone to turn an AI on or off. It's the same setting as on the computer.
+- **On your phone's home screen:** in Safari, choose **Share > Add to Home Screen**. In Chrome, open the menu **⋮** and choose **Add to Home screen**. If the icon asks for a number, type the one from the Phone page.
+- **Closing QuotaBoo's window** doesn't end it. The tray menu says when it's on. If you leave it on, it's on again when QuotaBoo starts.
 - **Privacy mode** pauses it.
-- **On your phone's home screen:** in Safari, choose **Share > Add to Home Screen**. The icon asks for the 10-digit number once more.
-- **It can't connect?** Keep the computer awake, and use the same Wi-Fi, not a guest network. A firewall must allow ports 4390, and 4391 for the first setup.
-- **The certificate** lets the phone trust whatever this computer signs. Its key stays in `~/.config/quotaboo/wifi/authority`. Never share that folder, and remove the certificate from the phone when you stop using this: **Settings > General > VPN & Device Management**.
+- **It can't connect?** Keep the computer awake, and use the same Wi-Fi, not a guest network. A firewall must allow ports 4390 to 4392.
+- **The certificate** lets the phone trust whatever this computer signs. Its key stays in `~/.config/quotaboo/wifi/authority`. Never share that folder, and remove the certificate from the phone when you stop using this.
 
 The phone's pages in `app/web` are a copy from the `quotaboo-web` repository, which can also run without the app. Change them there, then run `npm run app` in it.
 
@@ -348,7 +354,7 @@ npm run dist
 
 - **Tray icon:** click it for a small popup with a bar for each limit, what's left and when it resets. Hover over it for a quick look, or right-click for the menu. On macOS a click opens the menu, and **Show limits** there opens the popup. Closing the window leaves QuotaBoo running in the tray, so alerts and backups go on.
 - **Small monitor:** the same bars in a small window, from the tray menu. It stays on top of other windows, except on some Wayland desktops.
-- **Phone:** use QuotaBoo on your iPhone, see [Phone access](#phone-access).
+- **Phone:** use QuotaBoo on your iPhone or Android phone, see [Phone access](#phone-access).
 - **Chats** open in your system's terminal, and projects in VS Code if you have it, otherwise in the file manager.
 - **Focus** shows the project you used last.
 - **Add-ons** still need Node.js.

@@ -126,11 +126,13 @@ const socketOf = file => (WIN ? `\\\\.\\pipe\\quotaboo-${path.basename(file, '.s
 const quote = (s, system = process.platform) => (system === 'win32' ? `'${String(s).replace(/'/g, "''")}'` : `'${String(s).replace(/'/g, `'\\''`)}'`);
 const callOf = (bin, system = process.platform) => (system === 'win32' ? `& ${quote(bin, system)}` : quote(bin, system));
 
+// The environment for a new terminal. A chat there must not think it is running inside the one that asked for it.
+const outside = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_PID$|CLAUDE_EFFORT$|AI_AGENT$|ELECTRON_RUN_AS_NODE$)/.test(k)));
+
 const TERMINALS = [['x-terminal-emulator', '-e'], ['gnome-terminal', '--'], ['konsole', '-e'], ['xfce4-terminal', '-x'], ['xterm', '-e']];
 // failed: told later, when the system doesn't allow it.
 function openTerminal(cwd, line, failed = () => {}) {
-  // The new chat must not think it is running inside the old one.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_PID$|CLAUDE_EFFORT$|AI_AGENT$|ELECTRON_RUN_AS_NODE$)/.test(k)));
+  const env = outside();
   let run;
   if (MAC) run = ['osascript', ['-e', 'on run a', '-e', 'tell application "Terminal"', '-e', 'activate', '-e', 'do script (item 1 of a)', '-e', 'end tell', '-e', 'end run', `cd ${quote(cwd)} && ${line}`]];
   else if (WIN) run = [process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'start', 'powershell.exe', '-NoExit', '-EncodedCommand', encoded(`Set-Location -LiteralPath ${quote(cwd)}; ${line}`)]]; // cmd.exe can't start in a network folder
@@ -143,4 +145,4 @@ function openTerminal(cwd, line, failed = () => {}) {
     .on('exit', code => { if (MAC && code) failed(new Error('macOS did not let QuotaBoo open Terminal. Allow it in System Settings > Privacy & Security > Automation.')); }).unref();
 }
 
-module.exports = { WIN, MAC, findBin, launch, notify, notifyCommand, alive, startOf, stillRuns, idle, ancestors, programOf, inTerminal, socketOf, quote, callOf, openTerminal, execFile };
+module.exports = { WIN, MAC, findBin, launch, notify, notifyCommand, alive, startOf, stillRuns, idle, ancestors, programOf, inTerminal, socketOf, quote, callOf, outside, openTerminal, execFile };

@@ -3,7 +3,7 @@
   "productName": "QuotaBoo",
   "version": "0.1.0",
   "private": true,
-  "description": "QuotaBoo in its own window, without VS Code.",
+  "description": "Know what's left",
   "license": "UNLICENSED",
   "homepage": "https://github.com/Mohammedazif/quotaboo",
   "author": "Mohammedazif",
@@ -34,6 +34,7 @@
       "place.js",
       "phone.js",
       "phone-view.js",
+      "phone.css",
       "web/**",
       "preload.js",
       "vscode.js"
@@ -58,7 +59,7 @@
         "deb"
       ],
       "category": "Development",
-      "icon": "icon.png",
+      "icon": "icons",
       "executableName": "quotaboo-app",
       "synopsis": "What is left of your AI limits",
       "maintainer": "Mohammedazif <Mohammedazif@users.noreply.github.com>"

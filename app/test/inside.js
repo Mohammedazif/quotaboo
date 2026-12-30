@@ -136,15 +136,27 @@ async function run() {
   const pem = [path.join(home, 'phone.pem'), path.join(home, 'phone-key.pem')];
   Object.assign(wifi, { addresses: () => [{ ip: '127.0.0.1', name: 'wlan0', usual: true }], address: () => '127.0.0.1', paths: () => ({ cert: pem[0], key: pem[1] }), prepare() { throw Object.assign(new Error('missing'), { missing: 'mkcert' }); } });
   await until('the Phone button', () => inPage(w, "(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent === 'Phone'); if (b) b.click(); return Boolean(b); })()"));
-  const phone = await until('the phone window', () => titled('QuotaBoo on your phone'));
+  // It lies over the dashboard, in the same window.
+  const over = () => w.contentView.children.find(v => v.webContents && v.webContents !== w.webContents);
+  const phone = { get webContents() { return over().webContents; } };
+  await until('the phone page', over);
+  const windows = BrowserWindow.getAllWindows().filter(b => b.isVisible()).length;
   const phoneErrors = [];
   phone.webContents.on('console-message', e => { if (e.level === 'error') phoneErrors.push(e.message); });
-  const phoneText = what => until(`"${what}" in the phone window`, () => inPage(phone, `document.querySelector('main').innerText.includes(${JSON.stringify(what)})`));
+  const phoneText = what => until(`"${what}" on the phone page`, () => inPage(phone, `document.querySelector('main').innerText.includes(${JSON.stringify(what)})`));
   const tap = label => until(`the button ${label}`, () => inPage(phone, `(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent === ${JSON.stringify(label)}); if (b) b.click(); return Boolean(b); })()`));
   const wide = [];
   const phoneShot = async name => { if (await inPage(phone, 'document.documentElement.scrollWidth > innerWidth')) wide.push(name); await shot(phone, name); };
-  await phoneText('Turn on');
+  await phoneText('Use QuotaBoo on your phone');
   await phoneShot('phone-off');
+  const full = () => { const [a, b] = [over().getBounds(), w.contentView.getBounds()]; return a.x === 0 && a.y === 0 && a.width === b.width && a.height === b.height; };
+  const fits = [full()];
+  const size = w.getSize();
+  w.setSize(700, 640);
+  await until('the new size', () => w.getSize()[0] === 700);
+  fits.push(await until('the page to fit', full));
+  await phoneShot('phone-narrow');
+  w.setSize(...size);
   await tap('Turn on');
   await phoneText('One program is missing');
   await phoneShot('phone-missing');
@@ -156,10 +168,11 @@ async function run() {
     return { bytes: x.raw, fingerprint: x.fingerprint256, name: 'Test' };
   };
   await tap('Try again');
-  await phoneText('Step 1 of 2');
+  await phoneText('Connect your phone');
   await phoneShot('phone-setup');
-  await tap('Next');
-  await phoneText('Scan this with');
+  const nextShown = await inPage(phone, "[...document.querySelectorAll('button')].some(b => b.textContent === 'Next')");
+  await tap('Skip this step');
+  await phoneText('Scan to connect');
   await phoneShot('phone-code');
   const pin = (await inPage(phone, "document.querySelector('.pin').textContent")).replace(' ', '');
   let cookie = '';
@@ -173,18 +186,32 @@ async function run() {
   const { waiting } = await call('pair', { code: pin });
   await phoneText(waiting);
   await phoneShot('phone-question');
-  await tap('Allow everything');
+  await until('the button for full access', () => inPage(phone, "(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.startsWith('Allow full access')); if (b) b.click(); return Boolean(b); })()"));
   await phoneText('Connected');
   await phoneShot('phone-connected');
   const seenThere = await call('state');
   const chat = await call('chat', { tool: 'claude', id: '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10' }); // read by a helper, which must not be a second app
-  await tap('Disconnect');
-  await phoneText('Scan this with');
+  // A question shows on the page in front. Escape there takes it away in both places.
+  const asks = x => inDialogs(x, "return root.querySelectorAll('dialog[open]').length;");
+  post('exportChats');
+  await until('a question over the phone page', async () => await asks(phone) === 1 && await asks(w) === 1);
+  for (const type of ['keyDown', 'keyUp']) phone.webContents.sendInputEvent({ type, keyCode: 'Escape' });
+  await until('the question to go', async () => await asks(phone) === 0 && await asks(w) === 0);
+  const stayed = Boolean(over()); // that Escape was for the question, not for the page
+  // The window closes like any other. The phone stays connected, and the page is still there afterwards.
+  w.close();
+  await until('the window to close', () => !w.isVisible());
+  const alive = (await call('state')).control;
+  w.show();
+  await phoneText('Connected');
+  await tap('Remove');
+  await phoneText('Scan to connect');
   const gone = (await call('state')).error;
-  await tap('Turn off');
-  await phoneText('Turn on');
-  phone.close();
-  say('phone', { left: seenThere.tools?.find(t => t.id === 'claude')?.limits[0].percent, control: seenThere.control, chat: chat.turns?.[0], gone: Boolean(gone), wide, errors: phoneErrors });
+  await inPage(phone, "document.querySelector('header .switch').click()");
+  await phoneText('Use QuotaBoo on your phone');
+  await tap('‹');
+  await until('the dashboard again', () => !over());
+  say('phone', { left: seenThere.tools?.find(t => t.id === 'claude')?.limits[0].percent, control: seenThere.control, chat: chat.turns?.[0], alive, stayed, next: nextShown, windows, fits, gone: Boolean(gone), wide, errors: phoneErrors });
 
   // A chat that carries on in another one: the notes are shown first, and then a terminal opens.
   if (process.platform === 'linux') {

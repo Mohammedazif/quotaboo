@@ -40,7 +40,7 @@ function dashboard(d) {
 // Keep log parsing off the server's event loop. Neither queries nor excerpts are process arguments.
 function logs(request) {
   return new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [__filename, '--read'], { timeout: 30000, maxBuffer: 2 << 20 }, (err, stdout) => {
+    const child = execFile(process.execPath, [__filename, '--read'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 30000, maxBuffer: 2 << 20 }, (err, stdout) => {
       if (!err) try { return resolve(JSON.parse(stdout)); } catch { /* incomplete */ }
       reject(problem('Chat unavailable. Check the local logs or try a narrower search.'));
     });
@@ -48,9 +48,11 @@ function logs(request) {
   });
 }
 
-if (require.main === module && process.argv[2] === '--read') {
+async function answer() {
   const { findLog, readChat, cut } = require('./handoff.js');
-  const { query, tool, id } = JSON.parse(fs.readFileSync(0, 'utf8'));
+  let text = '';
+  for await (const part of process.stdin.setEncoding('utf8')) text += part;
+  const { query, tool, id } = JSON.parse(text);
   if (query) {
     const { items } = require('./search.js').search(query, null, 35);
     fs.writeFileSync(1, JSON.stringify(items.map(c => ({
@@ -63,6 +65,7 @@ if (require.main === module && process.argv[2] === '--read') {
     fs.writeFileSync(1, JSON.stringify({ turns }));
   }
 }
+if (require.main === module && process.argv[2] === '--read') answer().catch(() => { process.exitCode = 1; });
 
 function createRemote({ projects = [os.homedir()], terminal = terminals({ projects }) } = {}) {
   let version, data, summary, reading = false;

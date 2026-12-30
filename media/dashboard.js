@@ -691,6 +691,7 @@ function header(data, error, shown) {
       shown.length > 1 && view !== 'settings' && view !== 'setup' ? el('div', { className: 'filter', role: 'group', 'aria-label': 'Show' },
         ...[[null, 'All'], ...shown.map(([id, t]) => [id, t.name])].map(([id, name]) => toggle(name, only === id, () => { only = id; openFolder = null; }))) : null,
       view === 'overview' && toggle(arranging ? 'Done' : 'Arrange', arranging, () => { arranging = !arranging; }, 'arrange'),
+      data.phone && el('button', { onclick: () => vscode.postMessage('phone') }, 'Phone'), // only in the app
       toggle('Privacy', data.settings.privacy, () => save('privacy', !data.settings.privacy)),
       el('button', { onclick: e => { e.currentTarget.textContent = 'Refreshing…'; vscode.postMessage('refresh'); } }, 'Refresh')));
 }

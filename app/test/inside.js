@@ -131,6 +131,61 @@ async function run() {
     say('popup', { left: /Claude Session \(5h\) 70% left/.test(seen), fits, closed });
   }
 
+  // Phone access, from the button to a phone that is connected. The network and the certificate are made up.
+  const wifi = require('../web/wifi.js');
+  const pem = [path.join(home, 'phone.pem'), path.join(home, 'phone-key.pem')];
+  Object.assign(wifi, { addresses: () => [{ ip: '127.0.0.1', name: 'wlan0', usual: true }], address: () => '127.0.0.1', paths: () => ({ cert: pem[0], key: pem[1] }), prepare() { throw Object.assign(new Error('missing'), { missing: 'mkcert' }); } });
+  await until('the Phone button', () => inPage(w, "(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent === 'Phone'); if (b) b.click(); return Boolean(b); })()"));
+  const phone = await until('the phone window', () => titled('QuotaBoo on your phone'));
+  const phoneErrors = [];
+  phone.webContents.on('console-message', e => { if (e.level === 'error') phoneErrors.push(e.message); });
+  const phoneText = what => until(`"${what}" in the phone window`, () => inPage(phone, `document.querySelector('main').innerText.includes(${JSON.stringify(what)})`));
+  const tap = label => until(`the button ${label}`, () => inPage(phone, `(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent === ${JSON.stringify(label)}); if (b) b.click(); return Boolean(b); })()`));
+  const wide = [];
+  const phoneShot = async name => { if (await inPage(phone, 'document.documentElement.scrollWidth > innerWidth')) wide.push(name); await shot(phone, name); };
+  await phoneText('Turn on');
+  await phoneShot('phone-off');
+  await tap('Turn on');
+  await phoneText('One program is missing');
+  await phoneShot('phone-missing');
+  const { execFileSync } = require('child_process');
+  wifi.prepare = () => {
+    fs.writeFileSync(path.join(home, 'phone.cnf'), '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=Test\n[ext]\nsubjectAltName=IP:127.0.0.1\n');
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-config', path.join(home, 'phone.cnf'), '-keyout', pem[1], '-out', pem[0]], { stdio: 'pipe' });
+    const x = new (require('crypto').X509Certificate)(fs.readFileSync(pem[0]));
+    return { bytes: x.raw, fingerprint: x.fingerprint256, name: 'Test' };
+  };
+  await tap('Try again');
+  await phoneText('Step 1 of 2');
+  await phoneShot('phone-setup');
+  await tap('Next');
+  await phoneText('Scan this with');
+  await phoneShot('phone-code');
+  const pin = (await inPage(phone, "document.querySelector('.pin').textContent")).replace(' ', '');
+  let cookie = '';
+  const call = (route, body = {}) => new Promise((ok, no) => {
+    const origin = `https://127.0.0.1:${process.env.QUOTABOO_PHONE_PORT}`;
+    require('https').request(`${origin}/api/${route}`, { method: 'POST', ca: fs.readFileSync(pem[0]), agent: false, headers: { origin, cookie, 'content-type': 'application/json', 'x-quotaboo': '1' } }, res => {
+      let t = '';
+      res.on('data', d => { t += d; }).on('end', () => { if (res.headers['set-cookie']) cookie = res.headers['set-cookie'][0].split(';')[0]; ok(JSON.parse(t)); });
+    }).on('error', no).end(JSON.stringify(body));
+  });
+  const { waiting } = await call('pair', { code: pin });
+  await phoneText(waiting);
+  await phoneShot('phone-question');
+  await tap('Allow everything');
+  await phoneText('Connected');
+  await phoneShot('phone-connected');
+  const seenThere = await call('state');
+  const chat = await call('chat', { tool: 'claude', id: '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10' }); // read by a helper, which must not be a second app
+  await tap('Disconnect');
+  await phoneText('Scan this with');
+  const gone = (await call('state')).error;
+  await tap('Turn off');
+  await phoneText('Turn on');
+  phone.close();
+  say('phone', { left: seenThere.tools?.find(t => t.id === 'claude')?.limits[0].percent, control: seenThere.control, chat: chat.turns?.[0], gone: Boolean(gone), wide, errors: phoneErrors });
+
   // A chat that carries on in another one: the notes are shown first, and then a terminal opens.
   if (process.platform === 'linux') {
     post({ continueChat: '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10' });

@@ -80,7 +80,7 @@ function activate(context) {
     const latest = APP && data ? data.folders.reduce((a, f) => (f.last > (a ? a.last : 0) ? f : a), null) : null;
     if (latest) roots.push(latest.path);
     const warns = APP ? undefined : vscode.workspace.getConfiguration('terminal.integrated').get('confirmOnExit') !== 'never';
-    return display(data && { ...data, ...accountList(), backup: backup.info(), closed: closedChats, warnsBeforeClose: warns }, roots);
+    return display(data && { ...data, ...accountList(), backup: backup.info(), closed: closedChats, warnsBeforeClose: warns, phone: APP || undefined }, roots);
   }
   const publish = more => { const shown = pageData(); for (const w of webviews) w.postMessage({ data: shown, error: shownError(), old: stale, ...more }); };
 
@@ -1003,8 +1003,8 @@ function activate(context) {
     const folder = ((editor && vscode.workspace.getWorkspaceFolder(editor)) || (vscode.workspace.workspaceFolders || [])[0])?.uri?.fsPath || await pickFolder('Share a terminal here');
     if (!folder) return;
     const yes = await vscode.window.showWarningMessage('Open a shared terminal?', { modal: true,
-      detail: 'Devices granted control in QuotaBoo Remote can read this terminal and run commands as you. Detaching leaves the shell running.' }, 'Open');
-    if (yes === 'Open' && !isPrivate()) terminal('QuotaBoo Remote', folder, require('./shared-terminals.js').command(bin));
+      detail: 'Phones that you allow everything can read this terminal and run commands in it as you. Closing its window leaves it running.' }, 'Open');
+    if (yes === 'Open' && !isPrivate()) terminal('Shared with your phone', folder, require('./shared-terminals.js').command(bin));
   }
 
   async function openNew(key) {
@@ -1264,6 +1264,7 @@ function activate(context) {
       if (m === 'ready') { awake.add(webview); webview.postMessage(data || error ? { data: pageData(), error: shownError(), old: stale, ...(openAt ? { view: openAt } : {}) } : { progress, ...(openAt ? { view: openAt } : {}) }); openAt = null; }
       if (m === 'clearNotifications') clearAlerts();
       if (m === 'desktop') desktop();
+      if (m === 'phone' && APP) vscode.commands.executeCommand('app.phone');
       if (m?.jump) {
         const s = data?.sessions.find(isChat(m.jump, m.tool));
         if (s && !isPrivate()) jump(s);

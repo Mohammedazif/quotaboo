@@ -68,7 +68,7 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 | Open Dashboard | Opens the full view |
 | Refresh | Reads the latest numbers |
 | Open Desktop Monitor | Opens the small window |
-| Open Shared Terminal | Opens a dedicated tmux session for QuotaBoo Remote on Linux or macOS |
+| Open Shared Terminal | Opens a terminal that your phone can use too, on Linux and macOS. See [Phone access](#phone-access) |
 | Toggle Privacy Mode | Hides or shows names, for example before you share your screen |
 | Continue a Chat in Another Tool or Model | Starts a new chat from notes |
 | Search Old Chats | Finds saved chats |
@@ -303,11 +303,28 @@ If you sync the AIs' own folders, such as `~/.claude`, the same chats count once
 
 ## Phone access
 
-QuotaBoo Remote lives in a separate repository, `quotaboo-web`. Keep both trusted checkouts side by side on `feature/quotaboo-remote`. Follow the [phone setup guide](../quotaboo-web/README.md) in that checkout for HTTPS and pairing. Starting this extension or the desktop app never starts a phone server.
+See your limits and chats on your iPhone, and type in shared terminals, while the phone and the computer are on the same Wi-Fi. This is part of the [desktop app](#desktop-app), and off until you turn it on.
 
-With tmux installed, run **QuotaBoo: Open Shared Terminal** or use **Open Shared Terminal** in the desktop app. You can also run `tmux -L quotaboo new-session` directly. Start your AI there to see its screen and type from a control phone. All panes on that dedicated tmux server are shared with approved control devices, which can run commands as you. Ordinary terminals and editor side panels stay under desktop control.
+**Once:** install two programs, on Linux with `sudo apt install mkcert tmux`. `mkcert` makes the certificate for a safe connection, and `tmux` is for terminals on the phone.
 
-Dashboard access includes chat titles and project names. Control access adds chat text, history search and shared shell access. Privacy mode pauses remote reads and input. Stop the companion to revoke all phones. The shells remain open.
+1. In the app, choose **Phone** at the top of the dashboard, or **Use on your phone…** in the tray menu. Then **Turn on**.
+2. The first time, scan the code to set up the iPhone. The phone shows each step. Compare the certificate's fingerprint before you install it.
+3. Choose **Next** and scan the new code. Your phone shows a number. If the app shows the same one, choose what the phone may do.
+
+| Choice | The phone can |
+|---|---|
+| **Allow everything** | See the dashboard, read and search chats, and run commands on this computer as you |
+| **Only the dashboard** | See limits, usage, and the names of chats and projects |
+
+- **Next time:** turn it on, scan, allow. A phone stays connected for 8 hours, until you disconnect it, or until QuotaBoo quits.
+- **Terminals:** the phone can only type in shared ones. Start one on the phone, with **Open shared terminal…** in the Phone window, or with `tmux -L quotaboo new-session`. Terminals that were already open, and side panels of VS Code, can't be controlled.
+- **Closing the Phone window** doesn't end it. The tray menu says when it's on. **Turn off** disconnects every phone. Shared terminals go on.
+- **Privacy mode** pauses it.
+- **On your phone's home screen:** in Safari, choose **Share > Add to Home Screen**. The icon asks for the 10-digit number once more.
+- **It can't connect?** Keep the computer awake, and use the same Wi-Fi, not a guest network. A firewall must allow ports 4390, and 4391 for the first setup.
+- **The certificate** lets the phone trust whatever this computer signs. Its key stays in `~/.config/quotaboo/wifi/authority`. Never share that folder, and remove the certificate from the phone when you stop using this: **Settings > General > VPN & Device Management**.
+
+The phone's pages in `app/web` are a copy from the `quotaboo-web` repository, which can also run without the app. Change them there, then run `npm run app` in it.
 
 ## Desktop app
 
@@ -331,6 +348,7 @@ npm run dist
 
 - **Tray icon:** click it for a small popup with a bar for each limit, what's left and when it resets. Hover over it for a quick look, or right-click for the menu. On macOS a click opens the menu, and **Show limits** there opens the popup. Closing the window leaves QuotaBoo running in the tray, so alerts and backups go on.
 - **Small monitor:** the same bars in a small window, from the tray menu. It stays on top of other windows, except on some Wayland desktops.
+- **Phone:** use QuotaBoo on your iPhone, see [Phone access](#phone-access).
 - **Chats** open in your system's terminal, and projects in VS Code if you have it, otherwise in the file manager.
 - **Focus** shows the project you used last.
 - **Add-ons** still need Node.js.
@@ -424,7 +442,7 @@ For chat efficiency and edit conflicts, QuotaBoo keeps counts and the names of f
 
 **What leaves your computer**
 
-- When you start QuotaBoo Remote and pair a device, the selected data goes to that device. See [Phone access](#phone-access).
+- When you turn on phone access and allow a phone, what you chose to share goes to that phone, directly over your Wi-Fi. See [Phone access](#phone-access).
 
 - Limits are checked through Claude Code, Codex and Antigravity, with your existing sign-in.
 - Service status comes from the public status pages of Claude, OpenAI, xAI and Google Cloud. Nothing about you is sent. Google has no page for Antigravity itself, so its status is a hint.

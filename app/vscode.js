@@ -90,6 +90,7 @@ function create(host) {
     'workbench.action.reloadWindow': () => host.restart(),
     'app.monitor': () => host.monitor(),
     'app.hideNames': () => host.hideNames(),
+    'app.phone': () => host.phone(),
   };
 
   return {

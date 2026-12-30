@@ -1,0 +1,10 @@
+{
+  "name": "QuotaBoo Remote",
+  "short_name": "QuotaBoo",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#f5f6fa",
+  "background_color": "#f5f6fa",
+  "icons": [{ "src": "/logo.png", "sizes": "256x256", "type": "image/png" }]
+}

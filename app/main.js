@@ -16,6 +16,7 @@ const { WIN, MAC, findBin, openTerminal } = require(path.join(CORE, 'platform.js
 const { reading } = require(path.join(CORE, 'desktop.js'));
 const card = require('./card.js');
 const gauge = require('./gauge.js');
+const phoneAccess = require('./phone.js');
 const place = require('./place.js');
 const DATA_DIR = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo'); // the extension's too
 const QUIET = Boolean(process.env.QUOTABOO_SILENT); // for tests
@@ -95,9 +96,9 @@ function placeOf(key, usual) {
   return at ? b : { ...usual, ...(b ? { width: b.width, height: b.height } : {}) };
 }
 
-function newPage({ type, title, main }) {
+function newPage({ type, title, main, size = { width: 900, height: 760 } }) {
   const page = new EventEmitter();
-  const win = newWindow({ type, title, main, minWidth: 360, minHeight: 320, ...(main ? placeOf('window', { width: 1100, height: 820 }) : { width: 900, height: 760, ...(mainPage && mainPage.win.isVisible() ? { parent: mainPage.win } : {}) }) });
+  const win = newWindow({ type, title, main, minWidth: 360, minHeight: 320, ...(main ? placeOf('window', { width: 1100, height: 820 }) : { ...size, ...(mainPage && mainPage.win.isVisible() ? { parent: mainPage.win } : {}) }) });
   const { id } = win.webContents;
   const send = (what, m) => { if (!win.isDestroyed()) win.webContents.send(what, m); };
   Object.assign(page, {
@@ -245,6 +246,35 @@ function togglePopup() {
   popup.once('ready-to-show', show);
 }
 
+// ---- Phone access, see phone.js
+
+let phonePage = null;
+const phone = phoneAccess.create({
+  createRemote: options => require(path.join(CORE, 'remote.js')).createRemote(options),
+  projects: () => {
+    const used = ((readJson(path.join(DATA_DIR, 'latest-3.json')) || {}).folders || []).map(f => f.path)
+      .filter(f => typeof f === 'string' && path.isAbsolute(f) && path.resolve(f) !== path.resolve(os.tmpdir()) && fs.existsSync(f));
+    return [...new Set([...used.slice(0, 12), os.homedir()])];
+  },
+  ...(process.env.QUOTABOO_PHONE_PORT ? { port: Number(process.env.QUOTABOO_PHONE_PORT) } : {}), // for tests
+  findBin, known: state.phoneKnown === true, remember: v => remember('phoneKnown', v),
+  changed() { if (phonePage) phonePage.send(phone.state()); status(); },
+  asked: () => phoneWindow(), // it comes to the front with the question
+});
+function phoneWindow() {
+  if (phonePage) { phonePage.show(); return; }
+  const page = phonePage = newPage({ type: 'quotaboo.phone', title: 'QuotaBoo on your phone', size: { width: 540, height: 780 } });
+  page.on('closed', () => { phonePage = null; phone.watch(false); });
+  page.on('message', m => {
+    if (!m) return;
+    if (m.do === 'ready') { phone.watch(true); page.send(phone.state()); }
+    else if (m.do === 'copy') clipboard.writeText(String(m.text));
+    else if (m.do === 'terminal') command('sharedTerminal')();
+    else phone.act(m);
+  });
+  page.load(phoneAccess.html(ORIGIN));
+}
+
 // ---- Tray and menu
 
 let vscode;
@@ -255,7 +285,7 @@ const quit = () => { quitting = true; app.quit(); };
 let told = '';
 function status() {
   if (!tray) return;
-  const now = left();
+  const now = { ...left(), phone: phone.on() ? `Phone access is on${phone.phones() ? ` (${phone.phones()})` : ''}` : 'Use on your phone…' };
   if (told === JSON.stringify(now)) return; // a menu that is open would flicker
   told = JSON.stringify(now);
   tray.setToolTip(gauge.tooltip(now.cards, now.cards.length ? now.updated : '', { markup: /X-Cinnamon/i.test(process.env.XDG_CURRENT_DESKTOP || '') })); // what is left, like the menu
@@ -267,6 +297,7 @@ function status() {
     { label: 'Open QuotaBoo', click: open },
     { label: 'Show limits', visible: MAC, click: togglePopup },
     { label: 'Small monitor', click: monitor },
+    { label: now.phone, click: phoneWindow },
     { label: 'Refresh', click: command('refresh') },
     { label: 'Privacy mode', type: 'checkbox', checked: isPrivate(), click: command('privacy') },
     { type: 'separator' },
@@ -289,7 +320,7 @@ function makeMenu() {
     { label: 'QuotaBoo', submenu: [item('Refresh', 'refresh', 'CmdOrCtrl+R'), item('Search Chats', 'searchChats'), item('Continue a Chat…', 'continueChat'), { type: 'separator' },
       item('Export Chats or Project…', 'export'), item('Import…', 'import'), item('Export CSV…', 'exportCsv'), item('Back Up Now', 'backup'), { type: 'separator' },
       ...(!WIN ? [item('Open Shared Terminal', 'sharedTerminal')] : []),
-      { label: 'Small Monitor', click: monitor }, item('Toggle Privacy Mode', 'privacy'), item('Set Up', 'setup'), item('Settings', 'settings', 'CmdOrCtrl+,'), { type: 'separator' },
+      { label: 'Use on Your Phone…', click: phoneWindow }, { label: 'Small Monitor', click: monitor }, item('Toggle Privacy Mode', 'privacy'), item('Set Up', 'setup'), item('Settings', 'settings', 'CmdOrCtrl+,'), { type: 'separator' },
       ...(MAC ? [{ role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }] : []),
       { label: 'Close Window', accelerator: 'CmdOrCtrl+W', role: 'close' }, { label: 'Quit', accelerator: 'CmdOrCtrl+Q', click: quit }] },
     { role: 'editMenu' },
@@ -303,7 +334,7 @@ function makeMenu() {
 const SAVING = ['createDirectory', 'showOverwriteConfirmation']; // Linux doesn't ask by itself before it replaces a file
 const parent = () => (mainPage && mainPage.win.isVisible() ? [mainPage.win] : []);
 const host = {
-  home: os.homedir(), page: newPage, ask, list: put, monitor, status,
+  home: os.homedir(), page: newPage, ask, list: put, monitor, status, phone: phoneWindow,
   progress(text) { const p = put({ kind: 'progress', text }, () => null); return () => p.close(); },
   focused: () => Boolean(mainPage && mainPage.win.isFocused()),
   copy: t => clipboard.writeText(t),
@@ -368,7 +399,7 @@ process.on('uncaughtException', e => {
 });
 
 async function start() {
-  const scripts = { '/card.js': card.SCRIPT, '/text.js': TEXT_JS };
+  const scripts = { '/card.js': card.SCRIPT, '/text.js': TEXT_JS, '/phone.js': fs.readFileSync(path.join(__dirname, 'phone-view.js'), 'utf8') };
   protocol.handle('quotaboo', request => {
     const own = scripts[new URL(request.url).pathname];
     return own ? new Response(own, { headers: { 'content-type': 'text/javascript' } }) : serve(request);
@@ -390,6 +421,6 @@ else {
   app.on('second-instance', open).on('activate', open);
   app.on('window-all-closed', () => { if (quitting) app.quit(); });
   app.on('before-quit', () => { quitting = true; });
-  app.on('will-quit', () => { for (const s of context.subscriptions.splice(0)) try { s && s.dispose && s.dispose(); } catch { /* it is ending */ } });
+  app.on('will-quit', () => { phone.stop(); for (const s of context.subscriptions.splice(0)) try { s && s.dispose && s.dispose(); } catch { /* it is ending */ } });
   app.whenReady().then(start).catch(e => { dialog.showErrorBox('QuotaBoo could not start', String(e && e.stack || e)); app.exit(1); });
 }

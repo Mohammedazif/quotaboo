@@ -995,6 +995,18 @@ function activate(context) {
     changeConfig(c => accounts.remove(c, key));
     saveConfig(() => {});
   }
+  async function openSharedTerminal() {
+    const bin = !WIN && findBin('tmux');
+    if (!bin) return vscode.window.showWarningMessage('Shared terminals require tmux on Linux or macOS.');
+    if (isPrivate()) return vscode.window.showWarningMessage('Turn off Privacy mode to share a terminal.');
+    const editor = vscode.window.activeTextEditor?.document?.uri;
+    const folder = ((editor && vscode.workspace.getWorkspaceFolder(editor)) || (vscode.workspace.workspaceFolders || [])[0])?.uri?.fsPath || await pickFolder('Share a terminal here');
+    if (!folder) return;
+    const yes = await vscode.window.showWarningMessage('Open a shared terminal?', { modal: true,
+      detail: 'Devices granted control in QuotaBoo Remote can read this terminal and run commands as you. Detaching leaves the shell running.' }, 'Open');
+    if (yes === 'Open' && !isPrivate()) terminal('QuotaBoo Remote', folder, require('./shared-terminals.js').command(bin));
+  }
+
   async function openNew(key) {
     if (!data) return;
     const able = Object.entries(data.tools).filter(([, t]) => t.bin);
@@ -1385,6 +1397,7 @@ function activate(context) {
       { dispose: () => { closing = true; mine?.leave(); } },
       vscode.commands.registerCommand('quotaboo.reopenChats', pickClosed)]),
     vscode.commands.registerCommand('quotaboo.desktop', desktop),
+    vscode.commands.registerCommand('quotaboo.sharedTerminal', openSharedTerminal),
     vscode.commands.registerCommand('quotaboo.privacy', () => setOption('privacy', !isPrivate())),
     vscode.commands.registerCommand('quotaboo.refresh', () => refresh(true)),
     vscode.commands.registerCommand('quotaboo.exportCsv', exportCsv),

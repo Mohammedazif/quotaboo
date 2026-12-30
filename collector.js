@@ -1636,7 +1636,7 @@ async function collect({ force = false, showProgress = false } = {}) {
   return result;
 }
 
-module.exports = { stopped, slim, STATE, markOf, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv, claudeWindow, limitName, markWorking, aged, scanLogs };
+module.exports = { stopped, slim, STATE, LATEST, markOf, chatNames, alive, shortTime, DIRS, walk, readLines, findBin, readJson, collect, parseClaudeUsage, parseCodexLimits, codexWindow, codexExtras, claudeOffers, dueReminder, dueAlert, parseResetText, track, forecast, dayTime, projectOf, resetIsWorth, whatIsLeft, weeklySummary, toCsv, claudeWindow, limitName, markWorking, aged, scanLogs };
 if (require.main === module) {
   const has = f => process.argv.includes(f);
   const kept = readJson(LATEST, null);

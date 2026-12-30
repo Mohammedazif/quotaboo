@@ -27,6 +27,10 @@
   "contributes": {
     "commands": [
       {
+        "command": "quotaboo.sharedTerminal",
+        "title": "QuotaBoo: Open Shared Terminal"
+      },
+      {
         "command": "quotaboo.desktop",
         "title": "QuotaBoo: Open Desktop Monitor"
       },

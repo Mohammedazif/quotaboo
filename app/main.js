@@ -288,6 +288,7 @@ function makeMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'QuotaBoo', submenu: [item('Refresh', 'refresh', 'CmdOrCtrl+R'), item('Search Chats', 'searchChats'), item('Continue a Chat…', 'continueChat'), { type: 'separator' },
       item('Export Chats or Project…', 'export'), item('Import…', 'import'), item('Export CSV…', 'exportCsv'), item('Back Up Now', 'backup'), { type: 'separator' },
+      ...(!WIN ? [item('Open Shared Terminal', 'sharedTerminal')] : []),
       { label: 'Small Monitor', click: monitor }, item('Toggle Privacy Mode', 'privacy'), item('Set Up', 'setup'), item('Settings', 'settings', 'CmdOrCtrl+,'), { type: 'separator' },
       ...(MAC ? [{ role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }] : []),
       { label: 'Close Window', accelerator: 'CmdOrCtrl+W', role: 'close' }, { label: 'Quit', accelerator: 'CmdOrCtrl+Q', click: quit }] },

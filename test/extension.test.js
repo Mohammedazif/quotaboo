@@ -1387,3 +1387,17 @@ test('limit: Privacy mode asks without names, and its page has no button', async
   await moment();
   assert.deepStrictEqual(w.terminals[0].sent, []);
 });
+
+test('remote: the shared shell is opt-in and uses the dedicated tmux server', { skip: WIN }, async () => {
+  const { dir, project } = home('remote');
+  put(dir + '/bin/tmux', '#!/bin/sh\nexit 1\n');
+  fs.chmodSync(dir + '/bin/tmux', 0o755);
+  let answer;
+  const w = start(dir, { folders: [project], choose: () => answer });
+  await w.commands['quotaboo.sharedTerminal']();
+  assert.equal(w.terminals.length, 0);
+  answer = 'Open';
+  await w.commands['quotaboo.sharedTerminal']();
+  assert.equal(w.terminals[0].cwd, project);
+  assert.match(w.terminals[0].sent[0], /-L quotaboo new-session$/);
+});

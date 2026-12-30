@@ -14,6 +14,7 @@ QuotaBoo shows your Claude Code, Codex, Grok and Google Antigravity (Gemini) lim
 - [Reopen chats after VS Code closes](#reopen-chats-after-vs-code-closes)
 - [Export and import](#export-and-import)
 - [Clean up](#clean-up)
+- [Phone access](#phone-access)
 - [Desktop app](#desktop-app)
 - [Desktop monitor](#desktop-monitor)
 - [Add-ons](#add-ons)
@@ -67,6 +68,7 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 | Open Dashboard | Opens the full view |
 | Refresh | Reads the latest numbers |
 | Open Desktop Monitor | Opens the small window |
+| Open Shared Terminal | Opens a dedicated tmux session for QuotaBoo Remote on Linux or macOS |
 | Toggle Privacy Mode | Hides or shows names, for example before you share your screen |
 | Continue a Chat in Another Tool or Model | Starts a new chat from notes |
 | Search Old Chats | Finds saved chats |
@@ -299,6 +301,14 @@ If you sync the AIs' own folders, such as `~/.claude`, the same chats count once
 - Saved chats, settings and projects are never listed.
 - Deleted files don't go to the trash.
 
+## Phone access
+
+QuotaBoo Remote lives in a separate repository, `quotaboo-web`. Keep both trusted checkouts side by side on `feature/quotaboo-remote`. Follow the [phone setup guide](../quotaboo-web/README.md) in that checkout for HTTPS and pairing. Starting this extension or the desktop app never starts a phone server.
+
+With tmux installed, run **QuotaBoo: Open Shared Terminal** or use **Open Shared Terminal** in the desktop app. You can also run `tmux -L quotaboo new-session` directly. Start your AI there to see its screen and type from a control phone. All panes on that dedicated tmux server are shared with approved control devices, which can run commands as you. Ordinary terminals and editor side panels stay under desktop control.
+
+Dashboard access includes chat titles and project names. Control access adds chat text, history search and shared shell access. Privacy mode pauses remote reads and input. Stop the companion to revoke all phones. The shells remain open.
+
 ## Desktop app
 
 The dashboard in a window of its own, for when VS Code isn't open or installed. It shares its data and settings with the extension, so you can use both.
@@ -413,6 +423,8 @@ To notice when you sign in to another account, QuotaBoo keeps a scrambled mark o
 For chat efficiency and edit conflicts, QuotaBoo keeps counts and the names of files edited lately. Commands and their output are never saved.
 
 **What leaves your computer**
+
+- When you start QuotaBoo Remote and pair a device, the selected data goes to that device. See [Phone access](#phone-access).
 
 - Limits are checked through Claude Code, Codex and Antigravity, with your existing sign-in.
 - Service status comes from the public status pages of Claude, OpenAI, xAI and Google Cloud. Nothing about you is sent. Google has no page for Antigravity itself, so its status is a hint.

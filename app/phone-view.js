@@ -41,11 +41,11 @@ const trouble = s => s.problem && el('section', { className: `card ${s.problem.w
 function off(s) {
   const about = (title, text) => el('div', { className: 'card' }, h(title, 'h3'), p(text, 'soft small'));
   return [
-    el('section', { className: 'hero' }, drawing(LINKED, 74), h('Use QuotaBoo on your phone'), p('Check your AIs and carry on with your work from the sofa. It works on iPhone and Android, on the same Wi-Fi as this computer.', 'soft'),
+    el('section', { className: 'hero' }, drawing(LINKED, 74), h('Use QuotaBoo on your phone'), p('For iPhone and Android, on the same Wi-Fi as this computer.', 'soft'),
       !s.wanted && !s.problem?.choose && button(s.problem ? 'Try again' : 'Turn on', send('start'), 'first big')),
     trouble(s),
-    !s.problem && el('section', { className: 'three' }, about('Limits', 'What is left in each AI, and when it resets.'), about('Chats', 'Who is working, who waits for you, and what was said.'), about('Terminals', 'Start an AI and type to it from your phone.')),
-    p('Nothing goes through the internet. Only phones that you allow here can connect.', 'soft small'),
+    !s.problem && el('section', { className: 'three' }, about('Limits', 'What is left, and when it resets.'), about('Chats', 'Who is working, and who waits for you.'), about('Terminals', 'Type to your AIs from the phone.')),
+    p('It stays on your Wi-Fi. Only phones you allow can connect.', 'soft small'),
   ];
 }
 
@@ -75,10 +75,10 @@ function prepare(s) {
   const item = (done, now, title, text) => el('li', { className: done ? 'done' : now ? 'now' : '' }, el('i', { textContent: done ? '✓' : '' }), el('div', {}, h(title, 'h3'), !done && p(text, 'soft small')));
   const scan = item(seen, !seen, 'Scan the code', 'With the camera of your iPhone or Android phone.');
   const load = item(loaded, seen && !loaded, 'Download the certificate', 'Tap Download on the phone.');
-  const list = !seen ? [scan, item(false, false, 'Follow the steps on the phone', 'Only once. They let the phone know this computer.'), item(false, false, 'Allow it here', 'You choose what the phone can do.')]
+  const list = !seen ? [scan, item(false, false, 'Follow the steps on the phone', 'Only needed once.'), item(false, false, 'Allow it here', 'You choose what the phone can do.')]
     : kind === 'android' ? [scan, load, item(false, loaded, 'Install it', 'In the phone\'s Settings, search for CA certificate. Choose Install anyway, then QuotaBoo.cer.')]
       : [scan, load, item(false, loaded, 'Install it', 'On the phone: Settings, General, VPN & Device Management. Tap the profile, then Install.'),
-        item(false, loaded, 'Turn on trust', `Also needed after “Profile Installed”. Settings, General, About, and at the very bottom Certificate Trust Settings. Turn on ${name}.`)];
+        item(false, loaded, 'Turn on trust', `Settings, General, About, then Certificate Trust Settings at the very bottom. Turn on ${name}.`)];
   const more = seen && el('details', {}, el('summary', { textContent: 'Details' }), p('To be sure the certificate is yours, compare this SHA-256 fingerprint with the one the phone shows:', 'soft small'), el('code', { className: 'print', textContent: s.setup.fingerprint }),
     refused && p(`The phone's last answer: ${refused}.`, 'soft small'));
   return [
@@ -86,14 +86,14 @@ function prepare(s) {
       el('div', { className: 'side' }, h('Connect your phone'), el('ol', { className: 'todo' }, list),
         refused && el('p', { className: 'miss', textContent: `Your phone doesn't trust this computer yet. ${kind === 'android' ? 'The last step is' : 'One of the last two steps is'} missing.` }),
         more, seen && el('div', { className: 'wait', textContent: 'Goes on by itself when the phone is ready.' }))),
-    el('section', { className: 'card other' }, el('div', {}, h('Set up before, or no certificate?', 'h3'), p('The certificate is optional. Without it, the phone\'s browser warns you first.', 'soft small')), button('Skip this step', send('connect'))),
+    el('section', { className: 'card other' }, el('div', {}, h('Set up before, or no certificate?', 'h3'), p('It also works without. The browser then warns you first.', 'soft small')), button('Skip this step', send('connect'))),
   ];
 }
 
 function connect(s) {
   if (!s.invite) return el('section', { className: 'card' }, el('div', { className: 'wait', textContent: 'Getting a code…' }));
   const left = Math.max(0, Math.ceil((s.invite.until - Date.now()) / 1000));
-  const warns = !s.trusted && el('div', { className: 'miss' }, p('Does the browser say “not private”? That is because the certificate is missing. On your own Wi-Fi you can go on:'),
+  const warns = !s.trusted && el('div', { className: 'miss' }, p('“Not private”? The certificate is missing. On your own Wi-Fi you can go on:'),
     el('ul', {}, el('li', { textContent: 'iPhone: Show Details, then visit this website' }), el('li', { textContent: 'Android: Advanced, then Proceed' })));
   return el('section', { className: 'card pair' }, code(s.invite.qr, 'Code that connects the phone'),
     el('div', { className: 'side' }, h('Scan to connect'), s.opening ? el('div', { className: 'wait', textContent: 'Your phone is opening QuotaBoo. If it doesn\'t, scan this code.' }) : p('Point the phone\'s camera at the code and tap the link.', 'soft'),
@@ -123,8 +123,8 @@ function on(s) {
     calm && phones(s),
     calm && el('section', { className: 'card' }, h('Terminals on your phone', 'h3'),
       s.terminals.no ? [p(s.terminals.no, 'soft'), s.terminals.command && command(s.terminals.command)]
-        : [p('On the phone, open a chat and tap Continue here. It moves into a shared terminal, which you can use on both.', 'soft'), ...s.terminals.open.map(terminal), el('div', { className: 'row' }, button('New shared terminal…', send('terminal'), 'link'))]),
-    calm && p('You can close QuotaBoo\'s window. Your phones stay connected while it is in the tray and this computer is awake. Turning this off is a pause; Remove ends a phone\'s access.', 'soft small'),
+        : [p('Open a chat on the phone and tap Continue here. It moves to a shared terminal, for both.', 'soft'), ...s.terminals.open.map(terminal), el('div', { className: 'row' }, button('New shared terminal…', send('terminal'), 'link'))]),
+    calm && p('You can close this window. Phones stay connected while this computer is awake.', 'soft small'),
   ];
 }
 

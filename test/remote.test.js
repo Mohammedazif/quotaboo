@@ -53,6 +53,15 @@ test('remote view has usage and reset percentages, no raw metadata or chat ident
   }
 });
 
+test('an alert is on the phone at once, not only with the next reading', async () => {
+  const { record } = require('../notifications.js');
+  put(config, '{}');
+  put(latest, JSON.stringify(reading));
+  record('Claude is done', 'Paint the boat');
+  const { alerts } = await createRemote({ terminal: stub().terminal }).state(false);
+  assert.deepEqual(alerts.map(a => a.title), ['Claude is done', 'Reminder']);
+});
+
 test('desktop privacy immediately blocks reads and control, including unreadable settings', async () => {
   const { terminal, calls } = stub();
   const r = createRemote({ terminal });
@@ -99,7 +108,7 @@ test('terminal input uses stdin and an explicit pane, rejects invalid keys, scri
     await assert.rejects(terminal.input({ id, program: 'claude', ...invalid }, noCheck));
   await assert.rejects(terminal.create('../', noCheck));
   mock.program = 'bash';
-  await assert.rejects(terminal.input({ id, program: 'claude', text }, noCheck), /foreground/);
+  await assert.rejects(terminal.input({ id, program: 'claude', text }, noCheck), /Another program/);
   mock.pid++;
   await assert.rejects(terminal.screen(id), /closed/);
   await assert.rejects(terminal.screen('%3'), /closed/);
@@ -138,6 +147,67 @@ test('real tmux can create, read and type in an isolated server', { skip: !linux
     await wait();
   }
   assert.fail('Expected output from the isolated shared terminal');
+});
+
+test('a terminal has the phone\'s size while it looks, and the laptop\'s again after that, with its colours', { skip: !linux || !require('../platform.js').findBin('tmux') }, async t => {
+  const { execFile } = require('child_process');
+  const socket = root + '/size-test.sock';
+  const execute = (bin, args, input) => new Promise((resolve, reject) => {
+    assert.deepEqual(args.slice(0, 2), ['-L', 'quotaboo']);
+    const child = execFile(bin, ['-S', socket, '-f', '/dev/null', ...args.slice(2)], { timeout: 4000, env: { ...process.env, TMUX: '', SHELL: '/bin/sh' } },
+      (err, out, stderr) => err ? reject(Object.assign(err, { stderr })) : resolve(out));
+    child.stdin.on('error', () => {}).end(input);
+  });
+  const bin = require('../platform.js').findBin('tmux');
+  const terminal = terminals({ projects: [root], execute, bin });
+  const ask = (...args) => execute(bin, ['-L', 'quotaboo', ...args]).then(s => s.trim());
+  t.after(() => ask('kill-server').catch(() => {}));
+  const { id } = await terminal.create(0, noCheck);
+  const size = () => ask('display-message', '-p', '#{window_width}x#{window_height}');
+  const mode = () => ask('show-options', '-w', 'window-size');
+  assert.equal(await size(), '84x30');
+  assert.equal((await terminal.screen(id)).fits, false); // an older page says no size
+  assert.equal((await terminal.screen(id, { cols: 47, rows: 32 })).fits, false); // nobody opened it yet
+  assert.equal((await terminal.screen(id, { cols: 47, rows: 32, opened: true })).fits, true);
+  assert.equal(await size(), '47x32');
+  assert.equal((await terminal.screen(id, { cols: 90, rows: 40 })).fits, false); // a second phone that only looks
+  assert.equal(await size(), '47x32');
+  for (const cols of [5, 1000, 'x', undefined, 47.5]) assert.equal((await terminal.screen(id, { cols, rows: 32, opened: true })).fits, false);
+  const { program } = await terminal.screen(id);
+  await terminal.input({ id, program, text: "printf '\\033[31mred\\033[0m plain\\n'", submit: true }, noCheck);
+  const until = async f => { for (let i = 0; i < 90; i++) { if (await f()) return; await new Promise(r => setTimeout(r, 100)); } assert.fail('It did not happen: ' + f); };
+  // Programs that have the whole screen are scrolled themselves: with the mouse if they know it, or else with the keys.
+  assert.deepEqual([(await terminal.screen(id)).own, await terminal.scroll({ id, program, lines: -5 }, noCheck)], [false, {}]);
+  const heard = root + '/heard';
+  put(root + '/wheel.py', `import sys,tty,os,termios
+before = termios.tcgetattr(0)
+tty.setraw(0)
+sys.stdout.write('\\x1b[?1049h' + ('\\x1b[?1000h\\x1b[?1006h' if sys.argv[1] == 'mouse' else '') + 'READY-' + sys.argv[1]); sys.stdout.flush()
+while True:
+  b = os.read(0, 999)
+  if b == b'q': break
+  open('${heard}', 'ab').write(b)
+sys.stdout.write('\\x1b[?1000l\\x1b[?1006l\\x1b[?1049l'); sys.stdout.flush()
+termios.tcsetattr(0, termios.TCSANOW, before)
+`);
+  for (const [kind, up, down] of [['mouse', '\x1b[<64;24;16M'.repeat(2), '\x1b[<65;24;16M'], ['keys', '\x1b[A'.repeat(4), '\x1b[B'.repeat(2)]]) {
+    await terminal.input({ id, program, text: 'python3 ' + root + '/wheel.py ' + kind, submit: true }, noCheck);
+    let now;
+    await until(async () => { now = await terminal.screen(id, { cols: 47, rows: 32, opened: true }); return now.own && now.text.includes('READY-' + kind); });
+    await terminal.scroll({ id, program: now.program, lines: -4 }, noCheck);
+    await terminal.scroll({ id, program: now.program, lines: 2 }, noCheck);
+    await until(async () => require('fs').existsSync(heard) && require('fs').readFileSync(heard, 'latin1').length >= (up + down).length);
+    assert.equal(require('fs').readFileSync(heard, 'latin1'), up + down);
+    require('fs').rmSync(heard);
+    for (const lines of [0, 1.5, 999, '3', undefined]) await assert.rejects(terminal.scroll({ id, program: now.program, lines }, noCheck), /scrolled/);
+    await assert.rejects(terminal.scroll({ id, program: 'other', lines: 1 }, noCheck), /Another program/);
+    await terminal.input({ id, program: now.program, text: 'q' }, noCheck);
+    await until(async () => { const s = await terminal.screen(id); return !s.own && s.program === program; });
+  }
+  await terminal.input({ id, program, text: "printf '\\033[31mred\\033[0m plain\\n'", submit: true }, noCheck);
+  await until(async () => /\x1b\[31mred\x1b\[(39|0)?m plain/.test((await terminal.screen(id)).text));
+  assert.equal(await mode(), 'window-size manual');
+  await until(async () => await mode() === ''); // the phone looked away
 });
 
 test('an AI that is off on the laptop is off on the phone, and the phone can change it', async () => {

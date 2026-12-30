@@ -80,7 +80,7 @@ function activate(context) {
     const latest = APP && data ? data.folders.reduce((a, f) => (f.last > (a ? a.last : 0) ? f : a), null) : null;
     if (latest) roots.push(latest.path);
     const warns = APP ? undefined : vscode.workspace.getConfiguration('terminal.integrated').get('confirmOnExit') !== 'never';
-    return display(data && { ...data, ...accountList(), backup: backup.info(), closed: closedChats, warnsBeforeClose: warns, phone: APP || undefined }, roots);
+    return display(data && { ...data, ...accountList(), backup: backup.info(), closed: closedChats, warnsBeforeClose: warns, phone: APP || undefined, startup: APP ? vscode.env.startsWithComputer() : undefined }, roots);
   }
   const publish = more => { const shown = pageData(); for (const w of webviews) w.postMessage({ data: shown, error: shownError(), old: stale, ...more }); };
 
@@ -1275,6 +1275,7 @@ function activate(context) {
       if (m === 'clearNotifications') clearAlerts();
       if (m === 'desktop') desktop();
       if (m === 'phone' && APP) vscode.commands.executeCommand('app.phone');
+      if (typeof m?.startup === 'boolean' && APP) { vscode.commands.executeCommand('app.startup', m.startup); publish(); }
       if (m?.jump) {
         const s = data?.sessions.find(isChat(m.jump, m.tool));
         if (s && !isPrivate()) jump(s);

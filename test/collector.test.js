@@ -492,6 +492,8 @@ test('hook: tells you about long replies and questions, and can be switched off'
   run('Stop'); // too quick to mention
   put(`${dir}/data/turns/s1`, String(Date.now() - 5 * 60e3));
   run('Stop', {}, { QUOTABOO_CHECK: '1' }); // the monitor's own check
+  run('UserPromptSubmit', { prompt: '<task-notification>\n<task-id>b1</task-id>' }); // a background task ended during the reply
+  run('UserPromptSubmit', { prompt: '<agent-message from="a1">' });
   run('Stop');
   run('Notification', { notification_type: 'permission_prompt' });
   run('PreToolUse', { tool_name: 'AskUserQuestion' }); // the same question again

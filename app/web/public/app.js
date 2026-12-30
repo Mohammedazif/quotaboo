@@ -3,10 +3,10 @@ const root = document.querySelector('#app');
 const notice = document.querySelector('#notice');
 const given = new URLSearchParams(location.hash.slice(1));
 const code = given.get('pair');
-// The icon on the home screen opens the address it was made from. That holds a key that works once, see homeKey().
-let once = given.get('app');
+// The icon on the home screen starts at an address with a key that works once, see homeKey().
+let once = given.get('app') || new URLSearchParams(location.search).get('app');
 const installed = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-if (location.hash) history.replaceState(null, '', '/');
+if (location.hash || location.search) history.replaceState(null, '', '/');
 const fmt = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 const num = n => fmt.format(n || 0);
 const age = at => {
@@ -14,11 +14,11 @@ const age = at => {
   return m < 1 ? 'just now' : m < 60 ? m + 'm ago' : m < 1440 ? Math.floor(m / 60) + 'h ago' : Math.floor(m / 1440) + 'd ago';
 };
 function reset(l) {
-  if (l.expired) return 'Reading expired';
+  if (l.expired) return 'Out of date';
   if (l.idle) return 'Starts on next use';
-  if (!l.resetsAt) return l.resetLabel ? 'Resets ' + l.resetLabel : 'Reset unknown';
+  if (!l.resetsAt) return l.resetLabel ? 'Resets ' + l.resetLabel : 'Reset time unknown';
   const m = Math.ceil((l.resetsAt - Date.now()) / 60000);
-  return m <= 0 ? 'Awaiting refresh' : 'Resets in ' + (m >= 1440 ? Math.floor(m / 1440) + 'd ' + Math.floor(m % 1440 / 60) + 'h' :
+  return m <= 0 ? 'Just reset' : 'Resets in ' + (m >= 1440 ? Math.floor(m / 1440) + 'd ' + Math.floor(m % 1440 / 60) + 'h' :
     (m >= 60 ? Math.floor(m / 60) + 'h ' : '') + m % 60 + 'm');
 }
 
@@ -58,6 +58,7 @@ const icons = {
   moon: 'M21 14A9 9 0 0 1 10 3 9.2 9.2 0 1 0 21 14Z',
   system: 'M21 12A9 9 0 1 1 3 12 9 9 0 1 1 21 12Z',
   check: 'M4 13 9 18 20 6', close: 'M6 6 18 18M6 18 18 6',
+  scan: 'M4 8V5.5Q4 4 5.5 4H8M16 4H18.5Q20 4 20 5.5V8M20 16V18.5Q20 20 18.5 20H16M8 20H5.5Q4 20 4 18.5V16M8 8H11V11H8ZM13.5 13.5H16V16H13.5Z',
   search: 'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM16 16 21 21',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7V12L15 14',
   refresh: 'M20 9A8.5 8.5 0 1 0 20 15M20 4V9H15',
@@ -185,7 +186,7 @@ function aiSwitches() {
     b.disabled = !data.control;
     return b;
   });
-  return [row(el('h3', '', 'AIs'), small(data.control ? 'Same as on your laptop' : 'Change these on your laptop')), div('ais', ...rows)];
+  return [row(el('h3', '', 'AIs'), small(data.control ? 'Same as on your computer' : 'Change these on your computer')), div('ais', ...rows)];
 }
 function settings() {
   showSheet('Connection',
@@ -229,8 +230,7 @@ function signIn(message) {
   forget();
   const input = Object.assign(el('input', 'code'), { type: 'text', inputMode: 'numeric', placeholder: '000 000', maxLength: 7, required: true, autocomplete: 'one-time-code' });
   input.setAttribute('aria-label', 'Pairing code');
-  const submit = el('button', 'primary', 'Connect');
-  const form = el('form', 'pin', input, submit);
+  const form = el('form', 'pin', input);
   // The sixth digit sends it.
   input.oninput = () => {
     const pin = input.value.replace(/\D/g, '').slice(0, 6);
@@ -240,39 +240,82 @@ function signIn(message) {
   form.onsubmit = e => {
     e.preventDefault();
     const pin = input.value.replace(/\s/g, '');
-    if (!/^\d{6}$/.test(pin)) return toast('Type the 6 digits that your laptop shows.');
+    if (!/^\d{6}$/.test(pin)) return toast('Type all 6 digits.');
     pair(pin);
   };
-  center(title('Connect to your laptop'), el('p', '', 'In QuotaBoo on your laptop, choose Phone. Then type the 6-digit number it shows.'),
-    message && el('p', 'warn', message), form);
+  form.hidden = true;
+  const type = link('Type a number', () => { type.hidden = true; form.hidden = false; input.focus(); });
+  const look = button('Scan code', scan);
+  look.prepend(icon('scan', 19));
+  center(title('Connect to your computer'), message ? el('p', 'warn', message) : el('p', '', 'Allow this phone there when it asks.'),
+    button('Connect', () => pair(), 'primary'), navigator.mediaDevices?.getUserMedia ? look : null, type, form);
 }
+// The camera of an iPhone always opens a code in Safari, never in the icon on the home screen. So the icon can scan it itself.
+// The pictures stay on the phone.
+function reader() {
+  if (window.jsQR) return Promise.resolve();
+  return new Promise((ok, no) => document.head.append(Object.assign(el('script'), { src: '/jsqr.js', onload: ok, onerror: no })));
+}
+async function scan() {
+  const video = Object.assign(el('video', 'camera'), { muted: true, playsInline: true });
+  showSheet('Scan code', video, text('On your computer, open Phone, then Add another phone.'));
+  const mine = sheet;
+  let stream;
+  try {
+    [stream] = await Promise.all([navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } } }), reader()]);
+    video.srcObject = stream;
+    await video.play();
+    const canvas = el('canvas'), picture = canvas.getContext('2d', { willReadFrequently: true });
+    while (sheet === mine) {
+      const small = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight, 1));
+      canvas.width = video.videoWidth * small;
+      canvas.height = video.videoHeight * small;
+      if (canvas.width && canvas.height) {
+        picture.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const found = window.jsQR(picture.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height, { inversionAttempts: 'dontInvert' })?.data;
+        const url = found && URL.canParse(found) ? new URL(found) : null;
+        const key = url && new URLSearchParams(url.hash.slice(1)).get('pair');
+        if (key && url.origin === location.origin) { dismiss(); pair(key); return; }
+        if (found) video.nextSibling.textContent = 'That is not the code for this computer.';
+      }
+      await new Promise(ok => setTimeout(ok, 150));
+    }
+  } catch { if (sheet === mine) { dismiss(); toast('The camera can’t be used. Allow it in the phone’s settings, or tap Connect.'); } }
+  finally { stream?.getTracks().forEach(t => t.stop()); }
+}
+// Without a number, the laptop asks whether this phone may connect.
 async function pair(value) {
   center(title('Connecting…'));
-  try { const r = await api('pair', { code: value }); waiting(r.waiting); }
-  catch (e) { signIn(e.status ? e.message : 'Cannot reach your laptop.'); }
+  try { const r = await api(value ? 'pair' : 'ask', value ? { code: value } : {}); waiting(r.waiting); }
+  catch (e) { signIn(e.status ? e.message : 'Cannot reach your computer.'); }
 }
 function waiting(number) {
-  center(title('Allow it on your laptop'), div('panel code', number), el('p', '', 'Your laptop shows this same number. Choose there what this phone can do.'), div('spin'), link('Cancel', logout));
+  center(title('Allow it on your computer'), div('panel code', number), el('p', '', 'It shows this number too.'), div('spin'), link('Cancel', logout));
   schedule(1200);
 }
 async function logout() {
   forget();
   center(title('Disconnecting…'));
   try { await api('logout'); signIn(); }
-  catch { center(title('Not disconnected yet'), text('Try again, or remove this phone on your laptop.'), button('Retry', logout)); }
+  catch { center(title('Not disconnected yet'), text('Try again, or remove it on your computer.'), button('Retry', logout)); }
 }
 async function resume(key) {
   try { await api('resume', { key }); schedule(50); }
   catch (e) { if (e.status) signIn(); else { once = key; schedule(3000); } }
 }
-// In the browser, the address gets a key for the home screen icon, so that starts connected.
+// The home screen icon starts connected: the laptop puts a key into the manifest, which is read again here now that this
+// phone is connected. The address gets one too, for browsers that start the icon there.
 let keyed = false;
 async function homeKey() {
   if (keyed || installed || !/^https?:$/.test(location.protocol)) return;
   keyed = true;
   try {
     const { key } = await api('home');
-    if (key) history.replaceState(history.state, '', '/#app=' + key);
+    if (!key) return;
+    history.replaceState(history.state, '', '/#app=' + key);
+    const manifest = document.querySelector('link[rel=manifest]');
+    const mine = manifest?.cloneNode();
+    if (mine) { mine.href = '/manifest.webmanifest?app=' + key; manifest.replaceWith(mine); }
   } catch { /* the icon asks for a number then */ }
 }
 // You can pass the browser's warning by hand. Then the icon can stay empty and a new start can warn again, so say what is missing.
@@ -286,11 +329,68 @@ async function trust(check) {
 async function fixTrust() {
   try { location.href = (await api('setup')).url; } catch (e) { failure(e); }
 }
+// ---- Alerts. While the app is open it shows a new one itself. When it isn't, the phone gets it from the laptop, if you turn
+// that on. An iPhone allows that only for the icon on its home screen, and every phone only with the certificate.
+let heard, listening, asked = false; // listening: undefined until the phone has said it
+const canListen = () => 'PushManager' in window && 'Notification' in window && 'serviceWorker' in navigator;
+const keyOf = sub => { const k = sub?.options?.applicationServerKey; return k ? btoa(String.fromCharCode(...new Uint8Array(k))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : null; };
+let lastSeen = 0;
+try { lastSeen = Number(localStorage.getItem('quotaboo-alerts')) || 0; } catch { /* Browser storage is optional. */ }
+const newest = () => Math.max(0, ...data.alerts.filter(a => !a.muted).map(a => a.at));
+function hear() {
+  const loud = data.alerts.filter(a => !a.muted);
+  const at = newest();
+  if (heard !== undefined && at > heard && page !== 'Alerts') {
+    const [first] = loud.filter(a => a.at > heard).sort((a, b) => b.at - a.at);
+    toast(first.title + '. ' + first.body);
+  }
+  heard = at;
+  if (page === 'Alerts' && !pane && !chat && at > lastSeen) {
+    lastSeen = at;
+    try { localStorage.setItem('quotaboo-alerts', String(at)); } catch { /* session only */ }
+  }
+}
+// What this phone said before, told to the laptop again, which forgets it together with the phone.
+async function listen() {
+  if (asked || !data.alertKey || !canListen()) return;
+  asked = true;
+  try {
+    const there = await navigator.serviceWorker.getRegistration();
+    const sub = await there?.pushManager.getSubscription();
+    listening = Boolean(sub && keyOf(sub) === data.alertKey && Notification.permission === 'granted');
+    if (listening) await api('alerts', { push: sub });
+  } catch { asked = false; }
+  if (page === 'Alerts') { previous = ''; if (!sheet && !pane && !chat && data) render(); }
+}
+async function setListening(on) {
+  try {
+    if (on && await Notification.requestPermission() !== 'granted') return toast('Allow notifications for QuotaBoo in your phone’s settings.');
+    const worker = await Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(Error('worker')), 6000))]);
+    const old = await worker.pushManager.getSubscription();
+    if (old && (!on || keyOf(old) !== data.alertKey)) await old.unsubscribe();
+    if (on) {
+      const sub = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(data.alertKey.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)) });
+      await api('alerts', { push: sub, hello: true });
+    } else await api('alerts', {});
+    listening = on;
+  } catch (e) { toast(e.status ? e.message : on ? 'Alerts could not be turned on. They need internet and the certificate.' : 'Try again.'); }
+  finally { if (data && page === 'Alerts') render(); }
+}
+function alertSwitch() {
+  if (data.demo || !data.alertKey) return null;
+  const apple = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  if (!canListen()) return div('panel stack', el('h3', '', 'Alerts on this phone'), text(apple && !installed ? 'First add QuotaBoo to your Home Screen and open it there.' : 'Here they only show while QuotaBoo is open.'));
+  const b = named(button(null, async () => { b.disabled = true; await setListening(!listening); }, 'toggle'), 'Alerts on this phone');
+  b.append(icon('Alerts', 22), el('span', 'grow', 'Alerts on this phone'), el('i', 'knob'));
+  b.setAttribute('role', 'switch');
+  b.setAttribute('aria-checked', String(Boolean(listening)));
+  return div('block', b, text('Also when QuotaBoo is closed. Sent encrypted through ' + (apple ? 'Apple' : 'your browser’s maker') + '.'));
+}
 function schedule(ms) { clearTimeout(timer); timer = setTimeout(refresh, ms); }
 function failure(e) {
   if (e.status === 401) return signIn();
   if (e.status === 423) { forget(); center(title('Privacy mode')); schedule(1000); return; }
-  toast(e.status ? e.message : 'Connection lost. Check the laptop before retrying.');
+  toast(e.status ? e.message : 'No answer from your computer. Try again.');
 }
 async function refresh() {
   if (polling) return schedule(500);
@@ -306,11 +406,13 @@ async function refresh() {
     trust(r.check);
     if (r.locked) {
       forget();
-      center(title('Privacy mode'), text('Sharing is paused. Check Privacy mode and refresh QuotaBoo on the laptop.'), link('Disconnect', logout));
+      center(title('Privacy mode'), text('Turn it off on your computer to go on.'), link('Disconnect', logout));
       return schedule(3000);
     }
     const signature = Math.floor(Date.now() / 60000) + JSON.stringify(r);
     data = r;
+    hear();
+    listen();
     if (restore) {
       const last = restore;
       restore = undefined;
@@ -337,7 +439,7 @@ async function refresh() {
     const route = restore || (data && { page, pane: pane?.id, chat: chat?.id, tool: chat?.tool });
     forget();
     restore = route;
-    center(title('Waiting for your laptop'), el('p', '', 'This connects by itself. On the laptop, QuotaBoo must be open with Phone turned on, and both need the same Wi-Fi.'), div('spin'));
+    center(title('Waiting for your computer'), el('p', '', 'Is QuotaBoo open there, with Phone on? Are both on the same Wi-Fi?'), div('spin'));
     schedule(3000);
   } finally {
     polling = false;
@@ -377,19 +479,19 @@ function limits(id) {
     const lines = t.limits.map(l => div('window', row(l.name || l.label, el('b', '', left(l) === null ? '—' : left(l) + '% left')),
       left(l) !== null && meter(left(l)), text([reset(l), l.forecast, l.budget].filter(Boolean).join(' · '))));
     return div('panel limit ' + t.id.split('-')[0], div('line', badge(t.id), label(t.name, [t.plan, t.planEndsLabel && 'Ends ' + t.planEndsLabel].filter(Boolean).join(' · '))),
-      ...(t.signedOut ? [text('Signed out')] : t.sameAs ? [text('Shares quota with ' + tool(t.sameAs))] : lines.length ? lines : [text('No current reading')]),
-      row('Tokens today', num(t.today)), !!t.reserve && row('Reserve', t.reserve + '%'), t.room && text(t.room), t.limitsAt && text('Limit reading ' + age(t.limitsAt)));
+      ...(t.signedOut ? [text('Signed out')] : t.sameAs ? [text('Shares limits with ' + tool(t.sameAs))] : lines.length ? lines : [text('Not known now')]),
+      row('Tokens today', num(t.today)), !!t.reserve && row('Reserve', t.reserve + '%'), t.room && text(t.room), t.limitsAt && text('Updated ' + age(t.limitsAt)));
   });
-  showSheet('Quota details', ...cards, id && data.tools.length > 1 && link('View all limits', () => limits()));
+  showSheet('Limits', ...cards, id && data.tools.length > 1 && link('All limits', () => limits()));
 }
 function quotaPanel() {
   if (!data.tools.length && data.ais?.some(a => !a.on)) return div('panel empty stack', 'Every AI is turned off.', button('Choose AIs', settings, 'primary compact'));
-  if (!data.tools.length) return empty(data.generatedAt ? 'No limits available.' : 'Open QuotaBoo on the laptop for the first reading.');
+  if (!data.tools.length) return empty(data.generatedAt ? 'No limits yet.' : 'Open QuotaBoo on your computer first.');
   const all = link('Details', () => limits());
   all.append(icon('next', 15));
   const strip = div('dials', ...data.tools.map(dial));
   strip.onscroll = () => { dialScroll = strip.scrollLeft; };
-  return el('section', 'quota panel', row(el('h2', '', 'Quota remaining'), all), strip);
+  return el('section', 'quota panel', row(el('h2', '', 'Limits left'), all), strip);
 }
 const total = k => data.tools.reduce((n, t) => n + t[k], 0);
 const daysOf = days => Array.from({ length: days }, (_, i) => {
@@ -418,7 +520,7 @@ function status(s) {
   return el('span', 'status ' + cls, el('i', 'dot'), stateOf(s));
 }
 const sessionFor = p => data.sessions.find(s => s.terminal === p.id);
-const paneLabel = p => 'Pane ' + p.target.replace(/^%/, '');
+const paneLabel = p => 'Terminal ' + p.target.replace(/^%/, '');
 const byID = id => data.control && data.terminal?.shared.find(p => p.id === id);
 const sorted = () => [...data.sessions].sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || Number(!!b.busy) - Number(!!a.busy) || b.last - a.last);
 function chatRow(s) {
@@ -445,7 +547,7 @@ const hide = (note, label) => iconButton('close', label, () => {
 }, 'quiet');
 function notes() {
   if (untrusted) return hidden.has('trust-tip') ? null : div('panel note', div('badge', icon('shield')), div('grow', el('h3', '', 'Want it on your home screen?'),
-    text('It works in the browser now. For an app icon, this phone has to trust your laptop first.'), button('Set it up', fixTrust, 'primary compact')), hide('trust-tip', 'Hide this note'));
+    text('For an app icon, this phone needs your computer’s certificate.'), button('Set it up', fixTrust, 'primary compact')), hide('trust-tip', 'Hide this note'));
   const android = /Android/.test(navigator.userAgent);
   if (installed || data.demo || hidden.has('home-tip') || !(android || /iPhone|iPad/.test(navigator.userAgent))) return null;
   return div('panel note', div('badge', icon('share')), div('grow', el('h3', '', 'Keep QuotaBoo on your home screen'),
@@ -456,7 +558,7 @@ function home() {
   all.append(icon('next', 15));
   const count = el('span', 'count', data.sessions.length);
   const sessions = div('block', row(el('h2', 'line', 'Open chats', count), all),
-    grouped(sorted().slice(0, 4).map(chatRow), 'No open chats on this laptop.'));
+    grouped(sorted().slice(0, 4).map(chatRow), 'No open chats.'));
   const status = div('line freshness', data.generatedAt && el('small', Date.now() - Date.parse(data.generatedAt) > 180000 ? 'warn' : '', 'Updated ' + age(data.generatedAt)),
     iconButton('refresh', 'Refresh dashboard', manualRefresh, 'quiet'));
   const side = div('overview-side', data.generatedAt && usagePreview(),
@@ -485,13 +587,13 @@ function chats() {
     const rows = sorted().filter(s => (filter === 'All' || stateOf(s) === filter) &&
       [s.name, s.folder, tool(s.tool)].some(v => v?.toLowerCase().includes(q)));
     submit.disabled = q.length < 2;
-    const current = [filters, grouped(rows.map(chatRow), 'No matching open chats.')];
+    const current = [filters, grouped(rows.map(chatRow), 'No open chat matches.')];
     if (results) {
       list.replaceChildren(heading('Search results', link('Clear', () => { results = null; query = ''; render(); })),
-        grouped(results.map(s => chatRow({ ...s, ...data.sessions.find(r => s.id === r.id && s.tool === r.tool) })), 'No conversations found.'));
+        grouped(results.map(s => chatRow({ ...s, ...data.sessions.find(r => s.id === r.id && s.tool === r.tool) })), 'No chats found.'));
     } else {
       list.replaceChildren(...current);
-      if (q.length >= 2 && data.control) list.append(link('Search saved messages', () => form.requestSubmit()));
+      if (q.length >= 2 && data.control) list.append(link('Search all chats', () => form.requestSubmit()));
     }
   }
   update();
@@ -501,7 +603,7 @@ function chats() {
     if (!data.control || query.trim().length < 2) return;
     const stamp = epoch, submitted = query;
     submit.disabled = true;
-    list.replaceChildren(empty('Searching saved messages…'));
+    list.replaceChildren(empty('Searching…'));
     try {
       const r = await api('search', { query: submitted });
       if (stamp === epoch && submitted === query) { results = r.items; update(); input.blur(); }
@@ -559,16 +661,16 @@ async function openChat(s, restoring = false) {
 function conversation() {
   const p = byID(chat.terminal);
   const heading = detailHeader(page, div('detail-title', el('h3', 'cut', chat.name), el('small', 'cut', [tool(chat.tool), chat.folder].filter(Boolean).join(' · '))),
-    iconButton('refresh', 'Refresh conversation', () => openChat(chat), 'round refresh-chat'));
+    iconButton('refresh', 'Refresh chat', () => openChat(chat), 'round refresh-chat'));
   const stats = [chat.tokens && num(chat.tokens) + ' tokens', chat.contextMax && num(chat.context) + ' / ' + num(chat.contextMax) + ' context'].filter(Boolean);
-  const turns = !chat.turns ? [empty('Loading recent messages…')] : !chat.turns.length ? [empty('No recent messages available.')] :
+  const turns = !chat.turns ? [empty('Loading…')] : !chat.turns.length ? [empty('No messages yet.')] :
     chat.turns.flatMap(t => [div('message own', el('b', '', 'You'), div('bubble', t.ask)),
       t.reply && div('message', div('line', badge(chat.tool), el('b', '', tool(chat.tool))), div('bubble', t.reply))]);
   const go = !p && wayOf(chat);
-  const reply = p ? button('Open terminal to reply', () => openPane(p), 'primary') : button('Continue here', () => continueSheet(chat), 'primary');
+  const reply = p ? button('Reply in terminal', () => openPane(p), 'primary') : button('Continue here', () => continueSheet(chat), 'primary');
   reply.prepend(icon('Terminals', 19));
   return [heading, div('messages', (stats.length || chat.last) ? div('conversation-stats', chat.last && status(chat), small(stats.join(' · '))) : null, ...turns),
-    div('reply', p || go ? reply : text(data.terminal?.available ? 'Close this chat on your laptop to continue it here.' : 'To reply from here, install tmux on your laptop.'))];
+    div('reply', p || go ? reply : text(data.terminal?.available ? 'Close this chat on your computer to continue it here.' : 'To reply here, install tmux on your computer.'))];
 }
 // How this chat can go on in a shared terminal. One that is closed on the laptop just opens again.
 function wayOf(c) {
@@ -580,15 +682,15 @@ function continueSheet(c) {
   const s = data.sessions.find(x => x.id === c.id && x.tool === c.tool) || c;
   const how = wayOf(c);
   const wait = how === 'move' && s.busy;
-  const about = wait ? 'It is working in its terminal on the laptop. You can continue here once it has finished.'
-    : how === 'move' ? 'It closes in its terminal on the laptop and opens again in a shared one, with everything that was said. Then you can use it on both. Tasks it still runs in the background end.'
-    : how === 'join' ? 'It opens here too. The laptop keeps showing it.'
-    : how === 'copy' ? 'This chat is open where a phone can’t type, like a side panel. You get a copy that begins with everything said so far.'
-    : 'It opens again on the laptop, in a shared terminal.';
+  const about = wait ? 'It is still working. You can continue once it has finished.'
+    : how === 'move' ? 'The chat moves to a shared terminal, for your computer and this phone. Its background tasks stop.'
+    : how === 'join' ? 'It stays open on the computer too.'
+    : how === 'copy' ? 'You get a copy with everything said so far.'
+    : 'It opens in a shared terminal, for your computer and this phone.';
   const start = button(how === 'copy' ? 'Continue in a copy' : 'Continue here', () => enter(start, 'Opening…', () => api('continue', { id: c.id, tool: c.tool })), 'primary');
   start.disabled = wait;
   showSheet('Continue here', div('line', badge(c.tool), label(c.name, [tool(c.tool), c.folder].filter(Boolean).join(' · '))), text(about),
-    how === 'move' && s.waiting && !wait && text('It is waiting for an answer there. That question is dropped, so tell it here how to go on.'), start);
+    how === 'move' && s.waiting && !wait && text('Its question is dropped. Tell it here how to go on.'), start);
 }
 // Runs something that gives a shared terminal, and shows that.
 async function enter(b, busy, run) {
@@ -604,7 +706,7 @@ async function enter(b, busy, run) {
     data = r;
     const p = byID(id);
     if (p) openPane(p);
-    else { render(); toast('That terminal has closed again. Look at the laptop.'); }
+    else { render(); toast('That terminal closed again. Look at your computer.'); }
   } catch (e) { if (stamp === epoch) { dismiss(); failure(e); } }
 }
 function closeSheet(p) {
@@ -622,7 +724,7 @@ function closeSheet(p) {
     } catch (e) { dismiss(); failure(e); }
   }, 'danger');
   showSheet('Close this terminal?', div('line', programBadge(p, s), label(s?.name || p.folder || 'Shell', [p.program, paneLabel(p)].join(' · '))),
-    text((s?.busy ? 'It is working now, and that stops. ' : '') + (s || programProvider(p.program) ? 'The chat is kept, and you can open it again later. ' : 'What runs in it ends. ') + 'It closes on the laptop too.'), end);
+    text((s?.busy ? 'It is still working, and that stops. ' : '') + (s || programProvider(p.program) ? 'The chat is kept. ' : 'What runs in it stops. ') + 'It closes on the computer too.'), end);
 }
 function programBadge(p, s) {
   const provider = s?.tool || programProvider(p.program);
@@ -642,9 +744,9 @@ function newTerminal() {
   const options = data.terminal.projects.map((name, i) => Object.assign(el('option', '', name), { value: String(i), selected: i === selectedProject }));
   const select = Object.assign(el('select', '', ...options), { id: 'project' });
   select.onchange = () => { selectedProject = Number(select.value); };
-  const add = button('Start shell', () => enter(add, 'Starting…', () => api('create', { project: selectedProject })), 'primary');
-  showSheet('New terminal', Object.assign(el('label', 'stack', 'Starting folder', select), { htmlFor: select.id }),
-    text('The shell runs on ' + data.host + ' and stays open after you disconnect.'), add);
+  const add = button('Open terminal', () => enter(add, 'Opening…', () => api('create', { project: selectedProject })), 'primary');
+  showSheet('New terminal', Object.assign(el('label', 'stack', 'Folder', select), { htmlFor: select.id }),
+    text('Type claude or codex in it to start an AI.'), add);
 }
 const elsewhere = () => sorted().filter(s => !byID(s.terminal) && s.go);
 function elsewhereRow(s) {
@@ -654,15 +756,15 @@ function elsewhereRow(s) {
 }
 function terminals() {
   const t = data.terminal;
-  if (!data.control || !t) return [title('Terminals'), empty('This phone can only see the dashboard. Give it full access on your laptop, under Phone.')];
-  const add = button('New shell', newTerminal, 'primary compact');
+  if (!data.control || !t) return [title('Terminals'), empty('This phone can only see the dashboard. To change that, open Phone on your computer.')];
+  const add = button('New terminal', newTerminal, 'primary compact');
   add.prepend(icon('plus', 18));
   return [row(title('Terminals'), t.available && add),
-    !t.available && empty('Install tmux on your laptop. Then turn phone access off and on again to share terminals.'),
+    !t.available && empty('Terminals need tmux. Install it on your computer, then turn Phone off and on.'),
     t.available && div('block', heading('Shared terminals', small(t.shared.length + ' open')),
-      grouped(t.shared.map(p => div('chat-row', terminalRow(p, false), iconButton('close', 'Close ' + (p.folder || p.program) + ', ' + paneLabel(p), () => closeSheet(p), 'term-shortcut'))), t.error || 'Start a shell here, or continue one of the chats below.')),
-    t.available && elsewhere().length > 0 && div('block', heading('Open on your laptop'), grouped(elsewhere().map(elsewhereRow)),
-      text('Tap a chat to continue it on this phone.'))];
+      grouped(t.shared.map(p => div('chat-row', terminalRow(p, false), iconButton('close', 'Close ' + (p.folder || p.program) + ', ' + paneLabel(p), () => closeSheet(p), 'term-shortcut'))), t.error || 'None open yet.')),
+    t.available && elsewhere().length > 0 && div('block', heading('Open on your computer'), grouped(elsewhere().map(elsewhereRow)),
+      text('Tap one to continue it here.'))];
 }
 function openPane(p, restoring = false) {
   dismiss();
@@ -683,8 +785,82 @@ function switchTerminal() {
       openPane(p);
     };
     return b;
-  }), 'No shared terminals available.'));
+  }), 'No other terminals.'));
 }
+// ---- What a terminal shows, with its colours. Everything goes in as text, and only colours and weights become styles.
+const PALETTE = ['#5b6270', '#ff7b85', '#6fd08c', '#e8b75a', '#74a8ff', '#d38cf0', '#56c8d8', '#d8dce6',
+  '#8b93a5', '#ff9aa2', '#93e2aa', '#ffd27d', '#9cc2ff', '#e4b0f8', '#86dfeb', '#ffffff'];
+const LINES = { j: '┘', k: '┐', l: '┌', m: '└', n: '┼', q: '─', t: '├', u: '┤', v: '┴', w: '┬', x: '│', a: '▒' };
+function shade(n) {
+  if (!(n >= 0 && n <= 255)) return undefined;
+  if (n < 16) return PALETTE[n];
+  if (n > 231) return 'rgb(' + Array(3).fill(8 + (n - 232) * 10) + ')';
+  const step = v => v ? 55 + v * 40 : 0;
+  return 'rgb(' + [Math.floor((n - 16) / 36), Math.floor((n - 16) / 6) % 6, (n - 16) % 6].map(step) + ')';
+}
+function restyle(now, codes) {
+  const list = codes.split(/[;:]/).map(Number);
+  const marks = { 1: 'bold', 2: 'dim', 3: 'italic', 4: 'line', 7: 'swap', 9: 'strike' };
+  const ends = { 22: ['bold', 'dim'], 23: ['italic'], 24: ['line'], 27: ['swap'], 29: ['strike'], 39: ['ink'], 49: ['back'] };
+  while (list.length) {
+    const n = list.shift();
+    if (!n) now = {};
+    else if (marks[n]) now = { ...now, [marks[n]]: true };
+    else if (ends[n]) { now = { ...now }; for (const k of ends[n]) delete now[k]; }
+    else if (n === 38 || n === 48 || n === 58) {
+      const kind = list.shift();
+      const rgb = kind === 2 ? list.splice(0, codes.includes(':') && list.length > 3 ? 4 : 3).slice(-3) : null;
+      const to = rgb ? (rgb.every(v => v >= 0 && v <= 255) ? 'rgb(' + rgb + ')' : undefined) : kind === 5 ? shade(list.shift()) : undefined;
+      if (n !== 58) now = { ...now, [n === 38 ? 'ink' : 'back']: to };
+    }
+    else if (n >= 30 && n <= 37) now = { ...now, ink: PALETTE[n - 30] };
+    else if (n >= 40 && n <= 47) now = { ...now, back: PALETTE[n - 40] };
+    else if (n >= 90 && n <= 97) now = { ...now, ink: PALETTE[n - 82] };
+    else if (n >= 100 && n <= 107) now = { ...now, back: PALETTE[n - 92] };
+  }
+  return now;
+}
+function painted(raw, cols) {
+  const out = document.createDocumentFragment();
+  let now = {}, drawing = false;
+  const put = s => {
+    if (drawing) s = s.replace(/[a-x]/g, c => LINES[c] || c);
+    // A line that only divides is as long as the screen, also where it was drawn for a wider one. Signs stay signs, not emoji.
+    s = s.replace(/([─━═╌┄▔▁—])\1{9,}/g, (all, c) => c.repeat(Math.min(all.length, cols)))
+      .replace(/(?!\p{Emoji_Presentation})\p{Extended_Pictographic}(?!\uFE0F)/gu, '$&\uFE0E');
+    const { ink, back, bold, dim, italic, line, strike, swap } = now;
+    if (!Object.values(now).some(Boolean)) { out.append(s); return; }
+    const span = el('span', '', s);
+    const style = span.style;
+    const front = swap ? back || 'var(--screen)' : ink, behind = swap ? ink || 'var(--letters)' : back;
+    if (front) style.color = front;
+    if (behind) style.backgroundColor = behind;
+    if (bold) style.fontWeight = '700';
+    if (dim) style.opacity = '.7';
+    if (italic) style.fontStyle = 'italic';
+    if (line || strike) style.textDecoration = [line && 'underline', strike && 'line-through'].filter(Boolean).join(' ');
+    out.append(span);
+  };
+  // eslint-disable-next-line no-control-regex
+  for (const [, codes, other, s] of raw.matchAll(/\x1b\[([\d;:]*)m|(\x1b\[[\d;:?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[()][\s\S]|\x1b[^[\]()]?|[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f])|([^\x00-\x08\x0b-\x1f\x7f]+)/g)) {
+    if (codes !== undefined) now = restyle(now, codes);
+    else if (s) put(s);
+    else if (other === '\x0e' || other === '\x0f') drawing = other === '\x0e';
+  }
+  return out;
+}
+// How many letters and lines fit. The keyboard covers a part, and that doesn't count, or the terminal would jump each time.
+function measure(screen) {
+  const probe = el('span', 'probe', 'x'.repeat(50)); // in one line, however narrow the phone is
+  const style = getComputedStyle(screen);
+  screen.append(probe);
+  const { width } = probe.getBoundingClientRect();
+  probe.remove();
+  const inside = screen.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const tall = screen.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  return { cols: Math.max(30, Math.min(200, Math.floor(inside / (width / 50 || 8)) - 1)), rows: Math.max(10, Math.min(100, Math.floor(tall / parseFloat(style.lineHeight)))) };
+}
+
 function consoleView() {
   const current = pane;
   const stamp = epoch;
@@ -698,10 +874,42 @@ function consoleView() {
     if (provider) name.prepend(providerLogo(provider));
   }
   showProgram(current.program);
-  const input = Object.assign(el('input'), { type: 'text', placeholder: 'Command or prompt', maxLength: 8192, spellcheck: false, autocomplete: 'off', autocapitalize: 'off' });
+  const input = Object.assign(el('input'), { type: 'text', placeholder: 'Message or command', maxLength: 8192, spellcheck: false, autocomplete: 'off', autocapitalize: 'off' });
   input.setAttribute('autocorrect', 'off');
   input.setAttribute('aria-label', 'Command or message');
-  let program, reading = false, ready = false, nextScreen;
+  let program, reading = false, ready = false, nextScreen, shown, size;
+  // A program that has the whole screen, like Claude or less, keeps what is above to itself. So once the page itself can't
+  // move any further, a drag goes to the program, like the wheel of a mouse.
+  let own = false, owed = 0, moving = false, finger = null, speed = 0;
+  async function turn() {
+    if (moving || !program || epoch !== stamp) return;
+    const lines = Math.max(-40, Math.min(40, Math.trunc(owed)));
+    if (!lines) return;
+    owed -= lines;
+    moving = true;
+    try {
+      await api('scroll', { id: current.id, program, lines });
+      if (epoch === stamp && !reading) { clearTimeout(nextScreen); await read(); }
+    } catch { owed = 0; } // the next reading says what is wrong
+    moving = false;
+    turn();
+  }
+  function drag(px) {
+    const end = px < 0 ? screen.scrollTop <= 0 : screen.scrollTop + screen.clientHeight >= screen.scrollHeight - 1;
+    if (!own || !px || !end) return false;
+    owed += px / parseFloat(getComputedStyle(screen).lineHeight);
+    turn();
+    return true;
+  }
+  screen.addEventListener('touchstart', e => { finger = e.touches.length === 1 ? e.touches[0].clientY : null; owed = speed = 0; }, { passive: true });
+  screen.addEventListener('touchmove', e => {
+    if (finger === null || e.touches.length !== 1) return;
+    const y = e.touches[0].clientY, px = finger - y;
+    finger = y;
+    if (drag(px)) { speed = speed * .6 + px * .4; if (e.cancelable) e.preventDefault(); } else speed = 0;
+  }, { passive: false });
+  screen.addEventListener('touchend', () => { finger = null; if (Math.abs(speed) > 6) drag(speed * 14); }, { passive: true }); // a quick flick goes further
+  screen.addEventListener('wheel', e => { if (drag(e.deltaMode === 1 ? e.deltaY * 20 : e.deltaY)) e.preventDefault(); }, { passive: false });
   const controls = [];
   function enable(value) {
     ready = value;
@@ -709,17 +917,21 @@ function consoleView() {
     insert.disabled = submit.disabled = !value || !input.value;
   }
   async function read() {
-    if (epoch !== stamp || reading || document.hidden) return;
+    if (epoch !== stamp || reading || document.hidden || !screen.isConnected) return;
     reading = true;
     try {
-      const r = await api('screen', { id: current.id });
+      const fresh = measure(screen);
+      const opened = fresh.cols !== size?.cols;
+      size = opened ? fresh : { cols: size.cols, rows: Math.max(size.rows, fresh.rows) };
+      const r = await api('screen', { id: current.id, ...size, opened });
       if (epoch !== stamp) return;
+      own = r.own === true;
       const stick = !program || screen.scrollHeight - screen.scrollTop - screen.clientHeight < 36;
-      if (screen.textContent !== r.text) screen.textContent = r.text;
+      if (shown !== r.text) { shown = r.text; screen.replaceChildren(painted(r.text, size.cols)); }
       if (stick) screen.scrollTop = screen.scrollHeight;
       if (program !== undefined && program !== r.program && input.value) {
         input.value = '';
-        toast('The foreground program changed. Draft cleared to prevent accidental input.');
+        toast('Another program runs now, so your text was cleared.');
       }
       live.classList.add('on');
       live.textContent = data.demo ? 'Demo' : 'Live';
@@ -731,7 +943,8 @@ function consoleView() {
       enable(false);
       live.classList.remove('on');
       live.textContent = 'Paused';
-      screen.textContent = e.status ? e.message : 'Disconnected. Reconnecting…';
+      shown = undefined;
+      screen.textContent = e.status ? e.message : 'No answer. Trying again…';
       if (e.status === 401 || e.status === 423) return failure(e);
       if (e.status === 409) { input.value = ''; return; }
     } finally { reading = false; }
@@ -739,7 +952,7 @@ function consoleView() {
   }
   async function send(body) {
     if (!ready || sending || stamp !== epoch) return;
-    if (body.key === 'C-c' && !confirm('Interrupt the current task in ' + program + '?')) return;
+    if (body.key === 'C-c' && !confirm('Stop what ' + program + ' is doing?')) return;
     sending = true;
     enable(false);
     live.textContent = 'Sending';
@@ -754,18 +967,18 @@ function consoleView() {
     }
   }
   const keys = [['Esc', 'Escape'], ['Tab', 'Tab'], ['↑', 'Up'], ['↓', 'Down'], ['Ctrl C', 'C-c']];
-  const extra = [['←', 'Left'], ['→', 'Right'], ['Space', 'Space'], ['⌫', 'BSpace'], ['Ctrl U', 'C-u']];
-  const keyNames = { BSpace: 'Backspace', 'C-c': 'Control C', 'C-u': 'Control U' };
+  const extra = [['←', 'Left'], ['→', 'Right'], ['Space', 'Space'], ['⌫', 'BSpace'], ['Clear', 'C-u']];
+  const keyNames = { BSpace: 'Backspace', 'C-c': 'Control C', 'C-u': 'Clear the line' };
   const keyButton = ([label, key]) => named(button(label, () => send({ key }), key === 'C-c' ? 'danger' : ''), keyNames[key] || key);
   const buttons = keys.map(keyButton), more = extra.map(keyButton);
-  const extraKeys = div('extra', div('keys', ...more), text('Insert types the text. The arrow also presses Enter.'));
+  const extraKeys = div('extra', div('keys', ...more));
   extraKeys.hidden = true;
   const expand = iconButton('more', 'More keys', () => {
     extraKeys.hidden = !extraKeys.hidden;
     expand.setAttribute('aria-expanded', String(!extraKeys.hidden));
   }, 'expand');
   expand.setAttribute('aria-expanded', 'false');
-  const insert = named(button('Insert', () => input.value && send({ text: input.value, submit: false })), 'Insert without pressing Enter');
+  const insert = named(button('Type', () => input.value && send({ text: input.value, submit: false })), 'Type without Enter');
   const submit = named(el('button', 'primary', icon('send', 22)), 'Send and press Enter');
   const enter = keyButton(['Enter', 'Enter']);
   const form = el('form', 'composer', input, insert, submit);
@@ -775,7 +988,7 @@ function consoleView() {
   const live = el('span', 'live', 'Syncing');
   const pick = button(div('detail-title', div('line', name, icon('down', 15)), el('small', 'line', live, el('span', 'cut', current.folder || paneLabel(current)))), switchTerminal, 'pick-terminal');
   enable(false);
-  read();
+  queueMicrotask(read); // once it is on the page, so that it can be measured
   return [detailHeader(chat ? 'Chat' : page, named(pick, 'Switch terminal'), iconButton('close', 'Close terminal', () => closeSheet({ ...current, program: program || current.program }))),
     screen, div('keyboard', extraKeys, div('keys', ...buttons, expand, enter), form)];
 }
@@ -811,12 +1024,12 @@ function usage() {
   const gb = n => (n / 1e9).toFixed(2) + ' GB';
   return [title('Usage'), usageChart(),
     div('columns', div('block', heading('Models', small('30 days')),
-      grouped(data.tools.flatMap(t => t.models.map(m => div('line', badge(t.id), label(m.name, t.name), el('b', '', num(m.tokens))))), 'No model activity.'),
-      text('Totals exclude ' + num(total('cached')) + ' cached tokens.')),
+      grouped(data.tools.flatMap(t => t.models.map(m => div('line', badge(t.id), label(m.name, t.name), el('b', '', num(m.tokens))))), 'Nothing yet.'),
+      text('Without ' + num(total('cached')) + ' cached tokens.')),
     div('block', heading('Projects', small('30 days')),
-      grouped(data.folders.map(f => row(label(f.name, f.tools.map(tool).join(' · ')), label(num(f.month), num(f.today) + ' today'))), 'No recent projects.'))),
-    div('block', heading('Local storage'), grouped(data.storage.map(s => row(tool(s.id), gb(s.total))), 'Storage has not been measured.'),
-      data.disk.free !== undefined && text(gb(data.disk.free) + ' free on laptop')),
+      grouped(data.folders.map(f => row(label(f.name, f.tools.map(tool).join(' · ')), label(num(f.month), num(f.today) + ' today'))), 'Nothing yet.'))),
+    div('block', heading('Disk space'), grouped(data.storage.map(s => row(tool(s.id), gb(s.total))), 'Not measured yet.'),
+      data.disk.free !== undefined && text(gb(data.disk.free) + ' free')),
     ...data.tips.map(t => div('panel stack', el('h3', '', t.title), text(t.text)))];
 }
 function alertRow(a) {
@@ -824,9 +1037,9 @@ function alertRow(a) {
 }
 function alerts() {
   const items = data.alerts;
-  if (!items.length) return [title('Alerts'), empty('No alerts in the last 30 days.')];
+  if (!items.length) return [title('Alerts'), alertSwitch(), empty('No alerts in the last 30 days.')];
   const today = new Date().setHours(0, 0, 0, 0);
-  return [title('Alerts'), ...['Today', 'Earlier'].flatMap((s, i) => {
+  return [title('Alerts'), alertSwitch(), ...['Today', 'Earlier'].flatMap((s, i) => {
     const group = items.filter(a => i ? a.at < today : a.at >= today);
     return group.length ? [div('block', heading(s), grouped(group.map(alertRow)))] : [];
   })];
@@ -838,6 +1051,7 @@ function go(tab) {
   epoch++;
   page = tab;
   chat = pane = undefined;
+  if (tab === 'Alerts') hear();
   render();
   scroller()?.scrollTo(0, 0);
   schedule(100);
@@ -848,7 +1062,7 @@ async function manualRefresh(e) {
   previous = '';
   await refresh();
   button.disabled = false;
-  if (data && !sheet && !pane && !chat && page === 'Home') toast('Showing the latest laptop reading.');
+  if (data && !sheet && !pane && !chat && page === 'Home') toast('Up to date.');
 }
 // The page itself never moves. Only what is between the top and the tabs scrolls.
 const scroller = () => root.querySelector('.scroll');
@@ -861,7 +1075,7 @@ function render() {
     return;
   }
   const host = button(el('span', 'cut', data.host), settings, 'host');
-  host.title = 'Connection, AIs and appearance';
+  host.title = 'Connection and settings';
   host.prepend(el('i', 'dot'));
   host.append(icon('down', 15));
   const brand = div('line brand', logo(), 'QuotaBoo', data.demo && el('span', 'demo', 'Demo'));
@@ -871,7 +1085,7 @@ function render() {
     const b = button(tab, () => go(tab));
     b.prepend(icon(tab, 23));
     if (page === tab) b.setAttribute('aria-current', 'page');
-    if (tab === 'Chats' && data.sessions.some(s => s.waiting)) b.className = 'attention';
+    if (tab === 'Chats' && data.sessions.some(s => s.waiting) || tab === 'Alerts' && page !== tab && lastSeen && newest() > lastSeen) b.className = 'attention';
     return b;
   }));
   root.replaceChildren(head, div('scroll', main), nav);
@@ -899,5 +1113,5 @@ function sizeViewport() {
 window.visualViewport?.addEventListener('resize', sizeViewport);
 window.visualViewport?.addEventListener('scroll', sizeViewport);
 sizeViewport();
-if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('/sw.js').catch(() => { /* without it, the icon needs the laptop to open */ });
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('/sw.js').catch(() => { /* without it, the icon needs the computer to open */ });
 if (code) pair(code); else refresh();

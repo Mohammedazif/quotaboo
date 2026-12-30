@@ -9,6 +9,7 @@ const { hide } = require('./handoff.js');
 const { ancestors } = require('./platform.js');
 const { terminals } = require('./shared-terminals.js');
 const { continueHere, way } = require('./continue-here.js');
+const { since } = require('./notifications.js');
 const { readSettings, problem: refused, changeConfig } = require('./settings.js');
 
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o?.[k] !== undefined).map(k => [k, o[k]]));
@@ -61,7 +62,7 @@ function logs(request) {
   return new Promise((resolve, reject) => {
     const child = execFile(process.execPath, [__filename, '--read'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 30000, maxBuffer: 2 << 20 }, (err, stdout) => {
       if (!err) try { return resolve(JSON.parse(stdout)); } catch { /* incomplete */ }
-      reject(problem('Chat unavailable. Check the local logs or try a narrower search.'));
+      reject(problem('This chat can\'t be read now.'));
     });
     child.stdin.on('error', () => {}).end(JSON.stringify(request));
   });
@@ -114,7 +115,7 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
     } catch { return true; } // unreadable settings or a partial reading
   }
   function check() {
-    if (locked()) throw problem('Remote access paused. Check Privacy mode on the laptop.');
+    if (locked()) throw problem('Paused. Privacy mode is on.');
   }
   async function state(control) {
     const host = os.hostname();
@@ -122,7 +123,7 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
     let panes = [], terminalError;
     if (control) {
       try { panes = await terminal.list(); }
-      catch { terminalError = 'Cannot reach the QuotaBoo tmux server.'; }
+      catch { terminalError = 'The shared terminals can\'t be read now.'; }
     }
     check();
     const d = snapshot();
@@ -144,14 +145,17 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
       return row;
     });
     const shared = panes.map(p => pick(p, ['id', 'program', 'folder', 'session', 'window', 'target']));
-    return { host, ...summary, sessions, ...(control ? {
+    // The reading is up to a minute old. Alerts are shown at once.
+    const last = summary.alerts.reduce((n, a) => Math.max(n, a.at), 0);
+    const alerts = [...since(last).map(n => pick(n, ['at', 'title', 'body', 'muted'])).reverse(), ...summary.alerts];
+    return { host, ...summary, alerts, sessions, ...(control ? {
       terminal: { available: terminal.available, error: terminalError, shared, projects: projects.map(f => path.basename(f) || '/') },
     } : {}) };
   }
   // The shared terminal that a chat was opened in from here. When its AI has ended, only a shell is left.
   const paneWith = (panes, { tool, id }) => panes.find(p => p.chat === `${tool}:${id}` && !/^-?(?:ba|z|da|fi|k)?sh$/.test(p.program));
   async function carryOn({ tool, id }, verify) {
-    if (moving) throw problem('Another chat is opening. Try again shortly.');
+    if (moving) throw problem('Another chat is opening. Try again.');
     moving = true;
     try {
       const s = (snapshot()?.sessions || []).find(x => x.tool === tool && x.id === id);
@@ -165,18 +169,19 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
   async function action(route, body, authorize) {
     const verify = () => { authorize(); check(); };
     verify();
-    if (route === 'screen') return terminal.screen(body.id);
+    if (route === 'screen') return terminal.screen(body.id, body);
     if (route === 'input') return terminal.input(body, verify);
+    if (route === 'scroll') return terminal.scroll(body, verify);
     if (route === 'create') return terminal.create(body.project, verify);
     if (route === 'close') return terminal.close(body, verify);
     if (route === 'continue') return carryOn(body, verify);
     if (route === 'show') {
       const own = Object.hasOwn(snapshot()?.tools || {}, String(body.id)) && data.tools[body.id].own;
-      if (!own || typeof body.on !== 'boolean') throw problem('Choose an AI that is on this laptop.');
+      if (!own || typeof body.on !== 'boolean') throw problem('Choose an AI that is on this computer.');
       save('show' + own, body.on);
       return {};
     }
-    if (reading) throw problem('Another chat is loading. Try again shortly.');
+    if (reading) throw problem('Another chat is loading. Try again.');
     reading = true;
     try {
       if (route === 'search') {

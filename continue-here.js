@@ -30,7 +30,7 @@ function way(s, system = process.platform) {
 // Asks the program to end, like closing its terminal would. It is never forced.
 async function leave(s, check, patience) {
   const start = startOf(s.pid);
-  if (!start || !AI.test(read(`/proc/${s.pid}/comm`))) throw problem('This chat has just closed on the laptop. Try again in a minute.');
+  if (!start || !AI.test(read(`/proc/${s.pid}/comm`))) throw problem('This chat has just closed on the computer. Try again in a minute.');
   // Claude says at every moment which chat it has open and whether it works. For the others, the last reading has to do.
   const now = accounts.aiOf(s.tool) === 'claude' ? readJson(path.join(accounts.homeOf(s.tool), 'sessions', `${s.pid}.json`), null) : { sessionId: s.id, status: s.busy ? 'busy' : '' };
   if (!now || now.sessionId !== s.id || !alive(s.pid, now.procStart)) throw problem('Another chat is open in that terminal now. Try again in a minute.');
@@ -44,7 +44,7 @@ async function leave(s, check, patience) {
     process.kill(s.pid, 'SIGCONT'); // one that is paused would never notice
   } catch { /* gone already */ }
   for (const end = Date.now() + patience; alive(s.pid, start);) {
-    if (Date.now() > end) throw problem('The chat did not close on the laptop, so it stays there.');
+    if (Date.now() > end) throw problem('The chat did not close on the computer, so it stays there.');
     await pause(100);
   }
   return { tty, from };
@@ -64,9 +64,9 @@ function tell(tty, tidy, text) {
 // check: throws when the phone may no longer do this. The answer is the shared terminal's id.
 async function continueHere({ s, open, bin, terminal, check, patience = 8000, ask = openInWindow }) {
   const how = open ? way(s) : 'open';
-  if (!how) throw problem('Close this chat on the laptop first. Then you can continue it here.');
+  if (!how) throw problem('Close this chat on the computer first. Then you can continue it here.');
   const program = bin || findBin(s.tool === 'antigravity' ? 'agy' : accounts.aiOf(s.tool));
-  if (!program) throw problem('This AI was not found on the laptop.');
+  if (!program) throw problem('This AI was not found on the computer.');
   let line;
   try { line = resume({ tool: s.tool, bin: program, id: s.id, copy: how === 'copy' }); } catch (e) { throw problem(e.message); }
   // First the new terminal, so nothing has ended if that fails.

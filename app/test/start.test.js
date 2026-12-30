@@ -56,3 +56,15 @@ test('the app opens the dashboard, asks its questions, and stays in the tray', {
   assert.deepStrictEqual(steps.errors, []);
   assert.deepStrictEqual(fs.readdirSync(path.join(root, 'data')).filter(n => /^monitor/.test(n)), []);
 });
+
+test('started with the computer, it is only in the tray until somebody opens it', { timeout: 70e3 }, async () => {
+  const env = envOf(root, { QUOTABOO_SILENT: '1', QUOTABOO_APP_DIR: path.join(root, 'app-tray'), TERM: 'dumb', XDG_CONFIG_HOME: path.join(root, 'config-tray'), QUOTABOO_PHONE_PORT: String(await freePort()), TMUX_TMPDIR: root });
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(require('electron'), [path.join(__dirname, 'tray.js'), '--in-tray', ...(process.env.QUOTABOO_APP_ARGS || '').split(' ').filter(Boolean)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let out = '', said = '';
+  child.stdout.on('data', d => { out += d; });
+  child.stderr.on('data', d => { said += d; });
+  await new Promise(done => child.on('close', done));
+  const steps = Object.assign({}, ...out.split('\n').filter(l => l.startsWith('{')).map(l => JSON.parse(l)));
+  assert.deepStrictEqual(steps, { hidden: true, done: true }, said.slice(-1500));
+});

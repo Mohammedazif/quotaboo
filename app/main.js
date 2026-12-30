@@ -16,6 +16,7 @@ const { WIN, MAC, findBin, openTerminal } = require(path.join(CORE, 'platform.js
 const { reading } = require(path.join(CORE, 'desktop.js'));
 const card = require('./card.js');
 const gauge = require('./gauge.js');
+const withComputer = require('./startup.js').startup({ app });
 const phoneAccess = require('./phone.js');
 const place = require('./place.js');
 const DATA_DIR = process.env.QUOTABOO_DATA_DIR || path.join(os.homedir(), '.local', 'share', 'quotaboo'); // the extension's too
@@ -67,6 +68,7 @@ function shellPath() {
 // ---- Windows
 
 let quitting = false;
+let waits = false; // it was started with the computer, so the window stays away until you open it
 let mainPage = null;
 let tray = null;
 let small = null;
@@ -108,7 +110,7 @@ function newPage({ type, title, main, size = { width: 900, height: 760 } }) {
     close() { if (!win.isDestroyed()) win.destroy(); },
     load(html) { pages.set(id, { page, html }); win.loadURL(`${ORIGIN}/page/${id}`).catch(() => {}); },
   });
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { if (!(main && waits)) win.show(); if (main) waits = false; });
   win.on('closed', () => { pages.delete(id); page.emit('closed'); });
   if (!main) return page;
   mainPage = page;
@@ -270,8 +272,13 @@ const phone = phoneAccess.create({
   show: session => openTerminal(os.homedir(), sharedTerminals.attach(findBin('tmux'), session), e => vscode.window.showErrorMessage(`QuotaBoo: ${e.message}`)),
   findBin, store: { get: k => state[k], set: remember },
   changed() { if (phonePage) phonePage.send(phone.state()); status(); },
+  alerts: at => require(path.join(CORE, 'notifications.js')).since(at),
   asked: () => phoneWindow(), // it comes to the front with the question
 });
+function setStartup(on) {
+  try { withComputer.set(on === true); } catch (e) { vscode.window.showErrorMessage(`QuotaBoo couldn't change this: ${e.message}`); }
+  status();
+}
 // Its page lies over the dashboard, in the same window. The dashboard stays as it was underneath.
 function phoneWindow() {
   if (!mainPage) { Promise.resolve(command('open')()).then(() => { if (mainPage) phoneWindow(); }); return; }
@@ -327,7 +334,7 @@ const quit = () => { quitting = true; app.quit(); };
 let told = '';
 function status() {
   if (!tray) return;
-  const now = { ...left(), phone: phone.on() ? `Phone access is on${phone.phones() ? ` (${phone.phones()})` : ''}` : 'Use on your phone…' };
+  const now = { ...left(), startup: withComputer.get(), phone: phone.on() ? `Phone access is on${phone.phones() ? ` (${phone.phones()})` : ''}` : 'Use on your phone…' };
   if (told === JSON.stringify(now)) return; // a menu that is open would flicker
   told = JSON.stringify(now);
   tray.setToolTip(gauge.tooltip(now.cards, now.cards.length ? now.updated : '', { markup: /X-Cinnamon/i.test(process.env.XDG_CURRENT_DESKTOP || '') })); // what is left, like the menu
@@ -342,6 +349,7 @@ function status() {
     { label: now.phone, click: phoneWindow },
     { label: 'Refresh', click: command('refresh') },
     { label: 'Privacy mode', type: 'checkbox', checked: isPrivate(), click: command('privacy') },
+    { label: 'Start with the computer', type: 'checkbox', checked: now.startup, click: item => setStartup(item.checked) },
     { type: 'separator' },
     { label: 'Quit', click: quit },
   ]));
@@ -376,7 +384,7 @@ function makeMenu() {
 const SAVING = ['createDirectory', 'showOverwriteConfirmation']; // Linux doesn't ask by itself before it replaces a file
 const parent = () => (mainPage && mainPage.win.isVisible() ? [mainPage.win] : []);
 const host = {
-  home: os.homedir(), page: newPage, ask, list: put, monitor, status, phone: phoneWindow,
+  home: os.homedir(), page: newPage, ask, list: put, monitor, status, phone: phoneWindow, startup: { get: () => withComputer.get(), set: setStartup },
   progress(text) { const p = put({ kind: 'progress', text }, () => null); return () => p.close(); },
   focused: () => Boolean(mainPage && mainPage.win.isFocused()),
   copy: t => clipboard.writeText(t),
@@ -454,6 +462,7 @@ async function start() {
   Module._load = (name, ...rest) => (name === 'vscode' ? vscode : load(name, ...rest));
   makeMenu();
   makeTray();
+  waits = Boolean(tray) && withComputer.inTray();
   await shellPath();
   require(path.join(CORE, 'extension.js')).activate(context);
   await vscode.commands.executeCommand('quotaboo.open');

@@ -363,7 +363,9 @@ test('settings: reopening chats, and closing with a question, which only VS Code
   page.show(d, 'settings');
   assert.strictEqual(page.find('Ask before closing').length, 0);
   delete d.warnsBeforeClose; // the desktop app
-  assert.doesNotMatch(page.show(d, 'settings'), /When VS Code closes/);
+  assert.doesNotMatch(page.show(d, 'settings'), /When VS Code closes|Start with the computer/);
+  d.startup = false; // only the app can say this
+  assert.match(page.show(d, 'settings'), /Start with the computer/);
   assert.deepStrictEqual(['ask', 'always', 'off', 'never', null].map(v => Boolean(problem({}, 'reopen', v))), [false, false, false, true, true]);
 });
 

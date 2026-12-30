@@ -33,3 +33,24 @@ if [[ ${1:-} != --app-only ]]; then
   render "$tmp/light.svg" 1024 logo-options/5-buddy-light.png
   render "$tmp/dark.svg" 1024 logo-options/5-buddy-dark.png
 fi
+
+# The icon on a phone's home screen. Phones fill what is see-through with black or white, so the ghost gets the logo's own dark
+# purple up to the edges. Android cuts a circle out of the big one, so the ghost is smaller there.
+phone=../quotaboo-web/public
+if [ -d "$phone" ]; then
+  tile() {
+    python3 - "$1" > "$tmp/tile.svg" <<'PY'
+import sys
+size = int(sys.argv[1]); at = 128 - size / 2
+s = open('media/logo.svg').read()
+s = s.replace('viewBox="28 27 200 200"', f'viewBox="{at} {at} {size} {size}"')
+s = s.replace('</defs>', f'<linearGradient id="night" x2="0" y2="1"><stop stop-color="#3a2b73"/><stop offset="1" stop-color="#1b1238"/></linearGradient></defs>\n  <rect x="{at}" y="{at}" width="{size}" height="{size}" fill="url(#night)"/>', 1)
+s = s.replace('<use id="edge" xlink:href="#buddy" fill="none" stroke="#27194c" stroke-width="17" stroke-linejoin="round"/>', '')
+print(s)
+PY
+    render "$tmp/tile.svg" "$2" "$tmp/tile.png"
+    python3 -c "from PIL import Image; import sys; Image.open(sys.argv[1]).convert('RGB').save(sys.argv[2], optimize=True)" "$tmp/tile.png" "$3"
+  }
+  tile 255 180 "$phone/apple-touch-icon.png"
+  tile 297 512 "$phone/icon-512.png"
+fi

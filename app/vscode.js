@@ -91,10 +91,11 @@ function create(host) {
     'app.monitor': () => host.monitor(),
     'app.hideNames': () => host.hideNames(),
     'app.phone': () => host.phone(),
+    'app.startup': on => host.startup.set(on),
   };
 
   return {
-    env: { appName: 'QuotaBoo', uriScheme: 'quotaboo', clipboard: { writeText: async t => host.copy(t) }, openExternal: async () => false },
+    env: { appName: 'QuotaBoo', startsWithComputer: () => host.startup.get(), uriScheme: 'quotaboo', clipboard: { writeText: async t => host.copy(t) }, openExternal: async () => false },
     extensions: { getExtension: () => undefined }, // it has no side panels of other extensions
     Uri: { file, parse: link => ({ toString: () => link }), joinPath: (u, ...parts) => file(path.join(u.fsPath, ...parts)) },
     StatusBarAlignment: { Left: 1, Right: 2 }, ViewColumn: { Active: -1, One: 1 }, ProgressLocation: { Notification: 15 }, QuickPickItemKind: { Separator: -1, Default: 0 }, TerminalExitReason: { User: 3 }, ConfigurationTarget: { Global: 1 },

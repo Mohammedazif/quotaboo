@@ -9,6 +9,7 @@ const http = require('http');
 const https = require('https');
 const { handler } = require('./web/handler.js');
 const { pairing } = require('./web/pairing.js');
+const push = require('./web/push.js');
 
 const PORT = 4390; // the next two are for the setup of a new phone
 const SETUP = 20 * 60e3; // how long a new phone can get the certificate
@@ -61,8 +62,9 @@ setInterval(look,2000);document.addEventListener('visibilitychange',()=>{if(docu
 };
 
 // store: what is kept for the next start. changed: something in state() is different. asked: a phone wants to connect.
+// alerts(at): the ones after that moment. send: how one goes out, for tests.
 // projects(): folders to start a terminal in. shared: the shared terminals, to show them in the window. show(session): opens one here.
-function create({ createRemote, projects, findBin, shared = null, show = () => {}, changed = () => {}, asked = () => {}, store = { get: () => undefined, set() {} }, wifi = require('./web/wifi.js'), port = PORT }) {
+function create({ createRemote, projects, findBin, shared = null, show = () => {}, changed = () => {}, asked = () => {}, store = { get: () => undefined, set() {} }, wifi = require('./web/wifi.js'), port = PORT, alerts = () => [], send = push.send }) {
   let wanted = false; // the switch. The server can be away for a while, when the network is.
   let server = null, checker = null, pair = null, origin = '', host = '', problem = null, starting = false;
   let step = 'connect'; // or 'prepare' for a phone that doesn't trust this computer yet, or 'done'
@@ -76,6 +78,23 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
     let now = [];
     try { now = (await shared.list()).map(({ id, program, folder, session }) => ({ id, program, folder, session })); } catch { /* shown as none */ }
     if (JSON.stringify(now) !== JSON.stringify(open)) { open = now; changed(); }
+  }
+
+  // Alerts for phones that asked for them. One that is looking at QuotaBoo now shows them itself.
+  let told = Date.now();
+  const sender = () => {
+    let who = store.get('phoneSender');
+    if (!push.isSender(who)) store.set('phoneSender', who = push.sender());
+    return who;
+  };
+  const deliver = async (to, message) => { if (await send(to, message, sender()) === 'gone') pair?.unsubscribe(to.endpoint); };
+  function pass() {
+    let fresh = [];
+    try { fresh = alerts(told).filter(a => a.at > told); } catch { /* next time */ }
+    if (!fresh.length) return;
+    told = Math.max(...fresh.map(a => a.at));
+    const loud = fresh.filter(a => !a.muted && Date.now() - a.at < 10 * 60e3).slice(-3);
+    for (const { push: to, seen } of pair?.listeners() || []) if (Date.now() - seen > 12000) for (const a of loud) deliver(to, a);
   }
 
   const checkAt = () => `https://${host}:${port + 2}`;
@@ -194,8 +213,8 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
       try { all = wifi.addresses(); } catch { /* it says so itself */ }
       const picked = host;
       host = '';
-      if (e.missing) fail({ text: 'One program is missing. It makes the certificate for a safe connection. Run this in a terminal, then turn it on again.', command: install('mkcert', 'mkcert', 'FiloSottile.mkcert') });
-      else if (!all.length) { problem = { waiting: true, text: 'This computer isn\'t on a home network now. Phone access goes on by itself once it is.' }; changed(); }
+      if (e.missing) fail({ text: 'One program is missing, for a safe connection. Run this in a terminal, then turn Phone on again.', command: install('mkcert', 'mkcert', 'FiloSottile.mkcert') });
+      else if (!all.length) { problem = { waiting: true, text: 'This computer isn\'t on a home network. Phone goes on by itself once it is.' }; changed(); }
       else if (!all.some(a => a.ip === picked)) { choice = null; fail({ text: 'This computer has several networks. Choose the one your phone is on.', choose: all.map(a => ({ ip: a.ip, name: a.name })) }); }
       else fail({ text: `The certificate could not be made: ${e.message}` });
       return;
@@ -206,7 +225,8 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
       notify: () => { invite = null; if (step !== 'done') step = 'connect'; closeSetup(); asked(); changed(); } });
     try {
       const setupFor = async () => { step = 'prepare'; const url = await openSetup(`${origin}/`); asked(); changed(); if (!url) throw new Error('No setup'); return url; };
-      const handle = handler({ origin, pair, remote: createRemote({ projects: projects() }), check: files.check ? checkAt() : null, setup: setupFor });
+      const handle = handler({ origin, pair, remote: createRemote({ projects: projects() }), check: files.check ? checkAt() : null, setup: setupFor,
+        alerts: { key: sender().public, added: to => deliver(to, { title: 'Alerts are on', body: 'You get them on this phone too now.' }) } });
       server = https.createServer({ ...LIMITS, cert: fs.readFileSync(files.cert), key: fs.readFileSync(files.key), minVersion: 'TLSv1.2' }, handle);
     } catch (e) { server = null; pair = null; fail({ text: `Phone access could not start: ${e.message}` }); return; }
     const mine = server;
@@ -240,7 +260,7 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
   function begin() {
     wanted = true;
     problem = null;
-    if (!guard) { guard = setInterval(() => { const was = server; if (!server) start(); else look(); if (server !== was) changed(); }, 5000); guard.unref?.(); } // with the window closed too
+    if (!guard) { guard = setInterval(() => { const was = server; if (!server) start(); else look(); if (server !== was) changed(); pass(); }, 5000); guard.unref?.(); } // with the window closed too
     start();
   }
 
@@ -280,6 +300,7 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
       if (seen) { let n = 0; watcher = setInterval(() => { look(); if (++n % 3 === 0) count(); changed(); }, 1000); look(); count(); }
     },
     look,
+    pass, // every few seconds by itself
     state() {
       const on = running();
       const waiting = on ? pair.pending() : null;

@@ -270,3 +270,43 @@ test('phone: the window lists the shared terminals, opens one here and closes on
   await until(() => !phone.state().terminals.open.length);
   assert.deepStrictEqual(closed, ['a']);
 });
+
+test('phone: an alert goes to the phones that want it and aren\'t looking, once', { skip: noOpenssl }, async t => {
+  const now = Date.now();
+  const all = [{ at: now - 60e3, title: 'Before QuotaBoo started' }];
+  const sent = [];
+  let answer = 'sent', late = 0;
+  const real = Date.now;
+  t.after(() => { Date.now = real; });
+  Date.now = () => real() + late;
+  const { phone, seen, call } = await begin({ alerts: at => all.filter(a => a.at > at), send: async (to, message, who) => { sent.push([to.endpoint, message.title, who.public]); return answer; } });
+  t.after(() => phone.stop());
+  phone.act({ do: 'start' });
+  await until(() => phone.state().on);
+  const { body: { waiting }, cookie } = await call('ask');
+  assert.strictEqual(seen.asked, 1); // the window comes with the question, without a button on the laptop
+  assert.strictEqual(phone.state().waiting, waiting);
+  phone.act({ do: 'view', id: waiting });
+  const { alertKey } = (await call('state', {}, cookie)).body;
+  const endpoint = 'https://web.push.apple.com/abc';
+  const keys = { p256dh: Buffer.from([4, ...Array(64).fill(1)]).toString('base64url'), auth: Buffer.alloc(16).toString('base64url') };
+  assert.strictEqual((await call('alerts', { push: { endpoint, keys }, hello: true }, cookie)).status, 200);
+  assert.deepStrictEqual(sent.splice(0), [[endpoint, 'Alerts are on', alertKey]]);
+  phone.pass();
+  all.push({ at: Date.now() + 1, title: 'While it looks' });
+  phone.pass();
+  assert.deepStrictEqual(sent, []); // the page shows that one itself
+  late = 60e3;
+  all.push({ at: Date.now(), title: 'Claude is done' }, { at: Date.now() + 1, title: 'In quiet hours', muted: true });
+  phone.pass();
+  phone.pass();
+  assert.deepStrictEqual(sent.splice(0).map(s => s[1]), ['Claude is done']);
+  answer = 'gone'; // the icon was deleted from the phone
+  all.push({ at: Date.now() + 2, title: 'Again' });
+  phone.pass();
+  await new Promise(ok => setTimeout(ok, 20));
+  all.push({ at: Date.now() + 3, title: 'And again' });
+  phone.pass();
+  assert.deepStrictEqual(sent.map(s => s[1]), ['Again']);
+  assert.strictEqual(JSON.parse(seen.kept.phoneSender).public, alertKey); // the same one at the next start
+});

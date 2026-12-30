@@ -2,7 +2,7 @@
 // Only panes on this dedicated server are shared. The default tmux server is never queried.
 const fs = require('fs');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, spawnSync } = require('child_process');
 const { randomBytes, createHash } = require('crypto');
 const { setTimeout: pause } = require('timers/promises');
 const { findBin, callOf, startOf, outside } = require('./platform.js');
@@ -45,31 +45,96 @@ function terminals({ projects, execute = run, bin = process.platform === 'win32'
       return lines.split('\n').map(paneOf).filter(Boolean);
     } catch (e) {
       if (/no server running|No such file or directory|no sessions|Connection refused/i.test(e.stderr)) return [];
-      throw problem('Could not list shared terminals. Check tmux on the laptop.');
+      throw problem('The shared terminals can\'t be read now.');
     }
   }
   async function select(id) {
     const pane = (await list()).find(p => p.id === id);
-    if (!pane) throw problem('This terminal has closed. Choose a terminal again.');
+    if (!pane) throw problem('This terminal has closed.');
     return pane;
   }
-  async function screen(id) {
+  // While a phone looks at a terminal, its window has the phone's size, so no line is broken in the middle. Like tmux itself,
+  // this follows whoever used it last: it goes back when somebody types on the laptop, or when the phone looks away.
+  const looks = new Map(); // id of a pane -> { touched, seen, cols, size, window }, window only while it has the phone's size
+  let guard = null, leaving = false;
+  const back = window => ['set-option', '-wu', '-t', window, 'window-size'];
+  async function giveBack(look) {
+    const { window } = look;
+    look.window = undefined;
+    if (window) await tmux(back(window)).catch(() => {}); // it has closed
+  }
+  function watch() {
+    if (guard) return;
+    guard = setInterval(() => {
+      for (const [id, look] of looks) if (Date.now() - look.seen > 6000) { looks.delete(id); giveBack(look); }
+      if (!looks.size) { clearInterval(guard); guard = null; }
+    }, 2000);
+    guard.unref();
+    if (execute !== run || leaving) return;
+    leaving = true;
+    process.once('exit', () => { for (const { window } of looks.values()) if (window) spawnSync(bin, ['-L', socket, ...back(window)], { timeout: 1000, env: outside() }); });
+  }
+  async function fit(p, { cols, rows, opened }) {
+    if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 30 || cols > 200 || rows < 10 || rows > 100) return false;
+    const look = looks.get(p.id) || {};
+    look.seen = Date.now();
+    const size = cols + 'x' + rows;
+    if (opened === true) look.touched = look.seen;
+    if (opened === true || !look.cols || look.cols === cols) Object.assign(look, { cols, size });
+    looks.set(p.id, look);
+    watch();
+    if (look.size !== size) return false; // another phone is looking too
+    const window = '@' + p.window;
+    const out = await tmux(['display-message', '-p', '-t', p.target, '#{window_panes} #{window_width} #{window_height}', ';', 'list-clients', '-t', '$' + p.session, '-F', '#{client_activity}']);
+    const [panes, width, height, ...used] = out.split(/\s+/).filter(Boolean).map(Number);
+    if (panes !== 1 || !look.touched || Math.max(0, ...used) * 1000 > look.touched) { await giveBack(look); return false; }
+    if (width !== cols || height !== rows) {
+      await tmux(['resize-window', '-t', window, '-x', String(cols), '-y', String(rows)]);
+      await pause(150); // the program draws itself again
+    }
+    look.window = window;
+    return true;
+  }
+  // With its colours. size: how many letters and lines the phone can show.
+  async function screen(id, size = {}) {
     const p = await select(id);
-    const text = await tmux(['capture-pane', '-p', '-S', '-120', '-t', p.target]);
-    if ((await select(id)).program !== p.program) throw problem('Program changed. Reopen the terminal to review it.');
-    return { text: text.trimEnd().slice(-131072), program: p.program };
+    const fits = await fit(p, size).catch(() => false);
+    // The last line is ours: whether the program has the whole screen, and keeps what is above to itself.
+    const out = await tmux(['capture-pane', '-e', '-p', '-S', '-400', '-t', p.target, ';', 'display-message', '-p', '-t', p.target, 'own #{alternate_on}']);
+    const own = /(?:^|\n)own ([01])\n?$/.exec(out);
+    let text = (own ? out.slice(0, own.index) : out).replace(/(?:\s|\x1b\[[\d;:]*m)+$/, '');
+    if (text.length > 131072) text = text.slice(text.indexOf('\n', text.length - 131072) + 1);
+    if ((await select(id)).program !== p.program) throw problem('Another program is running now. Open the terminal again.');
+    return { text, program: p.program, fits, own: own?.[1] === '1' };
+  }
+  // Scrolls a program that has the whole screen, like the wheel of a mouse does in any terminal. lines: below zero is up.
+  async function scroll({ id, program, lines }, check) {
+    if (!Number.isInteger(lines) || !lines || Math.abs(lines) > 60) throw problem('That can\'t be scrolled.');
+    const p = await select(id);
+    if (p.program !== program) throw problem('Another program is running now. Look at the screen before you send.');
+    const [own, mouse, sgr, width, height] = (await tmux(['display-message', '-p', '-t', p.target, '#{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag} #{pane_width} #{pane_height}'])).trim().split(' ').map(Number);
+    if (!own) return {};
+    check();
+    const n = Math.abs(lines);
+    if (mouse && sgr) {
+      // Claude moves one line for each step of the wheel, and most others three.
+      const step = Buffer.from(`\x1b[<${lines < 0 ? 64 : 65};${Math.ceil(width / 2)};${Math.ceil(height / 2)}M`).toString('hex').match(/../g);
+      await tmux(['send-keys', '-t', p.target, '-H', ...Array(program === 'claude' ? n : Math.ceil(n / 3)).fill(step).flat()]);
+    } else await tmux(['send-keys', '-t', p.target, '-N', String(n), lines < 0 ? 'Up' : 'Down']);
+    if (looks.has(id)) looks.get(id).touched = Date.now();
+    return {};
   }
   // Serialize input, including the gap some terminal editors need between a paste and Enter.
   let busy = false;
   async function input({ id, key, text, submit, program }, check) {
-    if (busy) throw problem('Another input is in progress. Check the screen and try again.');
+    if (busy) throw problem('Still sending. Try again.');
     if (key !== undefined ? !keys.includes(key) || text !== undefined :
       typeof text !== 'string' || !text || text.length > 8192 || /[\x00-\x1f\x7f-\x9f]/.test(text)) throw problem('Use a single line of up to 8,192 characters.');
     busy = true;
     try {
       const target = async () => {
         const p = await select(id);
-        if (p.program !== program) throw problem('The foreground program changed. Review the screen before sending.');
+        if (p.program !== program) throw problem('Another program is running now. Look at the screen before you send.');
         check();
         return p.target;
       };
@@ -86,20 +151,21 @@ function terminals({ projects, execute = run, bin = process.platform === 'win32'
           await tmux(['send-keys', '-t', await target(), 'Enter']);
         }
       }
+      if (looks.has(id)) looks.get(id).touched = Date.now();
       return { sent: true };
     } finally { busy = false; }
   }
   async function open(folder, check) {
-    if (!bin) throw problem('Install tmux on the laptop first.');
+    if (!bin) throw problem('Install tmux on the computer first.');
     if ((await list()).length >= 32) throw problem('Close a shared terminal first.');
     check();
     const out = await tmux(['new-session', '-d', '-P', '-F', format, '-x', '84', '-y', '30', '-c', folder]);
     const pane = paneOf(out.split('\n')[0]);
-    if (!pane) throw problem('Refresh the terminal list to check for the new shell.');
+    if (!pane) throw problem('Look under Terminals for the new one.');
     return pane;
   }
   async function create(index, check) {
-    if (!Number.isInteger(index) || !projects[index]) throw problem('Choose an available project on the laptop.');
+    if (!Number.isInteger(index) || !projects[index]) throw problem('Choose a folder.');
     return { id: (await open(projects[index], check)).id };
   }
   // chat: what is noted on the terminal, because Codex doesn't show in which one its chat is.
@@ -116,7 +182,7 @@ function terminals({ projects, execute = run, bin = process.platform === 'win32'
     await end(pane);
     return {};
   }
-  return { available: Boolean(bin), list, screen, input, create, open, start, end, close };
+  return { available: Boolean(bin), list, screen, scroll, input, create, open, start, end, close };
 }
 
 module.exports = { terminals, command, attach };

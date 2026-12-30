@@ -26,6 +26,10 @@ function history(clear = false) {
   }
   return items;
 }
+// Those after a moment, oldest first. Their names begin with their time, so nothing else has to be read.
+function since(at) {
+  return newest().filter(n => parseInt(n, 10) > at).slice(0, 20).reverse().flatMap(n => { try { return [JSON.parse(fs.readFileSync(path.join(folder, n), 'utf8'))]; } catch { return []; } });
+}
 // id: tells alerts apart when one is tried again, because the numbers in its text can change until then.
 function record(title, body, id = title + '\n' + body) {
   let config;
@@ -45,4 +49,4 @@ function record(title, body, id = title + '\n' + body) {
   } catch { /* delivery can still work */ }
   return { ...event, failed() { try { fs.renameSync(file, path.join(folder, event.at + failed)); } catch { /* the history was cleared */ } } };
 }
-module.exports = { quiet, history, record };
+module.exports = { quiet, history, record, since };

@@ -264,7 +264,9 @@ nav [aria-current] svg { fill: var(--selected) }
 .live { display: inline-flex; align-items: center; gap: 5px; font-weight: 580; font-size: 12px; color: var(--muted) }
 .live.on { color: var(--good) }
 .live.on::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor }
-.console pre { color: var(--ink); font: 14px/1.65 ui-monospace, "SFMono-Regular", Consolas, monospace; tab-size: 4; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; padding: 18px 16px; overscroll-behavior: contain }
+.probe { position: absolute; visibility: hidden; white-space: pre }
+/* Dark in both themes: programs choose their colours for that. */
+.console pre { --screen: #15171d; --letters: #e4e7ef; color: var(--letters); background: var(--screen); font: 13px/1.5 ui-monospace, "SFMono-Regular", Consolas, monospace; font-variant-ligatures: none; tab-size: 4; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; padding: 14px 12px; overscroll-behavior: contain }
 .keyboard { max-height: 60dvh; overflow-y: auto; display: grid; grid-template-columns: minmax(0,1fr); gap: 9px; padding: 10px 10px calc(12px + var(--safe-bottom)); background: var(--card); border-top: 1px solid var(--edge) }
 .keys { gap: 5px; overflow-x: auto; scrollbar-width: thin }
 .keys button { flex: 1; min-width: 39px; padding: 4px; border-radius: 10px; font-size: 14px; background: var(--tint); white-space: nowrap }
@@ -281,6 +283,8 @@ nav [aria-current] svg { fill: var(--selected) }
 .welcome { width: min(100%,360px); text-align: center; display: grid; grid-template-columns: minmax(0,1fr); gap: 16px }
 .welcome img { width: 84px; height: 84px; justify-self: center; margin-bottom: 10px; filter: drop-shadow(0 8px 14px #385dcd22) }
 .welcome p { color: var(--muted); font-size: 16px; line-height: 1.5; padding: 0 10px }
+.welcome button:not(.primary):not(.link) { background: var(--card); border: 1px solid var(--edge) }
+.camera { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 20px; background: #000 }
 .pin { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; margin-top: 14px }
 .code { width: 100%; background: var(--card); border: 1px solid var(--edge); border-radius: 17px; padding: 17px 8px; font-size: 23px; font-weight: 690; letter-spacing: 3px; text-align: center }
 .pin .primary { min-height: 54px }
@@ -288,6 +292,11 @@ nav [aria-current] svg { fill: var(--selected) }
 .welcome .panel.code { font-size: 38px; letter-spacing: 9px; text-indent: 9px }
 .spin { justify-self: center; width: 26px; height: 26px; border: 3px solid var(--edge); border-top-color: var(--accent); border-radius: 50%; animation: turn 1s linear infinite }
 @keyframes turn { to { transform: rotate(1turn) } }
+.toggle { width: 100%; gap: 12px; justify-content: flex-start; text-align: left; padding: 13px 16px; border: 1px solid var(--edge); border-radius: 18px; background: var(--card); font-weight: 620 }
+.toggle .knob { flex: none; width: 48px; height: 29px; border-radius: 99px; background: var(--track); position: relative; transition: background .15s }
+.toggle .knob::after { content: ''; position: absolute; left: 3px; top: 3px; width: 23px; height: 23px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0004; transition: transform .15s }
+.toggle[aria-checked=true] .knob { background: var(--good) }
+.toggle[aria-checked=true] .knob::after { transform: translateX(19px) }
 .ais { display: grid; grid-template-columns: repeat(auto-fill,minmax(68px,1fr)); gap: 8px }
 .ai { flex-direction: column; gap: 3px; min-width: 0; padding: 9px 4px 7px; border: 1.5px solid transparent; border-radius: 15px; background: var(--card); font-size: 12px; letter-spacing: -.2px }
 .ai .provider-logo { height: 24px; width: auto }

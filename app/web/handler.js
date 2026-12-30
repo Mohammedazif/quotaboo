@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { fail } = require('./pairing.js');
+const { valid } = require('./push.js');
 
 const assets = new Map(Object.entries({
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -14,6 +15,8 @@ const assets = new Map(Object.entries({
   '/providers/codex.png': ['providers/codex.png', 'image/png'],
   '/providers/grok.svg': ['providers/grok.svg', 'image/svg+xml'],
   '/providers/antigravity.png': ['providers/antigravity.png', 'image/png'],
+  '/jsqr.js': ['jsqr.js', 'text/javascript; charset=utf-8'], // reads codes, by Cosmo Wolfe
+  '/jsqr-license.txt': ['jsqr-license.txt', 'text/plain; charset=utf-8'],
   '/logo.png': ['logo.png', 'image/png'],
   '/icon-512.png': ['icon-512.png', 'image/png'],
   // iOS looks for these two names by itself as well.
@@ -25,7 +28,7 @@ const assets = new Map(Object.entries({
 const basic = {
   'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Resource-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()',
 };
 const policy = check => "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'" + (check ? ' ' + check : '') + "; img-src 'self'; style-src 'self'; font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const nameOf = agent => /iPhone|iPod/.test(agent) ? 'iPhone' : /iPad/.test(agent) ? 'iPad' : /Android/.test(agent) ? 'Android phone' : /Macintosh/.test(agent) ? 'Mac or iPad' : 'Browser';
@@ -45,7 +48,8 @@ async function read(req) {
 }
 
 // check: an address that only answers a phone that trusts this laptop's certificate. setup: starts the steps for that.
-function handler({ origin, remote, pair, demo = false, check = null, setup = null }) {
+// alerts: { key, added(push) }, when phones can get alerts while they aren't looking.
+function handler({ origin, remote, pair, demo = false, check = null, setup = null, alerts = null }) {
   const site = new URL(origin);
   const secure = site.protocol === 'https:';
   const name = secure ? '__Host-quota' : 'qb-local';
@@ -64,9 +68,22 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
       (key ? pair.lifetime : 0) + (secure ? '; Secure' : ''));
     try {
       if (req.headers.host !== site.host) fail(403, 'Unexpected host.');
-      if (req.method === 'GET' && files.has(req.url)) {
-        const asset = files.get(req.url);
-        const bytes = asset.bytes ?? await fs.promises.readFile(asset.filename);
+      const key = (req.headers.cookie || '').split(/;\s*/).find(c => c.startsWith(name + '='))?.slice(name.length + 1);
+      const address = /^(\/|\/manifest\.webmanifest)\?app=([\w-]{1,64})$/.exec(req.url); // see below
+      const page = address ? address[1] : req.url;
+      const from = /^(?:::ffff:)?(?:127\.|::1$)/.test(req.socket?.remoteAddress || '') ? undefined : req.socket?.remoteAddress; // not behind a proxy
+      if (req.method === 'GET' && files.has(page)) {
+        const asset = files.get(page);
+        let bytes = asset.bytes ?? await fs.promises.readFile(asset.filename);
+        // iOS keeps nothing of the browser for the icon on the home screen, only this address to start at. So a phone that is
+        // connected gets one with a key, and its icon is connected too. The page asks for that key itself, because browsers
+        // differ in whether they send the cookie along here.
+        if (page === '/manifest.webmanifest') {
+          let start = '/';
+          if (address) start += '?app=' + address[2];
+          else if (!demo) try { start += '?app=' + pair.home(key); } catch { /* not connected */ }
+          bytes = JSON.stringify({ ...JSON.parse(bytes), start_url: start });
+        }
         res.writeHead(200, { ...headers, 'Content-Type': asset.type });
         return res.end(bytes);
       }
@@ -74,9 +91,9 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
       if (req.headers.origin !== origin || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) fail(403, 'Unexpected origin.');
       const body = await read(req);
       const route = req.url.slice(5);
-      const key = (req.headers.cookie || '').split(/;\s*/).find(c => c.startsWith(name + '='))?.slice(name.length + 1);
-      if (!demo && route === 'pair') {
-        const pending = pair.request(body.code, nameOf(req.headers['user-agent'] || ''));
+      if (!demo && (route === 'pair' || route === 'ask')) {
+        const who = [nameOf(req.headers['user-agent'] || ''), from];
+        const pending = route === 'ask' ? pair.ask(...who) : pair.request(body.code, ...who);
         pair.remove(key);
         cookie(pending.key);
         return send(200, { waiting: pending.id });
@@ -97,21 +114,29 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         const state = await remote.state(control);
         auth(false);
         if (!state.locked && remote.locked()) return send(200, { locked: true, control, demo });
-        return send(200, { ...state, control, demo, ...(check ? { check } : {}) });
+        return send(200, { ...state, control, demo, ...(check ? { check } : {}), ...(alerts ? { alertKey: alerts.key } : {}) });
+      }
+      if (!demo && route === 'alerts' && alerts) {
+        auth(false);
+        const push = body.push ? valid(body.push) : null;
+        if (body.push && !push) fail(400, 'This browser\'s alerts can\'t be used.');
+        pair.subscribe(key, push);
+        if (push && body.hello === true) alerts.added(push);
+        return send(200, {});
       }
       if (!demo && route === 'home') return send(200, { key: pair.home(key) });
       if (!demo && route === 'setup' && setup) { auth(false); return send(200, { url: await setup() }); }
-      if (!['screen', 'input', 'create', 'chat', 'search', 'show', 'continue', 'close'].includes(route)) fail(404, 'Not found.');
+      if (!['screen', 'input', 'scroll', 'create', 'chat', 'search', 'show', 'continue', 'close'].includes(route)) fail(404, 'Not found.');
       const verify = () => {
         auth(true);
-        if (remote.locked()) fail(423, 'Privacy mode is on. Remote access paused.');
+        if (remote.locked()) fail(423, 'Paused. Privacy mode is on.');
       };
       verify();
       const result = await remote.action(route, body, verify);
       verify();
       return send(200, result);
     } catch (e) {
-      if (!res.headersSent) send(e.public ? e.status || 409 : 500, { error: e.public ? e.message : 'Could not complete the request. Check QuotaBoo on the laptop.' });
+      if (!res.headersSent) send(e.public ? e.status || 409 : 500, { error: e.public ? e.message : 'That didn\'t work. Look at QuotaBoo on your computer.' });
     }
   };
 }

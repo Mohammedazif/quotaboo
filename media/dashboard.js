@@ -490,7 +490,7 @@ function accountLines({ accounts = [], foundAccounts = [], tools, settings }, { 
 }
 
 function settingsPage(data) {
-  const { settings: s, folderLimits, tools, autoCompact, hiddenTips, setup, backup, sync, warnsBeforeClose } = data;
+  const { settings: s, folderLimits, tools, autoCompact, hiddenTips, setup, backup, sync, warnsBeforeClose, startup } = data;
   const check = (key, ...label) => el('label', {}, el('input', { type: 'checkbox', ...(s[key] ? { checked: '' } : {}), onchange: e => save(key, e.currentTarget.checked) }), el('span', {}, ...label));
   // Once it is changed, a field counts as done, so the answer may redraw it. See the message handler.
   const typed = send => e => { const field = e.currentTarget; field.defaultValue = field.value; send(field.value); };
@@ -548,6 +548,7 @@ function settingsPage(data) {
       group('Appearance', line('Popup size', select('Popup size', s.popup, [['normal', 'Normal'], ['compact', 'Compact']], v => save('popup', v))),
         hint('Compact shows only limits and warnings.'),
         commandButton('Open desktop monitor', 'desktop'),
+        startup !== undefined && el('label', {}, el('input', { type: 'checkbox', ...(startup ? { checked: '' } : {}), onchange: e => vscode.postMessage({ startup: e.currentTarget.checked }) }), el('span', {}, 'Start with the computer')),
         check('privacy', 'Privacy mode'),
         check('party', 'Confetti on weekly reset'),
         hint('Desktop widget and panel: right-click > Configure.')),

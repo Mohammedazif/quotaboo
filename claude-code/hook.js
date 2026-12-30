@@ -178,7 +178,8 @@ async function respond(d) {
     for (const n of fs.readdirSync(TURNS)) {
       try { if (Date.now() - fs.statSync(path.join(TURNS, n)).mtimeMs > 7 * 864e5) fs.rmSync(path.join(TURNS, n)); } catch { /* gone */ }
     }
-    fs.writeFileSync(turn, String(Date.now()), { mode: 0o600 });
+    // A background task that ends, or a subagent that reports back, comes in like a prompt. The reply it comes into goes on.
+    if (!(/^\s*<(?:task-notification|agent-message)\b/.test(d.prompt || '') && fs.existsSync(turn))) fs.writeFileSync(turn, String(Date.now()), { mode: 0o600 });
     return told;
   } else if (/^Stop(Cancelled|Failure)$/.test(d.hook_event_name)) fs.rmSync(turn, { force: true });
   else if (d.hook_event_name === 'Stop') {

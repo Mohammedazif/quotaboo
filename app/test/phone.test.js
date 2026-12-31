@@ -373,7 +373,12 @@ test('phone: with Tailscale it can be reached from anywhere, once you turn that 
   phone.act({ do: 'view', id: home.body.waiting });
   phone.act({ do: 'away', on: true });
   await until(() => phone.state().both);
-  assert.deepStrictEqual([phone.state().step, phone.state().way, phone.state().origin], ['connect', 'away', `https://${AWAY}:${port}`]); // a phone comes next
+  // The phone that is connected learns the other address by itself. No code is needed for it.
+  assert.deepStrictEqual([phone.state().step, phone.state().way], ['done', 'home']);
+  assert.deepStrictEqual((await call('state', {}, home.cookie)).body.ways, [`https://${AWAY}:${port}`]);
+  phone.act({ do: 'connect', to: 'away' }); // another phone
+  await until(() => phone.state().invite);
+  assert.deepStrictEqual([phone.state().step, phone.state().way, phone.state().origin], ['connect', 'away', `https://${AWAY}:${port}`]);
   const first = phone.state().invite.pin;
   phone.act({ do: 'way', to: 'home' });
   assert.strictEqual(phone.state().origin, `https://${HOST}:${port}`);
@@ -473,6 +478,17 @@ test('phone: a problem with one way leaves the other one on', { skip: noSecond }
   none.phone.act({ do: 'start' });
   await until(() => none.phone.state().problem);
   assert.deepStrictEqual([none.phone.on(), Boolean(none.phone.state().problem.command)], [false, true]);
+});
+
+test('phone: the first phone gets the code for Tailscale when you turn that on', { skip: noSecond }, async t => {
+  const { phone, port } = await begin({ kept: { phoneTrusted: 'true' }, wifi: withTailscale() });
+  t.after(() => { phone.watch(false); phone.stop(); });
+  phone.watch(true);
+  phone.act({ do: 'start' });
+  await until(() => phone.state().invite);
+  phone.act({ do: 'away', on: true });
+  await until(() => phone.state().both);
+  assert.deepStrictEqual([phone.state().step, phone.state().way, phone.state().origin], ['connect', 'away', `https://${AWAY}:${port}`]);
 });
 
 test('phone: the setup of a new phone goes over the way you choose', { skip: noSecond }, async t => {

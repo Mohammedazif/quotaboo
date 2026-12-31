@@ -35,7 +35,7 @@ const basic = {
   'Cross-Origin-Resource-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=()',
 };
-const policy = check => "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'" + (check ? ' ' + check : '') + "; img-src 'self'; style-src 'self'; font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const policy = more => "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src " + ["'self'", ...more].join(' ') + "; img-src 'self'; style-src 'self'; font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const nameOf = agent => /iPhone|iPod/.test(agent) ? 'iPhone' : /iPad/.test(agent) ? 'iPad' : /Android/.test(agent) ? 'Android phone' : /Macintosh/.test(agent) ? 'Mac or iPad' : 'Browser';
 const MOST = 25e6; // bytes of one file from a phone
 async function bytesOf(req, max = MOST) {
@@ -69,26 +69,40 @@ async function read(req) {
 // check: an address that only answers a phone that trusts this computer's certificate. setup: starts the steps for that.
 // alerts: { key }, when phones can get alerts while they aren't looking.
 // self, computers: what this one says to another computer, and the ones it passes on to. Both from computers.js.
-function handler({ origin, remote, pair, demo = false, check = null, setup = null, alerts = null, self = null, computers = null, transcribe = demo ? null : whisper() }) {
+// ways: every address of this computer that phones can use, so one app on the phone works with all of them, see way() in pairing.js.
+// drop: takes another computer away, for all phones.
+function handler({ origin, remote, pair, demo = false, check = null, setup = null, alerts = null, self = null, computers = null, ways = () => [], drop = id => computers.remove(id), transcribe = demo ? null : whisper() }) {
   const site = new URL(origin);
   const secure = site.protocol === 'https:';
   const name = secure ? '__Host-quota' : 'qb-local';
   // Keep paired sessions on one build. A demo reload should pick up saved UI edits.
-  const headers = { ...basic, 'Content-Security-Policy': policy(check) };
   const files = new Map([...assets].map(([url, [file, type]]) => {
     const filename = path.join(__dirname, 'public', file);
     return [url, { filename, type, bytes: demo ? null : fs.readFileSync(filename) }];
   }));
   return async (req, res) => {
+    const others = demo ? [] : ways().filter(w => w !== origin);
+    const headers = { ...basic, 'Content-Security-Policy': policy([check, ...others].filter(Boolean)) };
     const send = (status, body) => {
       res.writeHead(status, { ...headers, 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(body));
     };
-    const cookie = key => res.setHeader('Set-Cookie', name + '=' + key + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' +
+    // The app of this computer's other address. It shows its key itself, and gets no cookie here.
+    const app = req.headers.origin, foreign = !demo && app !== origin && app !== undefined && pair.comesFrom(app);
+    const cookie = key => foreign || res.setHeader('Set-Cookie', name + '=' + key + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' +
       (key ? pair.lifetime : 0) + (secure ? '; Secure' : ''));
     try {
       if (req.headers.host !== site.host) fail(403, 'Unexpected host.');
-      const key = (req.headers.cookie || '').split(/;\s*/).find(c => c.startsWith(name + '='))?.slice(name.length + 1);
+      if (foreign) {
+        res.setHeader('Access-Control-Allow-Origin', app);
+        res.setHeader('Vary', 'Origin');
+        if (req.method === 'OPTIONS' && /^\/api\/[a-z]+$/.test(req.url)) {
+          res.writeHead(204, { ...basic, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'authorization, content-type, x-quotaboo, x-computer, x-name', 'Access-Control-Max-Age': '600' });
+          return res.end();
+        }
+      }
+      const shown = /^Bearer ([\w-]{43})$/.exec(req.headers.authorization || '')?.[1];
+      let key = foreign ? shown : (req.headers.cookie || '').split(/;\s*/).find(c => c.startsWith(name + '='))?.slice(name.length + 1);
       const address = /^(\/|\/manifest\.webmanifest)\?app=([\w-]{1,64})$/.exec(req.url); // see below
       const page = address ? address[1] : req.url;
       const from = /^(?:::ffff:)?(?:127\.|::1$)/.test(req.socket?.remoteAddress || '') ? undefined : req.socket?.remoteAddress; // not behind a proxy
@@ -108,7 +122,11 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         return res.end(bytes);
       }
       if (req.method !== 'POST' || !/^\/api\/[a-z]+$/.test(req.url)) fail(404, 'Not found.');
-      if (req.headers.origin !== origin || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) fail(403, 'Unexpected origin.');
+      if (!foreign && (app !== origin || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin'))) fail(403, 'Unexpected origin.');
+      if (foreign && !pair.fits(shown, app)) fail(401, 'Connect this phone on the computer.');
+      if (foreign && ['pair', 'ask', 'resume', 'hello', 'link', 'home', 'setup', 'way'].includes(req.url.slice(5))) fail(403, 'Only at this app\'s own address.');
+      // Its cookie has run out, because it came the other way for long.
+      if (!demo && !foreign && shown && !pair.knows(key) && !pair.waiting(key) && pair.fits(shown, origin)) cookie(key = shown);
       const place = !demo && req.headers['x-computer']; // another computer than this one
       if (place && !computers) fail(410, 'This computer was removed.'); // never done here instead
       if (!demo && req.url === '/api/transcribe') {
@@ -161,7 +179,7 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
       if (!demo && route === 'state' && pair.waiting(key)) return send(200, { waiting: pair.waiting(key) });
       const auth = control => demo ? { control: true } : pair.auth(key, control, from);
       const one = demo ? {} : auth(false);
-      if (one.computer && (place || ['home', 'alerts', 'setup', 'computers'].includes(route))) fail(403, 'Not from another computer.');
+      if (one.computer && (place || ['home', 'alerts', 'setup', 'computers', 'way'].includes(route))) fail(403, 'Not from another computer.');
       if (one.computer && self && route === 'about') return send(200, self.about());
       // Every computer, this one first. The phone names the one it means with each request.
       const list = async (control, mine) => {
@@ -172,7 +190,9 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         return { ...add, computers: [{ id: '', name: remote.name || now.host || 'This computer', on: true, control, needs: Boolean(now.sessions?.some(s => s.waiting)), latest: latest ? { at: latest.at, title: latest.title, body: latest.body } : null },
           ...computers.list().map(({ own, hosts, ...c }) => ({ ...c, control: c.control && control }))] };
       };
-      // Adding another computer. That one still asks whoever sits there.
+      // Its other addresses, and whether the app has a key for them already.
+      const roads = demo || one.computer || !ways().length ? {} : { ways: ways().filter(w => w !== app), way: pair.fits(shown, app) };
+      // Adding another computer. That one still asks whoever sits there. Or taking one away.
       if (!demo && route === 'computers' && computers) {
         auth(true);
         if (remote.locked()) fail(423, 'Paused. Privacy mode is on.');
@@ -180,6 +200,7 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         else if (body.do === 'join') computers.join(String(body.at || '').slice(0, 40));
         else if (body.do === 'agree') computers.agree();
         else if (body.do === 'leave') computers.leave();
+        else if (body.do === 'remove') drop(String(body.id || ''));
         return send(200, { joining: computers.joining(), looking: computers.looking(), there: computers.list().filter(c => !c.gone).map(({ id, name }) => ({ id, name })) });
       }
       if (place && route !== 'home' && route !== 'alerts' && route !== 'setup') {
@@ -191,7 +212,7 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         if (auth(route !== 'state').control !== control) fail(409, 'Try again.'); // it changed meanwhile
         if (route !== 'state') return send(200, r);
         const { waiting: _, full: _f, check: _c, alertKey: _k, computers: _l, demo: _d, ...state } = r;
-        return send(200, { ...state, control: control && r.control === true, demo: false, computer: place, ...await list(control), ...(check ? { check } : {}), ...(alerts ? { alertKey: alerts.key } : {}) });
+        return send(200, { ...state, control: control && r.control === true, demo: false, computer: place, ...await list(control), ...roads, ...(check && !foreign ? { check } : {}), ...(alerts ? { alertKey: alerts.key } : {}) });
       }
       if (route === 'state') {
         const full = auth(false).control, control = full && body.view !== true;
@@ -199,8 +220,8 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         if (!demo && pair.renew(key)) cookie(key);
         const state = await remote.state(control);
         auth(false);
-        if (!state.locked && remote.locked()) return send(200, { locked: true, control, demo, ...said, ...(one.computer ? {} : await list(control, { locked: true })) });
-        return send(200, { ...state, control, demo, ...said, ...(transcribe && control && !state.locked ? { whisper: true } : {}), ...(demo || one.computer ? {} : await list(control, state)), ...(check ? { check } : {}), ...(alerts ? { alertKey: alerts.key } : {}) });
+        if (!state.locked && remote.locked()) return send(200, { locked: true, control, demo, ...said, ...roads, ...(one.computer ? {} : await list(control, { locked: true })) });
+        return send(200, { ...state, control, demo, ...said, ...(transcribe && control && !state.locked ? { whisper: true } : {}), ...(demo || one.computer ? {} : await list(control, state)), ...roads, ...(check && !foreign ? { check } : {}), ...(alerts ? { alertKey: alerts.key } : {}) });
       }
       if (!demo && route === 'alerts' && alerts) {
         auth(false);
@@ -210,6 +231,8 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         return send(200, {});
       }
       if (!demo && route === 'home') return send(200, { key: pair.home(key) });
+      if (!demo && route === 'way') return send(200, { key: pair.way(key, origin) });
+      if (!demo && route === 'here') return send(200, {}); // only whether this way works
       if (!demo && route === 'setup' && setup) { auth(false); return send(200, { url: await setup() }); }
       if (!['screen', 'input', 'scroll', 'create', 'chat', 'search', 'show', 'continue', 'close'].includes(route)) fail(404, 'Not found.');
       const verify = () => {

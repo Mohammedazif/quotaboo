@@ -207,13 +207,15 @@ async function run() {
     wifi.tailscale = () => ({ name: 'tailscale0', ip: '127.0.0.2' });
     const flip = () => until('the switch', () => inPage(phone, "(() => { const b = document.querySelector('main .switch'); if (b) b.click(); return Boolean(b); })()"));
     await flip();
+    await phoneText('Open it once at home first'); // the connected phone needs no code
+    await phoneShot('phone-away');
+    await tap('Connect a phone'); // another one
     await phoneText('First connect the phone in the Tailscale app');
     await phoneShot('phone-anywhere');
     await tap('On this network');
     await until('the code for this network', () => inPage(phone, "!document.querySelector('main').innerText.includes('First connect the phone')"));
     await tap('Cancel');
-    await phoneText('On. Phones connected to Tailscale');
-    await phoneShot('phone-away');
+    await phoneText('Open it once at home first');
     await flip();
     await phoneText('Use this computer from anywhere');
   }

@@ -26,15 +26,20 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
   let devices = (Array.isArray(saved) ? saved : []).filter(d => d && /^\d{4}$/.test(d.id) && Number.isFinite(d.until) && Array.isArray(d.keys))
     .map(d => ({ id: d.id, name: String(d.name || 'Phone').slice(0, 40), computer: d.computer === true || undefined, control: d.control === true, until: d.until, seen: d.seen || 0, keys: d.keys.map(String), from: d.from ? String(d.from) : undefined,
       nickname: nicknameProblem(d.nickname) ? undefined : d.nickname.trim() || undefined,
+      ways: (Array.isArray(d.ways) ? d.ways : []).filter(w => w && [w.hash, w.of, w.at].every(x => typeof x === 'string')),
       homes: (Array.isArray(d.homes) ? d.homes : []).filter(h => h && Number.isFinite(h.until) && typeof h.hash === 'string'), push: d.push?.endpoint && d.push.keys ? d.push : undefined }));
-  const keep = () => save(devices.map(({ id, name, nickname, computer, control, until, seen, keys, from, homes, push }) => ({ id, name, nickname, computer, control, until, seen, keys, from, homes, push })));
+  function keep() {
+    for (const d of devices) d.ways = (d.ways || []).filter(w => d.keys.includes(w.of));
+    save(devices.map(({ id, name, nickname, computer, control, until, seen, keys, ways, from, homes, push }) => ({ id, name, nickname, computer, control, until, seen, keys, ways, from, homes, push })));
+  }
   const active = () => {
     const left = devices.filter(d => d.until > now());
     if (left.length !== devices.length) { devices = left; keep(); }
     if (pending?.until <= now()) pending = null;
     return devices;
   };
-  const find = key => key ? active().find(d => d.keys.includes(hash(key))) : undefined;
+  const wayOf = (d, key) => d.ways?.find(w => w.hash === hash(key));
+  const find = key => key ? active().find(d => d.keys.includes(hash(key)) || wayOf(d, key)) : undefined;
   function issue() {
     pending = null;
     invite = { qr: token(), pin: digits(6), until: now() + 120000, attempts: 5 };
@@ -103,7 +108,7 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     if (!a || !b || !alike(a, b)) return false;
     const [late, early] = a.seen < b.seen ? [b, a] : [a, b];
     Object.assign(a, { nickname: a.nickname || b.nickname, control: a.control && b.control, until: Math.max(a.until, b.until), seen: late.seen, from: late.from,
-      keys: [...early.keys, ...late.keys].slice(-KEYS), homes: [...(early.homes || []), ...(late.homes || [])].slice(-10), push: late.push || early.push });
+      keys: [...early.keys, ...late.keys].slice(-KEYS), homes: [...(early.homes || []), ...(late.homes || [])].slice(-10), ways: [...(early.ways || []), ...(late.ways || [])], push: late.push || early.push });
     devices = devices.filter(d => d !== b);
     keep();
     return true;
@@ -134,7 +139,8 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     if (key && pending?.key === key) pending = null;
     const device = find(key);
     if (!device) return;
-    device.keys = device.keys.filter(k => k !== hash(key));
+    const gone = wayOf(device, key)?.of || hash(key);
+    device.keys = device.keys.filter(k => k !== gone);
     if (!device.keys.length) devices = devices.filter(d => d !== device);
     keep();
   }
@@ -155,6 +161,17 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     keep();
     return true;
   }
+  // This computer has two addresses for a phone: on the home network, and with Tailscale. The app on the phone belongs to the one
+  // it was opened from, and a browser gives its cookie to no other. So it gets a key that it can show at the other one. That key
+  // counts only for the app that asked for it, and only as long as that one is allowed. at: the address the app came from.
+  function way(key, at) {
+    const device = auth(key), once = token(), of = wayOf(device, key)?.of || hash(key);
+    device.ways = [...(device.ways || []).filter(w => w.of !== of), { hash: hash(once), of, at }];
+    keep();
+    return once;
+  }
+  const fits = (key, at) => Boolean(key) && active().some(d => wayOf(d, key)?.at === at);
+  const comesFrom = at => active().some(d => d.ways?.some(w => w.at === at));
   // An icon on the home screen starts without the browser's cookie. It gets a key that works once, within a week.
   function home(key) {
     const device = auth(key), once = token();
@@ -181,7 +198,7 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     for (const d of devices) if (d.push?.endpoint === endpoint) d.push = undefined;
     keep();
   }
-  return { issue, ask, subscribe, unsubscribe, listeners: () => active().filter(d => d.push).map(({ push, seen }) => ({ push, seen })), request, approve, same, combine, access, revoke, remove, auth, renew, home, resume, lifetime: life,
+  return { issue, ask, subscribe, unsubscribe, listeners: () => active().filter(d => d.push).map(({ push, seen }) => ({ push, seen })), request, approve, same, combine, access, revoke, remove, auth, renew, home, resume, way, fits, comesFrom, knows: key => Boolean(find(key)), lifetime: life,
     rename, devices: () => active().map(({ id, name, nickname, computer, control, until, seen, from }) => ({ id, name: nickname || name, own: name, computer: computer === true, control, until, seen, from })),
     // The first two entries that can be one phone, without the ones you said no to.
     twins(apart = []) {

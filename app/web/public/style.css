@@ -342,13 +342,35 @@ nav [aria-current] svg { fill: var(--selected) }
   display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px var(--gutter); text-align: center;
   background: radial-gradient(ellipse at 50% 32%,var(--glow),transparent 68%); overflow-y: auto; overscroll-behavior: contain;
 }
+.voice-stage .link { gap: 7px }
 .voice-stage > * { flex: none; max-width: 100% }
 .voice-stage > :first-child { margin-top: auto }
 .voice-stage::after { content: ''; margin-bottom: auto }
 .voice-stage .muted { font-size: 15px; max-width: 32ch }
 .voice-stage h2 { font-size: 25px; letter-spacing: -.9px }
-.voice-figure { width: clamp(74px,16dvh,144px); filter: drop-shadow(0 12px 15px #4640ac21) }
-.voice-figure .ghost { aspect-ratio: 1 }
+/* He floats while you think, sound comes to him from both sides while he listens, he bobs while he speaks, and sways while the AI works. */
+.voice-figure { position: relative; width: clamp(74px,16dvh,144px); margin-bottom: 8px }
+.voice-figure .ghost { aspect-ratio: 1; position: relative }
+.voice-figure .ghost svg { animation: drift 4.8s ease-in-out infinite; transform-origin: 50% 85% }
+.voice-figure g[clip-path] path { animation: slosh 2.3s ease-in-out infinite alternate }
+.voice-figure g[clip-path] path + path { animation-duration: 3.1s; animation-direction: alternate-reverse }
+.voice-figure::before { content: ''; position: absolute; inset: -6%; border-radius: 50%; border: 3px solid var(--good); opacity: 0;
+  /* Only its sides: below him are the bars and the title. */
+  -webkit-mask: linear-gradient(90deg,#000 16%,transparent 25% 75%,#000 84%); mask: linear-gradient(90deg,#000 16%,transparent 25% 75%,#000 84%) }
+.voice-figure::after { content: ''; position: absolute; inset: auto 24% -9%; height: 7%; border-radius: 50%; background: #27194c40; filter: blur(4px); animation: floor 4.8s ease-in-out infinite }
+.voice[data-phase=listening] .voice-figure::before { animation: hear 1.7s ease-out infinite }
+.voice[data-phase=listening] .voice-figure .ghost svg { animation: lean 1.7s ease-in-out infinite }
+.voice[data-phase=speaking] .voice-figure .ghost svg { animation: chat .62s ease-in-out infinite }
+.voice[data-phase=speaking] .voice-figure g[clip-path] path { animation-duration: .9s }
+.voice-figure .ghost.working svg { animation: sway 2.4s ease-in-out infinite }
+.voice-figure .ghost.working g[clip-path] path { animation-duration: 1.2s }
+.voice[data-phase]:not([data-phase=ready]) .voice-figure::after { animation: none }
+@keyframes drift { 0%,100% { transform: translateY(3px) rotate(-2deg) } 50% { transform: translateY(-7px) rotate(2deg) } }
+@keyframes floor { 50% { transform: scaleX(.8); opacity: .6 } }
+@keyframes hear { 0% { transform: scale(1.42); opacity: 0 } 35% { opacity: .85 } 100% { transform: scale(1.1); opacity: 0 } }
+@keyframes lean { 50% { transform: translateY(-2px) scale(1.06) } }
+@keyframes chat { 0%,100% { transform: scale(1.05,.94) } 50% { transform: translateY(-5px) scale(.97,1.04) } }
+@keyframes sway { 0%,100% { transform: rotate(-5deg) } 50% { transform: rotate(5deg) } }
 .voice-stage:has(.voice-answer:not([hidden])) .voice-figure { width: 72px }
 .waveform { display: flex; align-items: center; height: 34px; gap: 5px; color: var(--accent) }
 .waveform i { background: currentColor; height: 5px; width: 5px; border-radius: 4px }
@@ -367,15 +389,24 @@ nav [aria-current] svg { fill: var(--selected) }
 }
 .voice-dock textarea { resize: none; line-height: 1.4 }
 .voice-dock > small { text-align: center; font-size: 12px; text-wrap: pretty }
-.voice-settings, .voice-buttons { display: flex; gap: 10px; justify-content: space-between; align-items: center; flex-wrap: wrap }
-.voice-settings { row-gap: 0 }
-.voice-settings label { min-height: 40px; gap: 6px; cursor: pointer; font-size: 14px; font-weight: 580 }
-.voice-settings input { margin: 0; accent-color: var(--accent); width: 18px; height: 18px; padding: 0 }
-.voice-settings select { flex: 1 0 100%; padding-block: 8px }
-.voice-buttons button { flex: 1; height: 54px; border-radius: 18px; font-size: 16px }
+.voice-buttons { display: flex; gap: 10px }
+.voice-settings { display: grid; grid-template-columns: minmax(0,1fr); background: var(--bg); border: 1px solid var(--edge); border-radius: 18px; overflow: hidden }
+.voice-settings > :nth-child(n + 2 of :not([hidden])) { border-top: 1px solid var(--edge) }
+.voice-settings label { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 14px; cursor: pointer; text-align: start }
+.voice-settings label > :first-child { min-width: 0 }
+.voice-settings input {
+  appearance: none; -webkit-appearance: none; flex: none; margin: 0; padding: 0; width: 48px; height: 29px; min-height: 0; border: 0; border-radius: 99px;
+  background: radial-gradient(circle at 14.5px 50%,#fff 11px,#fff0 11.7px) var(--track);
+}
+.voice-settings input:checked { background: radial-gradient(circle at calc(100% - 14.5px) 50%,#fff 11px,#fff0 11.7px) var(--good) }
+.voice-settings select { flex: none; width: auto; border: 0; background-color: transparent; padding: 6px 0; text-align: end; color: var(--accent); font-weight: 600 }
+.voice-settings label[hidden] { display: none }
+/* The keyboard leaves room for what you write, not for choices. Nothing below the field may go: the buttons would move while
+   you tap one. */
+@media (pointer: coarse) { .voice-dock:has(textarea:focus) .voice-settings { display: none } }
+.voice-buttons button { flex: 1; height: 54px; border-radius: 18px; font-size: 16px; gap: 8px }
 .voice-buttons .second { background: var(--selected); color: var(--accent); padding-inline: 5px }
-.voice:is([data-phase=listening],[data-phase=speaking]) .second { background: var(--ink); color: var(--card) }
-@media (max-width: 355px) { .voice-settings label { font-size: 12px } .composer .voice-shortcut { width: 34px } }
+@media (max-width: 355px) { .composer .voice-shortcut { width: 34px } }
 @media (max-height: 690px) {
   .voice-stage { padding-block: 10px; gap: 5px }
   .voice-figure { width: 56px }
@@ -384,6 +415,8 @@ nav [aria-current] svg { fill: var(--selected) }
   .voice-stage .muted { font-size: 13px }
   .voice-dock { gap: 6px }
   .voice-dock textarea { height: 54px }
+  .voice-settings label { padding-block: 5px }
+  .voice-settings label small { display: none }
 }
 @media (max-height: 560px) {
   .voice-figure, .waveform { display: none }

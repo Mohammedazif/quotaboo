@@ -129,6 +129,16 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     // Only on a network you turned Phone on in.
     nearby: () => { const host = doors.home?.ready && doors.home.host; return host ? near(host, port) : []; },
     alert: (from, a) => tell([{ ...a, title: `${from}: ${a.title}` }]) });
+  // Every address a phone can use, for the app it has already, also the one at home while this computer is elsewhere.
+  const homes = () => [...new Set([doors.home?.host, ...(store.get('phoneHomes') || [])])].filter(Boolean).slice(0, 3);
+  const ways = () => [...homes(), store.get('phoneAway')].filter(Boolean).map(host => `https://${host}:${port}`);
+  // Away in both directions: what this one may do there, and what that one may do here.
+  function drop(id) {
+    const c = pair && list(pair.devices()).find(c => c.id === id);
+    if (!c) return;
+    others.remove(id);
+    if (c.here) pair.revoke(c.here.id);
+  }
   const first = () => (pair.devices().length ? 'done' : store.get('phoneTrusted') ? 'connect' : 'prepare');
 
   function closeSetup() {
@@ -310,7 +320,7 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
       remote ??= createRemote({ projects: projects() });
       const setupFor = async () => { step = 'prepare'; const url = await openSetup(`${mine.origin}/`, mine); asked(); changed(); if (!url) throw new Error('No setup'); return url; };
       const self = welcome({ name, leaf: crypto.createHash('sha256').update(new crypto.X509Certificate(fs.readFileSync(files.cert)).raw).digest(), root: mine.certificate.bytes, hosts: () => opened().map(d => named(d.host)) });
-      const handle = handler({ origin: mine.origin, pair, remote, self, computers: others, check: files.check ? mine.checkAt : null, setup: setupFor, alerts: { key: sender().public } });
+      const handle = handler({ origin: mine.origin, pair, remote, self, computers: others, ways, drop, check: files.check ? mine.checkAt : null, setup: setupFor, alerts: { key: sender().public } });
       mine.server = https.createServer({ ...LIMITS, requestTimeout: 90000, cert: fs.readFileSync(files.cert), key: fs.readFileSync(files.key), minVersion: 'TLSv1.2' }, handle);
     } catch (e) { forget(); failed({ text: `Phone access could not start: ${e.message}` }); return; }
     doors[which] = mine;
@@ -325,6 +335,7 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
       const alone = !running();
       mine.ready = true;
       if (files.check) openChecker(mine, files.check);
+      if (which === 'home') store.set('phoneHomes', homes());
       if (which === 'away' && greet) { greet = false; closeSetup(); step = store.get('phoneTrusted') ? 'connect' : 'prepare'; }
       else if (alone) step = first();
       look();
@@ -377,10 +388,11 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
       shut('away');
       store.set('phoneAway', on === true ? card.ip : null);
       awayProblem = null;
-      way = on === true ? 'away' : 'home';
-      greet = on === true;
-      if (greet) startAway();
-      else if (step !== 'done' && pair?.devices().length && !pair.pending()) { closeSetup(); step = 'done'; }
+      // A phone that is connected already learns this address by itself, see web/public/app.js.
+      greet = on === true && !pair?.devices().some(d => !d.computer);
+      way = greet ? 'away' : 'home';
+      if (on === true) startAway();
+      if (!greet && step !== 'done' && pair?.devices().length && !pair.pending()) { closeSetup(); step = 'done'; }
     },
     done: () => { if (pair?.devices().length) { closeSetup(); step = 'done'; invite = null; } },
     control: ({ id }) => allow(id, 'control'),

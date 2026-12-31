@@ -63,7 +63,7 @@ const icons = {
   read: 'M6 3H15L19 7V21H6Q5 21 5 20V4Q5 3 6 3ZM9 9H13M9 13H15M9 17H15',
   mic: 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6',
   speaker: 'M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 6Q25 12 19 18',
-  stop: 'M6 5H18Q19 5 19 6V18Q19 19 18 19H6Q5 19 5 18V6Q5 5 6 5Z',
+  stop: 'M8 7H16Q17 7 17 8V16Q17 17 16 17H8Q7 17 7 16V8Q7 7 8 7Z', // filled, or it looks like a missing picture
   search: 'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM16 16 21 21',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7V12L15 14',
   refresh: 'M20 9A8.5 8.5 0 1 0 20 15M20 4V9H15',
@@ -75,7 +75,7 @@ function icon(name, size = 22) {
   const s = svg('svg', { width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': 'true' });
   if (name === 'system') s.append(svg('path', { d: 'M12 3a9 9 0 0 1 0 18Z', fill: 'currentColor' }));
   const weight = { more: 3.4, Usage: 2.8, send: 2.3 };
-  s.append(svg('path', { d: icons[name] || icons.Chats, fill: 'none', stroke: 'currentColor', 'stroke-width': weight[name] || 1.85, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  s.append(svg('path', { d: icons[name] || icons.Chats, fill: name === 'stop' ? 'currentColor' : 'none', stroke: 'currentColor', 'stroke-width': weight[name] || 1.85, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
   return s;
 }
 const chev = () => el('span', 'chev', icon('next', 16));
@@ -272,14 +272,33 @@ const adder = () => {
   b.prepend(icon('plus', 19));
   return [b];
 };
+// Takes another computer away again, for every phone. The other one hears about it.
+function removeComputer() {
+  const main = all[0].name;
+  const sure = c => showSheet('Remove ' + c.name + '?', text('It goes away from this app, on every phone that uses ' + main + '. Nothing on ' + c.name + ' is deleted. You can add it again.'),
+    button('Remove', async () => {
+      try { await api('computers', { do: 'remove', id: c.id }); } catch (e) { return failure(e); }
+      dismiss();
+      all = all.filter(x => x.id !== c.id);
+      if (c.id === place) change(''); else schedule(0);
+      toast(c.name + ' was removed.');
+    }, 'danger leave wide'), button('Cancel', settings, 'second'));
+  const others = all.filter(c => c.id);
+  if (others.length === 1) return sure(others[0]);
+  showSheet('Remove a computer', grouped(others.map(c => {
+    const b = button(null, () => sure(c), 'row terminal-row computer-row');
+    b.append(div('badge', icon('computer', 24)), label(c.name, c.gone || !c.on ? 'Not reachable' : 'Connected'), el('span', 'go', 'Remove'));
+    return b;
+  })));
+}
 function settings() {
   if (all.length > 1) {
-    return showSheet('Computers', grouped(all.map(computerRow)), ...adder(), ...aiSwitches(), el('h3', '', 'Appearance'), themes(),
+    return showSheet('Computers', grouped(all.map(computerRow)), ...adder(), data.add && button('Remove a computer', removeComputer, 'link'), small('Connected ' + roadName()), ...aiSwitches(), el('h3', '', 'Appearance'), themes(),
       button('Disconnect this phone', logout, 'danger leave wide'));
   }
   showSheet('Connection',
     div('line panel equipment', div('badge online', icon('computer', 25)),
-      label(data.host, data.demo ? 'Demo · Simulated activity' : (data.control ? 'Full access' : 'Only the dashboard') + (data.generatedAt ? ' · ' + age(data.generatedAt) : '')),
+      label(data.host, data.demo ? 'Demo · Simulated activity' : (data.control ? 'Full access' : 'Only the dashboard') + ' · Connected ' + roadName()),
       !data.demo && named(button('Disconnect', logout, 'danger leave'), 'Disconnect this phone')),
     ...adder(), ...aiSwitches(), el('h3', '', 'Appearance'), themes());
 }
@@ -290,19 +309,81 @@ function toast(message) {
   toastTimer = setTimeout(() => { notice.hidden = true; }, 4500);
 }
 // Connected through Tailscale, from anywhere. Those are its addresses.
-const away = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(location.hostname);
 // Which computer is on the screen, when the one this phone is connected to has others. Every request names it, so what is
 // typed can't reach another one. Pairing and alerts are always about the main one.
 let place = '', all = [];
 try { place = localStorage.getItem('quotaboo-computer') || ''; } catch { /* session only */ }
-const always = ['pair', 'ask', 'resume', 'logout', 'home', 'setup', 'alerts', 'computers'];
+const always = ['pair', 'ask', 'resume', 'logout', 'home', 'setup', 'alerts', 'computers', 'way', 'here'];
+// ---- One app, every way to the computer: over the home network and with Tailscale. A browser sees two addresses there, and this
+// app belongs to the one it was opened from. So it knows the other ones, and has a key for them, see way() in pairing.js.
+const own = location.origin, onlyOwn = ['pair', 'ask', 'resume', 'home', 'setup', 'way'];
+const tailnet = at => /^https:\/\/100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(at);
+let roads = { key: '', others: [] }, road = own, looked = 0, looking = null;
+try {
+  const kept = JSON.parse(localStorage.getItem('quotaboo-roads'));
+  if (typeof kept?.key === 'string' && Array.isArray(kept.others)) roads = kept;
+} catch { /* only this one then */ }
+function keepRoads(more) {
+  roads = { ...roads, ...more };
+  try { localStorage.setItem('quotaboo-roads', JSON.stringify(roads)); } catch { /* session only */ }
+}
+const post = (at, route, { headers, ...more } = {}) => fetch(at + '/api/' + route, {
+  method: 'POST', cache: 'no-store', credentials: at === own ? 'same-origin' : 'omit', ...more,
+  headers: { 'Content-Type': 'application/json', 'X-QuotaBoo': '1', ...(roads.key ? { Authorization: 'Bearer ' + roads.key } : {}), ...headers },
+});
+// Asks at every address at once. The home network wins when it answers too: it is faster, and works without Tailscale.
+function findRoad() {
+  const all = [own, ...roads.others.filter(o => o !== own)], better = (a, b) => Number(tailnet(a)) < Number(tailnet(b));
+  return looking ||= new Promise(done => {
+    let best, refused, left = all.length, wait;
+    for (const at of all) {
+      post(at, 'here', { body: '{}', signal: AbortSignal.timeout(6000) }).then(r => {
+        if (r.ok) { if (!best || better(at, best)) best = at; }
+        else if (at === own) refused = own; // it is there, and says why itself
+      }, () => {}).then(() => {
+        if (!--left || (best && !tailnet(best))) done(best || refused);
+        else if (best) wait ??= setTimeout(() => done(best), 900);
+      });
+    }
+  }).then(best => { looking = null; looked = best ? Date.now() : 0; road = best || own; return Boolean(best); });
+}
+async function toComputer(route, options) {
+  const many = roads.key && roads.others.length && !onlyOwn.includes(route);
+  if (many && !looked && !await findRoad()) throw new TypeError('Not reachable'); // before anything goes out, so nothing goes out twice
+  if (many && Date.now() - looked > 60000) findRoad(); // you can be home again. This request doesn't wait for it.
+  const at = many ? road : own;
+  try {
+    const r = await post(at, route, options);
+    if (r.status !== 401 || at === own) return r;
+    keepRoads({ key: '' }); // that key doesn't count any more. The app's own address knows whether the phone is still allowed.
+    road = own;
+    return await post(own, route, options).catch(() => r);
+  } catch (e) { looked = 0; throw e; }
+}
+const roadName = () => (tailnet(road) ? 'with Tailscale' : 'over your network');
+function where() {
+  const all = [own, ...roads.others], away = all.some(tailnet), near = all.some(at => !tailnet(at));
+  return away && near ? 'Are you on the same network, or is Tailscale connected on both?' : away ? 'Is Tailscale connected on both?' : 'Are both on the same network?';
+}
+// What the computer says about its addresses. This page may only talk to those it was loaded with. So for a new one it is loaded
+// again, the next time you open it, and the copy on the phone is renewed now, while the computer is there.
+let asking = false, outdated = false;
+document.addEventListener('securitypolicyviolation', e => { if (e.effectiveDirective === 'connect-src') outdated = true; });
+async function learn(r) {
+  if (r.ways && JSON.stringify(r.ways) !== JSON.stringify(roads.others)) {
+    keepRoads({ others: r.ways });
+    looked = 0;
+    if (road === own) fetch('/').catch(() => {});
+  }
+  if (!r.ways?.length || r.way || road !== own || asking) return;
+  asking = true;
+  try { keepRoads({ key: (await api('way')).key }); looked = 0; } catch { /* with the next reading */ } finally { asking = false; }
+}
 const toPlace = (at, route) => at && !always.includes(route) ? { 'X-Computer': at } : {};
 const nameOf = id => all.find(c => c.id === id)?.name;
 async function api(route, body = {}, at = place) {
-  const response = await fetch('/api/' + route, {
-    method: 'POST', cache: 'no-store', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'X-QuotaBoo': '1', ...toPlace(at, route) },
-    body: JSON.stringify(body), signal: AbortSignal.timeout(route === 'search' ? 35000 : route === 'continue' ? 25000 : 12000),
+  const response = await toComputer(route, {
+    headers: toPlace(at, route), body: JSON.stringify(body), signal: AbortSignal.timeout(route === 'search' ? 35000 : route === 'continue' ? 25000 : 12000),
   });
   const value = await response.json();
   if (!response.ok) throw Object.assign(Error(value.error), { status: response.status });
@@ -355,8 +436,10 @@ const quiet = matchMedia('(prefers-reduced-motion: reduce)');
 const began = { wait: 0, home: 0, turn: 0, alert: 0, party: 0 };
 const ago = what => Date.now() - began[what];
 function from(node, ms) { node.style.setProperty('--at', -ms + 'ms'); return node; }
+let ghosts = 0;
 function ghost(mood, level, cls = '') {
-  const art = new DOMParser().parseFromString(ghostSvg({ mood, level }), 'image/svg+xml').documentElement;
+  // Each one gets its own names for its colors. With two on a page, an iPhone takes them from the first, even from a hidden one.
+  const art = new DOMParser().parseFromString(ghostSvg({ mood, level }).replaceAll('qb-', 'qb' + ++ghosts + '-'), 'image/svg+xml').documentElement;
   return div(('ghost ' + mood + ' ' + cls).trim(), document.importNode(art, true));
 }
 // Fills up while the phone waits for the computer.
@@ -409,6 +492,8 @@ function cheer() {
 const clean = () => document.querySelector('.confetti')?.remove();
 function signIn(message) {
   forget();
+  keepRoads({ key: '' });
+  road = own;
   const input = Object.assign(el('input', 'code'), { type: 'text', inputMode: 'numeric', placeholder: '000 000', maxLength: 7, required: true, autocomplete: 'one-time-code' });
   input.setAttribute('aria-label', 'Pairing code');
   const form = el('form', 'pin', input);
@@ -619,6 +704,7 @@ async function refresh() {
     if (stamp !== epoch) return;
     if (r.waiting) return waiting(r.waiting);
     others(r);
+    learn(r);
     once = null;
     homeKey();
     trust(r.check);
@@ -664,7 +750,7 @@ async function refresh() {
     forget();
     restore = route;
     if (e.status === 503 && place) loading(title('Waiting for ' + (nameOf(place) || 'the other computer')), el('p', '', 'Is it on, with QuotaBoo open and Phone turned on?'), ...ways());
-    else loading(title('Waiting for your computer'), el('p', '', 'Is QuotaBoo open there, with Phone on? ' + (away ? 'Is Tailscale connected on both?' : 'Are both on the same network?')));
+    else loading(title('Waiting for your computer'), el('p', '', 'Is QuotaBoo open there, with Phone on? ' + where()));
     schedule(3000);
   } finally {
     if (polling === at) polling = null;
@@ -1173,9 +1259,8 @@ async function bring(files, id, program) {
       toast('Sending ' + (files.length > 1 ? i + 1 + ' of ' + files.length : original.name) + '…');
       const file = await lighter(original);
       if (file.size > MOST) throw Error(original.name + ' is over 25 MB.');
-      const response = await fetch('/api/file', {
-        method: 'POST', cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(90000),
-        headers: { 'Content-Type': 'application/octet-stream', 'X-QuotaBoo': '1', 'X-Name': encodeURIComponent(file.name), ...toPlace(at, 'file') }, body: file,
+      const response = await toComputer('file', {
+        signal: AbortSignal.timeout(90000), headers: { 'Content-Type': 'application/octet-stream', 'X-Name': encodeURIComponent(file.name), ...toPlace(at, 'file') }, body: file,
       });
       const r = await response.json();
       if (!response.ok) throw Error(r.error);
@@ -1569,7 +1654,9 @@ function render(startVoice = false) {
 // Keep a route in memory while the app is backgrounded. Drop all rendered content,
 // drafts and search results, and check the grant and pane identity again on return.
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && outdated) return location.reload();
   if (!document.hidden) appearance(true);
+  if (!document.hidden && Date.now() - looked > 10000) looked = 0; // you can be on another network now
   if (document.hidden) {
     const route = data && { page, pane: pane?.id, chat: chat?.id, tool: chat?.tool };
     forget();
@@ -1581,6 +1668,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 window.addEventListener('pageshow', e => { if (e.persisted) refresh(); });
+window.addEventListener('online', () => { looked = 0; });
 function sizeViewport() {
   if (!window.visualViewport) return;
   document.documentElement.style.setProperty('--visible-height', window.visualViewport.height + 'px');

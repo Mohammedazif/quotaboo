@@ -350,6 +350,11 @@ test('saved reading: shown at once, without what is no longer true', { skip: !li
   const file = `${dir}/data/latest-3.json`;
   const old = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.deepStrictEqual(old.folders[0].activeTools, ['codex']);
+  // Used again for a while, but not once a setting is another one.
+  assert.strictEqual(JSON.parse(run().stdout).generatedAt, old.generatedAt);
+  put(`${dir}/data/config.json`, JSON.stringify({ showGrok: false }));
+  const other = JSON.parse(run().stdout);
+  assert.deepStrictEqual([other.settings.showGrok, other.generatedAt === old.generatedAt], [false, false]);
   const reset = l => ({ ...l, ...(l.short === '5h' ? { resetsAt: Date.now() - 60e3 } : {}) });
   fs.writeFileSync(file, JSON.stringify({ ...old, generatedAt: new Date(Date.now() - 3 * h).toISOString(), tools: { ...old.tools, codex: { ...old.tools.codex, limits: old.tools.codex.limits.map(reset) } } }));
   const now = JSON.parse(run('--saved').stdout);

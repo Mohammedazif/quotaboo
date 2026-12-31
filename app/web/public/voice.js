@@ -17,10 +17,11 @@ function openVoice({ id, at, program, draft, save, send }) {
   const canSpeak = !!(synth && window.SpeechSynthesisUtterance);
   const canRecord = isSecureContext && data.whisper && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode;
   const engines = [];
-  if (canRecord) engines.push(['computer', 'Computer · Whisper']);
-  if (isSecureContext && Recognition) engines.push(['browser', 'Browser']);
+  if (canRecord) engines.push(['computer', 'On the computer']);
+  if (isSecureContext && Recognition) engines.push(['browser', 'In the browser']);
   const engine = named(el('select', '', ...engines.map(([value, name]) => Object.assign(el('option', '', name), { value }))), 'Speech recognition');
-  engine.hidden = engines.length < 2;
+  const choice = el('label', '', label('Speech to text', ''), engine);
+  choice.hidden = engines.length < 2;
   const hasMic = engines.length > 0;
   const heading = div('detail-title', el('h2', 'cut', ai + ' · ' + (nameOf(at) || data.host)), el('small', 'cut', session?.name || 'Shared terminal'));
   const close = iconButton('close', 'Close voice chat', dismiss);
@@ -32,19 +33,19 @@ function openVoice({ id, at, program, draft, save, send }) {
   const hint = text('');
   const answer = div('voice-answer');
   const request = el('p', 'voice-question');
-  const replay = button('Read last reply', readLast, 'link');
-  replay.prepend(icon('speaker', 18));
+  const replay = button(null, readLast, 'link');
   const edit = named(Object.assign(el('textarea'), { rows: 2, maxLength: 5000, placeholder: 'Your message', value: draft }), 'Voice message');
   const mic = button(null, toggleMic, 'second');
   const submit = button(null, submitDraft, 'primary');
   const notice = small('');
-  const option = (label, checked) => {
+  const option = (name, about, checked) => {
     const input = Object.assign(el('input'), { type: 'checkbox', checked });
-    return { input, label: el('label', 'line', input, label) };
+    input.setAttribute('role', 'switch');
+    return { input, label: el('label', '', label(name, about), input) };
   };
-  const speak = option('Speak replies', canSpeak);
-  const again = option('Listen after reply', false);
-  const settings = div('voice-settings', engine, canSpeak && session && speak.label, hasMic && session && again.label);
+  const speak = option('Read answers aloud', 'As soon as they are ready', canSpeak);
+  const again = option('Keep talking', 'Listens again after each answer', false);
+  const settings = div('voice-settings', choice, canSpeak && session && speak.label, hasMic && session && again.label);
   const stage = div('voice-stage', figure, waveform, status, hint, request, answer, replay);
   const dock = div('voice-dock', settings, edit, div('voice-buttons', mic, submit), notice);
   const dialog = el('dialog', 'voice', el('header', 'detail-head', badge(provider), heading, close), stage, dock);
@@ -76,7 +77,7 @@ function openVoice({ id, at, program, draft, save, send }) {
     else if (phase === 'ready') buttons();
     else if (phase === 'waiting' && !writable()) {
       stop();
-      show('ready', 'Check the question in the terminal before continuing.');
+      show('ready', 'Answer the question in the terminal first.');
     }
   };
   dialog.oncancel = e => { e.preventDefault(); dismiss(); };
@@ -89,46 +90,47 @@ function openVoice({ id, at, program, draft, save, send }) {
     if (submit.textContent !== label) submit.replaceChildren(icon(writable() ? 'send' : 'check', 19), label);
   }
   function privacy() {
-    const input = engine.value === 'computer' ? 'Whisper transcribes audio on this computer.' :
-      engine.value === 'local' ? 'This device transcribes audio.' :
-      hasMic ? 'Your browser may send audio to its speech service.' : '';
-    const output = canSpeak && session ? ' Playback prefers a local voice but may use an online service.' : '';
-    notice.textContent = (input + output).trim();
+    const own = { computer: 'Your computer turns your words into text.', local: 'Your phone turns your words into text.' }[engine.value];
+    notice.textContent = hasMic && !own ? 'Your browser may use an online service for speech.' :
+      [own, canSpeak && session && 'The voice that reads aloud may come from an online service.'].filter(Boolean).join(' ');
     notice.hidden = !notice.textContent;
   }
+  const headline = () => (message() ? 'Check your message' : hasMic ? 'Ready to talk' : 'Write or dictate');
   function show(next, note) {
     phase = dialog.dataset.phase = next;
     const ready = next === 'ready', recording = next === 'listening', playing = next === 'speaking';
     const mood = ready || recording || playing ? 'happy' : 'working';
     if (mood !== currentMood) {
-      figure.replaceChildren(ghost(mood, data.buddy?.level ?? 88));
+      figure.replaceChildren(ghost(mood, 53)); // as in the logo: here he isn't about your limits
       currentMood = mood;
     }
     const fallback = message().length > 5000 ? 'Shorten your message to 5,000 characters.' :
-      !isSecureContext ? 'Open QuotaBoo over trusted HTTPS to use the microphone.' :
-      !hasMic ? 'Use the microphone on your keyboard or type here. This browser has no speech recognition.' :
-      !session ? 'You can dictate a draft. Spoken replies need a linked chat.' :
-      !writable() ? 'Check the question in the terminal before sending.' :
-      !canSpeak ? 'This browser can show replies as text only.' : 'Review your words before sending.';
-    status.textContent = { ready: message() ? 'Review your message' : hasMic ? 'Ready to talk' : 'Keyboard dictation',
-      starting: 'Starting microphone…', listening: 'Listening…', transcribing: 'Transcribing…', sending: 'Sending…',
-      waiting: 'Waiting for ' + ai, reading: 'Reading chat…', speaking: ai + ' is speaking' }[next];
-    hint.textContent = note || (ready ? fallback : recording ? 'Pause or tap Finish when you’re done.' :
-      playing ? 'Tap Stop to interrupt.' : next === 'waiting' ? 'You can return to the terminal at any time.' : '');
+      !isSecureContext ? 'The microphone works once the certificate is installed.' :
+      !hasMic ? 'Use the microphone on your keyboard, or type.' :
+      !session ? 'Answers can’t be read aloud in this terminal.' :
+      !writable() ? 'Answer the question in the terminal first.' :
+      message() ? 'Change anything you like, then tap Send.' : 'Tap Talk and say what you want to do.';
+    status.textContent = { ready: headline(),
+      starting: 'Opening the microphone…', listening: 'Listening…', transcribing: 'Writing it down…', sending: 'Sending…',
+      waiting: ai + ' is working…', reading: 'Opening the chat…', speaking: ai + ' is speaking' }[next];
+    hint.textContent = note || (ready ? fallback : recording ? 'Tap Finish when you’re done.' :
+      playing ? '' : next === 'waiting' ? 'You can close this. The work goes on.' : '');
     hint.hidden = !hint.textContent;
     request.hidden = !sent;
     request.textContent = sent;
     answer.hidden = !lastReply;
     answer.textContent = lastReply;
     replay.hidden = !(ready && session && canSpeak);
-    replay.replaceChildren(icon('speaker', 18), lastReply ? 'Replay reply' : 'Read last reply');
+    replay.replaceChildren(icon('speaker', 18), lastReply ? 'Read again' : 'Read the last answer');
     edit.hidden = !ready && !recording;
     edit.readOnly = !ready;
-    settings.hidden = !ready || (settings.children.length === 1 && engine.hidden);
+    settings.hidden = !ready || (settings.children.length === 1 && choice.hidden);
     notice.hidden = !ready || !notice.textContent;
     mic.hidden = ready && !hasMic || next === 'sending';
-    mic.replaceChildren(icon(ready ? 'mic' : 'stop', 21), ready ? (message() ? 'Add voice' : 'Talk') :
-      recording ? 'Finish' : playing ? 'Stop' : next === 'waiting' ? 'Stop waiting' : 'Cancel');
+    const [sign, does] = ready ? ['mic', message() ? 'Say more' : 'Talk'] : recording ? ['check', 'Finish'] : playing ? ['stop', 'Stop'] : ['close', next === 'waiting' ? 'Stop waiting' : 'Cancel'];
+    mic.className = recording || (ready && !message()) ? 'primary' : 'second'; // what you do next is the blue one
+    submit.className = ready && !message() ? 'second' : 'primary';
+    mic.replaceChildren(icon(sign, 21), does);
     submit.hidden = !ready && !playing;
     if (playing) {
       submit.hidden = !hasMic;
@@ -139,8 +141,12 @@ function openVoice({ id, at, program, draft, save, send }) {
   }
   edit.oninput = () => {
     buttons();
-    status.textContent = message() ? 'Review your message' : hasMic ? 'Ready to talk' : 'Keyboard dictation';
-    mic.replaceChildren(icon('mic', 21), message() ? 'Add voice' : 'Talk');
+    // Only the words here, so that the field keeps its keyboard.
+    status.textContent = headline();
+    hint.hidden = true;
+    mic.className = message() ? 'second' : 'primary';
+    submit.className = message() ? 'primary' : 'second';
+    mic.replaceChildren(icon('mic', 21), message() ? 'Say more' : 'Talk');
   };
   engine.onchange = privacy;
   privacy();
@@ -151,7 +157,7 @@ function openVoice({ id, at, program, draft, save, send }) {
     Recognition.available({ langs: [locale], processLocally: true }).then(result => {
       if (result !== 'available' || !active() || phase !== 'ready') return;
       engine.add(Object.assign(el('option', '', 'On this phone'), { value: 'local' }));
-      engine.hidden = false;
+      choice.hidden = false;
       if (!canRecord) engine.value = 'local';
       settings.hidden = false;
       privacy();
@@ -165,8 +171,8 @@ function openVoice({ id, at, program, draft, save, send }) {
       if (capture) capture.finish();
       else {
         clearTimeout(timer);
-        timer = setTimeout(() => { stop(); show('ready', 'Recognition timed out. Check the draft or try again.'); }, 12000);
-        try { recognition.stop(); } catch { stop(); show('ready', 'Recognition stopped. Check the draft.'); }
+        timer = setTimeout(() => { stop(); show('ready', 'That took too long. Check the words, or try again.'); }, 12000);
+        try { recognition.stop(); } catch { stop(); show('ready', 'The microphone stopped. Check the words.'); }
       }
       return;
     }
@@ -187,7 +193,7 @@ function openVoice({ id, at, program, draft, save, send }) {
       if (!current()) return;
       stop();
       preview(value);
-      show('ready', error || (!value.trim() ? 'No speech detected. Try again.' :
+      show('ready', error || (!value.trim() ? 'Nothing was heard. Try again.' :
         message().length > 5000 ? 'Shorten your message to 5,000 characters.' : undefined));
     };
     const started = () => {
@@ -201,16 +207,16 @@ function openVoice({ id, at, program, draft, save, send }) {
       if (problem.status === 401 || problem.status === 423) return failure(problem);
       const reason = problem.error || problem.name;
       const note = ['not-allowed', 'service-not-allowed', 'NotAllowedError'].includes(reason) ?
-        'Allow microphone and speech recognition in your browser settings, or use keyboard dictation.' :
-        reason === 'network' ? 'Speech recognition is offline. Try keyboard dictation.' :
-        reason === 'no-speech' ? 'No speech detected. Try again.' :
-        reason === 'language-not-supported' ? 'This speech language is unavailable. Try your keyboard microphone.' :
-        problem.status ? problem.message : 'Couldn’t use the microphone. Try keyboard dictation.';
+        'Allow the microphone and speech recognition for QuotaBoo in your phone’s settings, or use the microphone on your keyboard.' :
+        reason === 'network' ? 'Speech can’t be recognized now. Use the microphone on your keyboard.' :
+        reason === 'no-speech' ? 'Nothing was heard. Try again.' :
+        reason === 'language-not-supported' ? 'Your language isn’t available here. Use the microphone on your keyboard.' :
+        problem.status ? problem.message : 'The microphone didn’t work. Use the one on your keyboard.';
       finish('', note);
     };
     edit.blur();
     show('starting');
-    timer = setTimeout(() => finish('', 'Microphone unavailable. Check permissions and try again.'), 20000);
+    timer = setTimeout(() => finish('', 'The microphone didn’t open. Check that QuotaBoo may use it, and try again.'), 20000);
     try {
       if (engine.value === 'computer') {
         capture = recordVoice(at, started, () => show('transcribing'), finish, failed);
@@ -237,7 +243,7 @@ function openVoice({ id, at, program, draft, save, send }) {
       rec.onend = () => {
         if (!current()) return;
         recognition = null;
-        finish(transcript || interim, !transcript && interim ? 'Only a partial transcript was available. Check your words.' : undefined);
+        finish(transcript || interim, !transcript && interim ? 'Only a part was heard. Check the words.' : undefined);
       };
       rec.start();
     } catch (e) { failed(e); }
@@ -247,7 +253,7 @@ function openVoice({ id, at, program, draft, save, send }) {
   const sameTurn = (turn, text) => turn?.ask?.replace(/\s+/g, ' ').trim() === text.replace(/\s+/g, ' ').trim();
   function problem(e) {
     if (e.status === 401 || e.status === 423) return failure(e);
-    show('ready', e.status ? e.message : 'Couldn’t read this chat. Check the terminal.');
+    show('ready', e.status ? e.message : 'This chat can’t be read now. Look at the terminal.');
   }
   async function submitDraft() {
     if (phase === 'speaking') return listen();
@@ -261,7 +267,7 @@ function openVoice({ id, at, program, draft, save, send }) {
       if (!writable()) return show('ready');
       const ok = await send(value, target);
       if (turn !== generation || !valid()) return;
-      if (!ok) return show('ready', 'Check the terminal before sending again.');
+      if (!ok) return show('ready', 'Look at the terminal before you send it again.');
       edit.value = '';
       sent = value;
       lastReply = '';
@@ -276,14 +282,14 @@ function openVoice({ id, at, program, draft, save, send }) {
     let candidate;
     async function poll() {
       if (turn !== generation || !valid()) return;
-      if (Date.now() - start > 180000) return show('ready', 'Still waiting. Check the terminal for progress.');
+      if (Date.now() - start > 180000) return show('ready', 'This takes longer. Look at the terminal.');
       try {
         const now = await latest();
         if (turn !== generation || !valid()) return;
         const last = now.turns.at(-1);
         const fresh = now.count != null && before.count != null ? now.count > before.count :
           JSON.stringify(now.turns) !== JSON.stringify(before.turns);
-        if (fresh && last && !sameTurn(last, sent)) return show('ready', 'The chat moved on. Check the terminal.');
+        if (fresh && last && !sameTurn(last, sent)) return show('ready', 'The chat went on. Look at the terminal.');
         const busy = !now.complete && linked()?.busy && Date.parse(data.generatedAt) >= start;
         if (fresh && last?.reply && !busy && now.complete !== false) {
           if (last.reply === candidate || now.complete) {
@@ -311,7 +317,7 @@ function openVoice({ id, at, program, draft, save, send }) {
       const now = await latest();
       if (turn !== generation || !valid()) return;
       const last = now.turns.at(-1);
-      if (!last?.reply) return show('ready', 'No reply to read yet.');
+      if (!last?.reply) return show('ready', 'There is no answer yet.');
       sent = last.ask;
       lastReply = last.reply;
       play(false);
@@ -329,7 +335,7 @@ function openVoice({ id, at, program, draft, save, send }) {
     const failed = () => {
       if (turn !== generation || !valid()) return;
       stop();
-      show('ready', 'Playback stopped. Tap Replay reply or check your phone’s speech settings.');
+      show('ready', 'Reading aloud stopped. Tap Read again.');
     };
     function next() {
       if (turn !== generation || !valid()) return;
@@ -394,9 +400,8 @@ function recordVoice(at, started, transcribing, finish, failed) {
     if (!blocks.length || !voiced) return finish('');
     transcribing();
     try {
-      const r = await fetch('/api/transcribe', {
-        method: 'POST', cache: 'no-store', credentials: 'same-origin',
-        headers: { 'X-QuotaBoo': '1', 'Content-Type': 'application/octet-stream', ...toPlace(at, 'transcribe') },
+      const r = await toComputer('transcribe', {
+        headers: { 'Content-Type': 'application/octet-stream', ...toPlace(at, 'transcribe') },
         body: new Blob(blocks), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]),
       });
       const value = await r.json();

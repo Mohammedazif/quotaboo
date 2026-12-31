@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
-const { problem, folderLimits, changeConfig: writeConfig } = require('./settings.js');
+const { problem, folderLimits, readSettings, changeConfig: writeConfig } = require('./settings.js');
 const { display } = require('./display.js');
 const { preview } = require('./preview.js');
 const journal = require('./journal.js');
@@ -111,12 +111,26 @@ function activate(context) {
     updateStatus();
     publish({ saved: true });
   }
+  // So does any other choice, like the AIs you switch on and off on the phone. It shows at once, and the reading follows.
+  function syncSettings() {
+    syncPrivacy();
+    let saved;
+    try { saved = readSettings(JSON.parse(fs.readFileSync(configFile, 'utf8'))); } catch { return false; }
+    if (!data || JSON.stringify(saved) === JSON.stringify(data.settings)) return false;
+    data.settings = saved;
+    updateStatus();
+    publish({ saved: true });
+    return true;
+  }
+  let following;
+  // Not every window at the same moment: the first one makes the new reading, and the others take it.
+  const follow = () => { if (!syncSettings()) return; clearTimeout(following); following = setTimeout(() => refresh(false), 1500 + Math.random() * 3000); };
   const hidden = () => (data ? data.settings.privacy : savedPrivacy() === true);
   const shownError = () => (error && hidden() ? 'details hidden' : error); // it can name a folder
   // Asked again before anything with names or chat text is shown or sent, because another window may have changed it.
   const isPrivate = () => { syncPrivacy(); return hidden(); };
-  fs.watchFile(configFile, { interval: 1000, persistent: false }, syncPrivacy);
-  context.subscriptions.push({ dispose: () => fs.unwatchFile(configFile, syncPrivacy) });
+  fs.watchFile(configFile, { interval: 1000, persistent: false }, follow);
+  context.subscriptions.push({ dispose: () => { fs.unwatchFile(configFile, follow); clearTimeout(following); } });
 
   // The scripts beside this file run in their own process, with VS Code's own Node.
   // input: for what doesn't belong in the arguments, where any other program can see it.
@@ -136,7 +150,7 @@ function activate(context) {
         catch { error = (stderr.replace(/^progress \d+\n/gm, '') || (err && err.message) || 'No data').trim().split('\n')[0]; }
         running = null;
         stale = false;
-        syncPrivacy();
+        syncSettings(); // it can have changed meanwhile
         updateStatus();
         publish();
         resolve();

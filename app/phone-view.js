@@ -188,7 +188,7 @@ function others({ others: o }) {
 // Tailscale puts the computer and the phone into one private network, a tailnet, wherever they are. You turn it on here yourself.
 function away({ away: a }) {
   const on = a.on || a.wanted;
-  const text = a.on ? 'On. Phones connected to Tailscale can use this computer from anywhere, also on mobile data.' : a.problem ? a.problem
+  const text = a.on ? 'On. When you\'re away, connect Tailscale on your phone and open QuotaBoo there as always. Open it once at home first, so it knows the way.' : a.problem ? a.problem
     : a.moved ? 'This computer has a new Tailscale IP address, so this is off. Turn it on again to use the new one.'
       : a.wanted ? a.found ? 'Starting…' : 'Tailscale isn\'t connected on this computer. This goes on by itself once it is.'
         : a.found ? 'Use this computer from anywhere with Tailscale, also on mobile data. Only phones you allow can connect.'

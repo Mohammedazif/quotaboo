@@ -405,6 +405,27 @@ test('privacy: an open preview closes, and nothing is sent', async () => {
   await until(() => w.said('Turn off Privacy to review chat notes.'), 'the reason');
 });
 
+test('settings: an AI switched on or off on the phone shows here at once, and in the next reading', async () => {
+  const { dir } = home('follow');
+  put(`${dir}/data/claude-limits.json`, JSON.stringify({ tried: Date.now(), at: new Date().toISOString(), plan: 'pro', limits: [{ label: 'session', percent: 20, resetText: '11pm' }] }));
+  const w = start(dir);
+  const page = await w.open();
+  const installed = page.data().tools.claude, key = `show${installed.own}`;
+  const change = on => require('../settings.js').changeConfig(`${dir}/data/config.json`, c => { c[key] = on; }); // as the phone does it
+  assert.strictEqual(page.data().settings[key], true);
+  const before = page.data().generatedAt;
+  const bar = w.bar.text;
+  assert.match(bar, new RegExp(installed.name));
+  change(false);
+  await until(() => page.data().settings[key] === false, 'the page to follow');
+  assert.strictEqual(page.data().generatedAt, before); // it didn't wait for a new reading
+  assert.doesNotMatch(w.bar.text, new RegExp(installed.name));
+  await until(() => page.data().generatedAt !== before, 'a new reading with it');
+  assert.strictEqual(page.data().settings[key], false);
+  change(true);
+  await until(() => page.data().settings[key] === true && w.bar.text === bar, 'it to come back');
+});
+
 test('privacy: no name, path or chat text reaches the page, the status bar or a search', async () => {
   const { dir, project } = home('hide', { config: { recovery: true } });
   const at = Date.now();

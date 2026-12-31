@@ -23,17 +23,22 @@ addEventListener('notificationclick', e => {
     return all[0].focus();
   }));
 });
+// Away from its own address the app starts from here, and finds the computer another way. Then only the first file waits for that.
+let missing = 0;
 addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || !FILES.includes(url.pathname)) return;
   // The computer's own copy comes first, so an update shows at once.
   e.respondWith((async () => {
     const store = await caches.open(STORE);
+    const kept = Date.now() - missing < 10000 && await store.match(url.pathname);
+    if (kept) return kept;
     try {
       const fresh = await fetch(url.pathname, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
       if (!fresh.ok) throw Error('Unavailable');
       await store.put(url.pathname, fresh.clone());
+      missing = 0;
       return fresh;
-    } catch { return await store.match(url.pathname) || Response.error(); }
+    } catch { missing = Date.now(); return await store.match(url.pathname) || Response.error(); }
   })());
 });

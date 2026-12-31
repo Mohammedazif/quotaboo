@@ -1702,10 +1702,12 @@ if (require.main === module) {
   const has = f => process.argv.includes(f);
   const kept = readJson(LATEST, null);
   const latest = has('--force') || has('--fresh') || has('--csv') || !kept || kept.build !== BUILD ? null : kept;
+  // One from before a setting was changed is too old, whatever its age.
+  const same = () => JSON.stringify(latest.settings) === JSON.stringify(readSettings(readJson(CONFIG, {})));
   // The widget, panel icon and every VS Code window share one result, so the logs are read once a minute.
   const age = latest ? Date.now() - Date.parse(latest.generatedAt) : Infinity;
   // --saved: the last reading, however old, or null. It is there at once, while asking each AI for its limits takes seconds.
-  (has('--saved') ? Promise.resolve(latest && aged(latest)) : latest && age >= 0 && age < 45e3 ? Promise.resolve(latest) : collect({ force: has('--force'), showProgress: has('--progress') }))
+  (has('--saved') ? Promise.resolve(latest && aged(latest)) : latest && age >= 0 && age < 45e3 && same() ? Promise.resolve(latest) : collect({ force: has('--force'), showProgress: has('--progress') }))
     .then(r => process.stdout.write(has('--csv') ? toCsv(listed(readJson(path.join(DIRS.data, STATE), { files: {} }))) : JSON.stringify(r) + '\n'))
     .catch(e => { console.error(e.message); process.exitCode = 1; });
 }

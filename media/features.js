@@ -161,10 +161,10 @@ function closedSection(data, tools) {
   const own = data.closed.here.filter(c => ids.includes(c.tool));
   const windows = data.closed.windows.map(w => ({ ...w, chats: w.chats.filter(c => ids.includes(c.tool)) })).filter(w => w.chats.length);
   if (!own.length && !windows.length) return null;
-  const all = [...own.map(c => [el('span', { className: 'clip', title: c.name }, who(c.tool), ` ${c.name}`), c.folder, dateLabel(c.at),
+  const all = [...own.map(c => [c.at, el('span', { className: 'clip', title: c.name }, who(c.tool), ` ${c.name}`), c.folder, dateLabel(c.at),
     c.problem ? mutedText(c.problem) : commandButton('Reopen', { reopenClosed: `${c.tool}:${c.id}` })]),
-  ...windows.map(w => [el('span', { className: 'clip', title: w.chats.map(c => c.name).join('\n') }, countOf(w.chats.length, 'chat')), w.name, dateLabel(w.at),
-    w.chats.every(c => c.problem) ? mutedText(w.chats[0].problem) : commandButton(w.place ? 'Open project' : 'Reopen here', { reopenClosed: w.key })])];
+  ...windows.map(w => [w.at, el('span', { className: 'clip', title: w.chats.map(c => c.name).join('\n') }, countOf(w.chats.length, 'chat')), w.name, dateLabel(w.at),
+    w.chats.every(c => c.problem) ? mutedText(w.chats[0].problem) : commandButton(w.place ? 'Open project' : 'Reopen here', { reopenClosed: w.key })])].sort((a, b) => b[0] - a[0]).map(([, ...row]) => row);
   return section('Closed with VS Code', el('span', {}, own.filter(c => !c.problem).length > 1 ? commandButton('Reopen all', { reopenClosed: 'all' }) : null, allButton('closed', all)),
     table(['Chat', 'Project', 'Closed', ''], firstRows('closed', all), 3),
     hintText('Reopens the full chat where it was: in a terminal or a side panel. If a reply was cut off, type "continue". Kept for 7 days.'));

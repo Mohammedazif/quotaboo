@@ -1469,6 +1469,34 @@ function moveAlong(state, has) {
   }
 }
 
+// When each thing that can need your attention came up, so that the newest is listed first. What goes away for a moment, such
+// as a forecast that changes back and forth, keeps its time. It has no chat in it, so Privacy mode can show it too.
+function cameUp({ tools, sessions, move, left, storage }, now) {
+  const found = []; // [its key, when it came up if that is known, the key on the page]
+  for (const [id, t] of Object.entries(tools)) {
+    const live = t.limits.filter(l => !l.expired);
+    if (t.reserve && live.some(l => l.short && 100 - (l.exact ?? l.percent) <= t.reserve)) found.push([`reserve-${id}`]);
+    for (const l of live) for (const [kind, on] of [['unusual', l.unusual], ['forecast', l.forecast?.over], [l.level, l.level], ['budget', l.budget?.over]]) if (on) found.push([`${kind}-${id}-${l.short || l.label}`]);
+  }
+  for (const s of sessions) {
+    if (s.long) found.push([`long-${s.tool}-${s.id}`, 0, `long-${s.tool}`]);
+    if (s.stopped?.ready) found.push([`back-${s.tool}-${s.id}`, s.stopped.resetsAt <= now ? s.stopped.resetsAt : 0, `back-${s.tool}`]);
+  }
+  if (move) found.push([`move-${move.from}`]);
+  if (left?.note) found.push(['left']);
+  if (storage?.disk?.low) found.push(['disk']);
+  const file = path.join(DIRS.data, 'attention.json');
+  const { read, seen: before = {} } = readJson(file, null) || {};
+  const seen = Object.fromEntries(Object.entries(before).filter(([, x]) => x.last === read || now - x.last < 30 * 60e3));
+  const since = {};
+  for (const [key, known, shown = key] of found) {
+    seen[key] = { at: known || seen[key]?.at || now, last: now };
+    since[shown] = Math.max(since[shown] || 0, seen[key].at);
+  }
+  writeJson(file, { read: now, seen });
+  return since;
+}
+
 async function collect({ force = false, showProgress = false } = {}) {
   config = readJson(CONFIG, {});
   settings = readSettings(config);
@@ -1656,6 +1684,7 @@ async function collect({ force = false, showProgress = false } = {}) {
       return { path: p, tool: id, name: path.basename(p), percent: l.percent, stop: Boolean(l.stop), used: (f && f.by[id] && f.by[id].weekShare) || 0 };
     })),
   };
+  result.since = cameUp(result, Number(now));
   writeJson(LATEST, result);
   return result;
 }

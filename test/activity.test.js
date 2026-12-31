@@ -349,7 +349,7 @@ test('a chat in two logs is one chat, and only two chats can be in conflict', ()
   const same = report({ 'claude:p/one.jsonl': st(), 'claude:q/one.jsonl': st() }, twice);
   assert.deepStrictEqual([same.conflicts, same.chats.map(c => [c.id, c.tokens, c.calls]), twice[0].tokens], [[], [['one', 30, 2]], 30]);
   const both = report({ 'claude:p/one.jsonl': st(), 'claude:p/two.jsonl': st() }, [busy('one'), busy('two')]);
-  assert.deepStrictEqual(both.conflicts.map(c => [c.file, c.sessions]), [['a.js', ['one', 'two']]]);
+  assert.deepStrictEqual(both.conflicts.map(c => [c.file, c.sessions, typeof c.at]), [['a.js', ['one', 'two'], 'number']]);
   const unknown = [busy('fresh')];
   report({}, unknown);
   assert.strictEqual(unknown[0].action, 'Working');
@@ -395,6 +395,19 @@ test('a reserve is announced again after a free reset', { skip: !linux }, () => 
   put(`${dir}/codex/sessions/r.jsonl`, lines([...codex.begin(ago(30 * MIN)), codex.tokens(ago(29 * MIN), 100)]));
   [82, 84, 5, 83].forEach((percent, i) => collectIn(dir, { now: t0 + i * 5 * MIN, limits: limit(t0 + i * 5 * MIN, percent) }));
   assert.strictEqual(sent(dir).filter(l => /reserve reached/.test(l)).length, 2);
+});
+
+test('what needs attention keeps the time it came up, also when it goes away for a moment', { skip: !linux }, () => {
+  const dir = `${root}/came-up`;
+  const t0 = Date.now() - 5 * 60 * MIN;
+  put(`${dir}/data/config.json`, JSON.stringify({ reserveCodex: 20 }));
+  put(`${dir}/codex/sessions/r.jsonl`, lines([...codex.begin(ago(301 * MIN)), codex.tokens(ago(300 * MIN), 100)]));
+  // Minutes after the first reading, how much is used, and since when the reserve and the alert are there.
+  for (const [min, percent, reserve, urgent] of [[0, 82, 0], [5, 97, 0, 5], [10, 5], [20, 97, 0, 5], [200, 97, 0, 5], [205, 5], [240, 97, 240, 240]]) {
+    const { since } = collectIn(dir, { now: t0 + min * MIN, limits: limit(t0 + min * MIN, percent) });
+    const of = kind => { const at = since[Object.keys(since).find(k => k.startsWith(`${kind}-codex`))]; return at && (at - t0) / MIN; };
+    assert.deepStrictEqual([min, of('reserve'), of('urgent')], [min, reserve, urgent]);
+  }
 });
 
 test('an alert that could not be shown stays one entry while its numbers change', { skip: !linux }, () => {

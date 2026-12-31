@@ -405,6 +405,27 @@ test('pages: a long list on the Overview scrolls inside its card, and a new read
   assert.match(page.app.text, /Folders, last 30 days/);
 });
 
+test('pages: what came up last is at the top, in what needs attention and in what was closed', () => {
+  const page = pages();
+  const d = reading();
+  const t0 = Date.now(), [s] = d.sessions, id = s.tool, name = d.tools[id].name;
+  const chat = (n, more) => ({ ...s, id: `new-${n}`, name: `Chat ${n}`, waiting: undefined, stall: undefined, stopped: undefined, long: false, ...more });
+  d.sessions = [chat(1, { waiting: t0 - 50 * 60e3 }), chat(2, { stall: 'Long reply', stalledAt: t0 - 20 * 60e3 }), chat(3, { waiting: t0 - 60e3 }), chat(4, { stopped: { at: 1, ready: true } }), chat(5, { long: true })];
+  d.since = { [`back-${id}`]: t0 - 9 * 3600e3, [`long-${id}`]: t0 - 5 * 60e3 };
+  const list = () => page.app.all.find(n => n.className === 'todo').kids.map(k => k.text);
+  const order = () => list().flatMap(t => ['Chat 1', 'Chat 2', 'Chat 3', `${name} is back`, 'long chat'].filter(x => t.includes(x)));
+  page.show(d, 'overview');
+  assert.deepStrictEqual(order(), ['Chat 3', 'long chat', 'Chat 2', 'Chat 1', `${name} is back`]);
+  page.show({ ...d, settings: { ...d.settings, privacy: true } });
+  assert.deepStrictEqual(order(), ['Chat 3', 'long chat', 'Chat 2', 'Chat 1', `${name} is back`]);
+  // A reading of an older version has no such times. Nothing gets lost.
+  page.show({ ...d, settings: { ...d.settings, privacy: false }, since: undefined });
+  assert.deepStrictEqual(order(), ['Chat 3', 'Chat 2', 'Chat 1', `${name} is back`, 'long chat']);
+  const closed = (n, min) => ({ id: n, tool: id, name: n, folder: 'x', at: t0 - min * 60e3 });
+  page.show({ ...d, closed: { here: [closed('Closed B', 30)], windows: [{ key: 'w', at: t0 - 60e3, name: 'Project A', place: null, chats: [closed('Closed A', 1)] }] } }, 'sessions');
+  assert.ok(page.app.text.indexOf('Project A') < page.app.text.indexOf('Closed B'));
+});
+
 test('pages: the Overview has one order, with the AIs in even rows, whatever was moved or hidden before', () => {
   const page = pages();
   const d = reading();

@@ -27,12 +27,12 @@ function projectsAt(root, projects) {
 
 // All that leaves in Privacy mode. A value that isn't named here stays out, so one that is added to the reading later
 // can't show a name by accident. Folders, chats and Buddy have their own lists.
-const PLAIN = ['app', 'build', 'hiddenTips', 'generatedAt', 'updatedLabel', 'limitWeeks', 'left', 'company', 'party', 'tips', 'setup', 'settings', 'storage', 'autoCompact', 'warnsBeforeClose', 'startup'];
+const PLAIN = ['app', 'build', 'hiddenTips', 'generatedAt', 'updatedLabel', 'limitWeeks', 'left', 'company', 'party', 'tips', 'setup', 'settings', 'storage', 'autoCompact', 'warnsBeforeClose', 'startup', 'since'];
 const TOOL = ['name', 'ai', 'own', 'signedOut', 'sameAs', 'installed', 'dormant', 'plan', 'free', 'period', 'limits', 'limitsAt', 'limitsAtLabel', 'extras', 'reserve', 'lasts', 'room', 'fit', 'service', 'planEnds', 'planEndsManual', 'planEndsLabel', 'planDaysLeft',
   'daily', 'today', 'd7', 'prev7', 'd30', 'all', 'models', 'sources', 'hours'];
 const USE = ['models', 'daily', 'today', 'd7', 'd30', 'last', 'lastLabel', 'agoLabel', 'weekShare', 'limit'];
 const FOLDER = [...USE, 'tools', 'activeTools', 'working'];
-const CHAT = ['tool', 'busy', 'waiting', 'started', 'last', 'lastLabel', 'context', 'contextMax', 'long', 'share', 'tokens', 'compact', 'score', 'issues', 'action', 'stall', 'stopped'];
+const CHAT = ['tool', 'busy', 'waiting', 'started', 'last', 'lastLabel', 'context', 'contextMax', 'long', 'share', 'tokens', 'compact', 'score', 'issues', 'action', 'stall', 'stalledAt', 'stopped'];
 const BUDDY = ['level', 'mood', 'text', 'alerts', 'svg'];
 const MOVE = ['from', 'to', 'name', 'limit', 'percent', 'resetsAt', 'left', 'lasts'];
 const only = (o, keys) => o && Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));

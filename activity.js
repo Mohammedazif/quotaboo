@@ -326,16 +326,17 @@ function report(files, sessions, names, settings, now = Date.now()) {
     Object.assign(s, { started: s.busy ? started : null, action: s.waiting ? 'Needs input' : s.busy ? a.action || 'Working' : 'Idle' });
     if (a.limit && !s.busy && !s.waiting) s.limit = a.limit; // for the collector, which knows whether it has reset
     if (!s.busy || s.waiting) continue;
-    if (a.streak >= 3 && now - a.failedAt < TOGETHER) s.stall = 'Repeated failures';
-    else if (started && now - started >= settings.stallMinutes * 60000) s.stall = 'Long reply';
+    if (a.streak >= 3 && now - a.failedAt < TOGETHER) Object.assign(s, { stall: 'Repeated failures', stalledAt: a.failedAt });
+    else if (started && now - started >= settings.stallMinutes * 60000) Object.assign(s, { stall: 'Long reply', stalledAt: started + settings.stallMinutes * 60000 });
     for (const e of a.edits || []) {
       if (now - e.at > TOGETHER || e.at < started) continue;
       const other = editors.get(e.id);
-      if (other && other !== s.id) conflicts.push({ file: e.file, key: e.id, sessions: [other, s.id] });
-      editors.set(e.id, s.id);
+      if (other && other.id !== s.id) conflicts.push({ file: e.file, key: e.id, sessions: [other.id, s.id], at: Math.max(other.at, e.at) });
+      editors.set(e.id, { id: s.id, at: e.at });
     }
   }
   chats.sort((x, y) => (x.score ?? 100) - (y.score ?? 100) || y.tokens - x.tokens);
+  conflicts.sort((x, y) => y.at - x.at);
   return { models, chats: chats.slice(0, 100), conflicts, origins };
 }
 

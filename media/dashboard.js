@@ -92,38 +92,41 @@ function toolCard(id, t) {
     el('p', { className: 'muted small foot' }, [t.service && t.service.ok && (id === 'antigravity' ? 'No outage reported' : 'Service: working'), t.limitsAtLabel && `Checked ${t.limitsAtLabel}${t.limitsFrom ? ` on ${t.limitsFrom}` : ''}`, !t.signedOut && t.limitsError].filter(Boolean).join(' · ')));
 }
 
-// Everything that needs a decision, in one place, most urgent first.
+// Everything that needs a decision, in one place, newest first. What came up together is in the order of urgency.
 const SOON = 3 * 864e5;
 function attention(data, shown, sessions) {
   const tools = shown.filter(([, t]) => !t.sameAs); // one account in two folders has one limit
-  const out = [];
+  const found = [];
+  const since = (kind, id) => data.since?.[id ? `${kind}-${id}` : kind] || 0;
+  const of = (id, l) => `${id}-${l.short || l.label}`;
   const open = !data.settings.privacy; // cleaning up lists paths, and continuing a chat shows what is in it
-  const add = (text, label, onclick, kind = 'warning') => out.push(el('li', {}, el('span', { className: 'sign alert-' + kind, 'aria-hidden': 'true' }), el('span', {}, text), label ? el('button', { className: 'link', onclick }, label) : null));
-  for (const c of conflictsFor(data, sessions)) add('Possible edit conflict in ' + c.file, 'Sessions', () => go('sessions'));
-  for (const s of sessions) if (s.stall) add(cutName(s.name) + ' · ' + s.stall, 'Sessions', () => go('sessions'));
-  for (const [, t] of tools) {
-    if (t.reserve && t.limits.some(l => l.short && !l.expired && 100 - (l.exact ?? l.percent) <= t.reserve)) add(t.name + ' reached your ' + t.reserve + '% reserve.', 'Planner', () => go('planner'));
-    for (const l of t.limits) if (l.unusual) add(t.name + ' · ' + l.unusual);
+  const add = (at, text, label, onclick, kind = 'warning') => found.push({ at: at || 0, row: el('li', {}, el('span', { className: 'sign alert-' + kind, 'aria-hidden': 'true' }), el('span', {}, text), label ? el('button', { className: 'link', onclick }, label) : null) });
+  for (const c of conflictsFor(data, sessions)) add(c.at, 'Possible edit conflict in ' + c.file, 'Sessions', () => go('sessions'));
+  for (const s of sessions) if (s.stall) add(s.stalledAt, cutName(s.name) + ' · ' + s.stall, 'Sessions', () => go('sessions'));
+  for (const [id, t] of tools) {
+    if (t.reserve && t.limits.some(l => l.short && !l.expired && 100 - (l.exact ?? l.percent) <= t.reserve)) add(since('reserve', id), t.name + ' reached your ' + t.reserve + '% reserve.', 'Planner', () => go('planner'));
+    for (const l of t.limits) if (l.unusual) add(since('unusual', of(id, l)), t.name + ' · ' + l.unusual);
   }
   const down = new Map(tools.filter(([, t]) => t.service && !t.service.ok).map(([id, t]) => [aiOf(id), t])); // once for each AI
-  for (const [, t] of down) add(`${t.name.split(' · ')[0]} is ${t.service.text}.`, null, null, t.service.down ? 'critical' : 'warning');
-  for (const s of sessions) if (s.waiting) add(`${data.tools[s.tool].name} is waiting for you · ${cutName(s.name)} (${cutName(s.folder)})`, open && 'Open chat', () => vscode.postMessage({ jump: s.id, tool: s.tool }));
+  for (const [, t] of down) add(t.service.since, `${t.name.split(' · ')[0]} is ${t.service.text}.`, null, null, t.service.down ? 'critical' : 'warning');
+  for (const s of sessions) if (s.waiting) add(s.waiting, `${data.tools[s.tool].name} is waiting for you · ${cutName(s.name)} (${cutName(s.folder)})`, open && 'Open chat', () => vscode.postMessage({ jump: s.id, tool: s.tool }));
   for (const [id, t] of shown) {
     const n = sessions.filter(s => s.tool === id && s.stopped?.ready).length;
-    if (n) add(`${t.name} is back. ${countOf(n, 'chat')} stopped at the limit.`, open && 'Continue', () => vscode.postMessage({ goOn: 'all', tool: id }), 'success');
+    if (n) add(since('back', id), `${t.name} is back. ${countOf(n, 'chat')} stopped at the limit.`, open && 'Continue', () => vscode.postMessage({ goOn: 'all', tool: id }), 'success');
   }
-  const limits = tools.flatMap(([, t]) => t.limits.filter(l => !l.expired && !l.idle).map(l => [t, l, `${t.name} ${(l.name || l.label).toLowerCase()}`]));
-  for (const [, l, name] of limits) {
-    if (l.forecast && l.forecast.over) add(`${name}: ${l.forecast.text.replace(/^R/, 'r')}`);
-    else if (l.level) add(`${name} · ${Math.max(0, 100 - Math.round(l.percent))}% left`, 'View usage', () => go('usage'), l.level === 'urgent' ? 'critical' : 'warning');
+  const limits = tools.flatMap(([id, t]) => t.limits.filter(l => !l.expired && !l.idle).map(l => [t, l, `${t.name} ${(l.name || l.label).toLowerCase()}`, of(id, l)]));
+  for (const [, l, name, key] of limits) {
+    if (l.forecast && l.forecast.over) add(since('forecast', key), `${name}: ${l.forecast.text.replace(/^R/, 'r')}`);
+    else if (l.level) add(since(l.level, key), `${name} · ${Math.max(0, 100 - Math.round(l.percent))}% left`, 'View usage', () => go('usage'), l.level === 'urgent' ? 'critical' : 'warning');
   }
-  for (const [t, l] of limits) if (l.budget && l.budget.over) add(`${t.name} today: ${l.budget.used}% used, daily budget is ${l.budget.budget}%`, 'Change', () => go('settings'));
-  if (data.move && tools.some(([id]) => id === data.move.from)) add(`${data.tools[data.move.from].name} is nearly used up. ${data.move.name} has ${data.move.left}% left${data.move.lasts ? `, ${data.move.lasts}` : ''}.`, open && `Continue in ${data.move.name}`, () => vscode.postMessage('move'));
-  if (data.left && !only && data.left.note) add(`${data.left.note}.`);
-  if (data.storage && data.storage.disk && data.storage.disk.low) add(`Disk almost full: ${freeText(data.storage.disk)}`, open && 'Clean up', openCleanup);
+  for (const [t, l, , key] of limits) if (l.budget && l.budget.over) add(since('budget', key), `${t.name} today: ${l.budget.used}% used, daily budget is ${l.budget.budget}%`, 'Change', () => go('settings'));
+  if (data.move && tools.some(([id]) => id === data.move.from)) add(since('move', data.move.from), `${data.tools[data.move.from].name} is nearly used up. ${data.move.name} has ${data.move.left}% left${data.move.lasts ? `, ${data.move.lasts}` : ''}.`, open && `Continue in ${data.move.name}`, () => vscode.postMessage('move'));
+  if (data.left && !only && data.left.note) add(since('left'), `${data.left.note}.`);
+  if (data.storage && data.storage.disk && data.storage.disk.low) add(since('disk'), `Disk almost full: ${freeText(data.storage.disk)}`, open && 'Clean up', openCleanup);
   const long = sessions.filter(s => s.long).length;
-  if (long) add(`${long} long chat${long === 1 ? '' : 's'} using extra tokens`, 'See chats', () => go('chats'));
-  for (const [, t] of tools) for (const x of t.extras) if (x.canDismiss && x.expiresAt - Date.now() < SOON) add(`${t.name} free reset: ${x.value}`, null, null, 'success');
+  if (long) add(Math.max(...shown.map(([id]) => since('long', id))), `${long} long chat${long === 1 ? '' : 's'} using extra tokens`, 'See chats', () => go('chats'));
+  for (const [, t] of tools) for (const x of t.extras) if (x.canDismiss && x.expiresAt - Date.now() < SOON) add(x.expiresAt - SOON, `${t.name} free reset: ${x.value}`, null, null, 'success');
+  const out = found.sort((a, b) => b.at - a.at).map(f => f.row);
   // It is as high as what is left beside it, and a longer list scrolls inside.
   const card = section('Needs attention', out.length > 4 ? el('span', { className: 'muted small' }, `${out.length} in total`) : null,
     out.length ? el('ul', { className: 'todo' }, ...out) : el('p', { className: 'muted' }, 'All good.'));

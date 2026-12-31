@@ -43,16 +43,20 @@ function cut(s, max) {
 const textOf = c => (typeof c === 'string' ? c : (Array.isArray(c) ? c : []).map(b => (/^(text|input_text|output_text)$/i.test(b.type || '') ? b.text : /image/i.test(b.type || '') ? '[image]' : '')).filter(Boolean).join('\n'));
 
 // One chat as { turns: [{ ask, reply, at }], files, summary, cwd, branch }. `reply` is the last thing said in a turn.
+// For voice chat, also: complete, whether that is the whole answer. failed, the error that ended the turn, empty when you
+// stopped it. tasks, what Claude started in the background and has no news from yet, with the time of each.
 function reader() {
-  const chat = { turns: [], files: new Map(), summary: '', cwd: '', branch: '' };
+  const chat = { turns: [], files: new Map(), summary: '', cwd: '', branch: '', tasks: new Map() };
   let n = 0;
   return {
     chat,
     ask(text, at) {
       const t = clean(text);
+      if (t.startsWith('[Request interrupted by user')) chat.failed = '';
       if (!t || /^(\[Request interrupted by user|\/continue-in\b|continue-in(\s+\S+){0,4}$)/.test(t)) return;
       chat.turns.push({ ask: t, reply: '', at });
       delete chat.complete;
+      delete chat.failed;
     },
     say(text) { const t = clean(text); if (t && chat.turns.length) chat.turns[chat.turns.length - 1].reply = t; },
     file(f) { if (f) { chat.files.delete(f); chat.files.set(f, n++); } },
@@ -62,6 +66,7 @@ function reader() {
 function readClaude(file, r) {
   let id = null;
   let said = '';
+  const ended = text => { for (const [, task] of text.matchAll(/<task-id>([\w-]+)<\/task-id>/g)) r.chat.tasks.delete(task); };
   readLines(file, r.offset, line => {
     const head = line.includes('"type":"user"') || line.includes('"type":"assistant"') || line.includes('"queued_command"');
     if (!head) return;
@@ -71,9 +76,17 @@ function readClaude(file, r) {
     if (d.gitBranch && d.gitBranch !== 'HEAD') r.chat.branch = d.gitBranch;
     if (d.type === 'attachment') {
       const a = d.attachment || {};
+      if (a.commandMode === 'task-notification') ended(textOf(a.prompt));
       if (a.type === 'queued_command' && a.commandMode === 'prompt' && (!a.origin || a.origin.kind === 'human')) r.ask(textOf(a.prompt), d.timestamp);
     } else if (d.type === 'user' && d.message) {
       const text = textOf(d.message.content);
+      const made = d.toolUseResult;
+      if (made?.backgroundTaskId || made?.status === 'async_launched') r.chat.tasks.set(made.backgroundTaskId || made.agentId, Date.parse(d.timestamp));
+      if (/^\s*<task-notification>/.test(text)) { // Claude answers it by itself
+        ended(text);
+        r.chat.complete = false;
+        delete r.chat.failed;
+      }
       // Only the summary itself: the lines around it tell Claude to carry on without a word.
       if (d.isCompactSummary) r.chat.summary = clean(text.replace(/^[\s\S]*?\nSummary:\n/, '').replace(/\nIf you need specific details from before compaction[\s\S]*$/, ''));
       else if (!d.isMeta && !d.toolUseResult && (!d.origin || d.origin.kind === 'human') && !/^\s*<(command-|local-command|task-notification|bash-)/.test(text)) r.ask(text, d.timestamp);
@@ -82,6 +95,8 @@ function readClaude(file, r) {
       const reason = d.message.stop_reason;
       const usingTool = Array.isArray(d.message.content) && d.message.content.some(c => c?.type === 'tool_use');
       r.chat.complete = usingTool || reason === 'tool_use' ? false : reason === 'end_turn' ? true : undefined;
+      if (d.isApiErrorMessage) r.chat.failed = clean(textOf(d.message.content)) || 'Error';
+      else delete r.chat.failed;
       if (d.message.id !== id) { id = d.message.id; said = ''; }
       for (const b of Array.isArray(d.message.content) ? d.message.content : []) {
         if (b.type === 'text' && b.text.trim()) { said += (said ? '\n\n' : '') + b.text; r.say(said); }
@@ -95,13 +110,16 @@ function readCodex(file, r) {
   readLines(file, r.offset, line => {
     const head = line.subarray(0, 400);
     const wanted = head.includes('"item_completed"') && (head.includes('"UserMessage"') || head.includes('"AgentMessage"') || head.includes('"FileChange"'));
-    if (!wanted && !head.includes('"session_meta"') && !head.includes('"turn_context"')) return;
+    const over = head.includes('"task_complete"') || head.includes('"turn_aborted"');
+    if (!wanted && !over && !head.includes('"session_meta"') && !head.includes('"turn_context"')) return;
     const d = parse(line);
     const p = d && d.payload;
     if (!p) return;
     if (p.cwd) r.chat.cwd = r.chat.cwd || p.cwd;
     if (p.source && typeof p.source === 'object') r.chat.sub = true; // started by another chat
     if (p.git && p.git.branch) r.chat.branch = p.git.branch;
+    if (p.type === 'turn_aborted') r.chat.failed = '';
+    else if (p.type === 'task_complete' && p.error) r.chat.failed = clean(p.error.message) || 'Error';
     const it = p.item;
     if (!it) return;
     if (it.type === 'UserMessage') r.ask(textOf(it.content).split('## My request for Codex:').pop(), d.timestamp);

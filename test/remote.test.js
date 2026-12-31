@@ -565,6 +565,38 @@ test('a file from the phone gets a safe name of its own, for its owner only, and
   await assert.rejects(createRemote({ terminal: { available: false } }).receive('a', Buffer.from('x')), /Install tmux/);
 });
 
+test('voice gets the answer without commands, and hears of errors, stops and background tasks', () => {
+  const { readChat } = require('../handoff.js');
+  const file = root + '/voice.jsonl', at = new Date().toISOString();
+  const read = (tool, all) => { put(file, lines(all)); const c = readChat(tool, file); return [c.turns.at(-1).reply, c.complete, c.failed, c.tasks.size]; };
+  const said = (id, text, more) => ({ type: 'assistant', message: { id, stop_reason: 'end_turn', content: [{ type: 'text', text }], ...more } });
+  const news = '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>';
+  const run = [
+    { type: 'user', message: { content: 'Run the tests' } },
+    said('one', '', { stop_reason: 'tool_use', content: [{ type: 'text', text: 'Next I’ll run them.' }, { type: 'tool_use', name: 'Bash', input: { command: 'npm test' } }] }),
+    { type: 'user', timestamp: at, toolUseResult: { stdout: '', backgroundTaskId: 'b1' }, message: { content: [{ type: 'tool_result', content: 'Command running in background with ID: b1' }] } },
+  ];
+  assert.deepEqual(read('claude', run), ['Next I’ll run them.', false, undefined, 1]);
+  run.push(said('two', 'They are running.'));
+  assert.deepEqual(read('claude', run), ['They are running.', true, undefined, 1]);
+  const during = { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'task-notification', prompt: news } };
+  assert.equal(read('claude', [...run, during])[3], 0);
+  run.push({ type: 'user', origin: { kind: 'task-notification' }, message: { content: news } });
+  assert.deepEqual(read('claude', run), ['They are running.', false, undefined, 0]); // Claude answers this next
+  const limit = said('three', 'You’ve hit your 5-hour limit', { model: '<synthetic>', stop_reason: 'stop_sequence' });
+  assert.equal(read('claude', [...run, { ...limit, isApiErrorMessage: true, error: 'rate_limit' }])[2], 'You’ve hit your 5-hour limit');
+  assert.equal(read('claude', [...run, { type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } }])[2], '');
+  assert.deepEqual(read('claude', [...run, { ...limit, isApiErrorMessage: true }, said('four', 'All passed.')]), ['All passed.', true, undefined, 0]);
+
+  const event = payload => ({ type: 'event_msg', payload });
+  const item = (type, text, more) => event({ type: 'item_completed', item: { type, content: [{ type: 'text', text }], ...more } });
+  const codex = [item('UserMessage', 'Run the tests'), item('AgentMessage', 'Let me look.', { phase: 'commentary' }), item('CommandExecution', 'npm test')];
+  assert.deepEqual(read('codex', codex), ['Let me look.', false, undefined, 0]);
+  assert.equal(read('codex', [...codex, event({ type: 'task_complete', last_agent_message: null, error: { message: 'No network' } })])[2], 'No network');
+  assert.equal(read('codex', [...codex, event({ type: 'turn_aborted', reason: 'interrupted' })])[2], '');
+  assert.equal(read('codex', [...codex, event({ type: 'turn_aborted' }), item('UserMessage', 'Again')])[2], undefined);
+});
+
 test('voice reads only the latest turn and sends to its linked AI, never a pending question or another chat', async () => {
   put(config, '{}');
   put(latest, JSON.stringify(reading));
@@ -585,6 +617,11 @@ test('voice reads only the latest turn and sends to its linked AI, never a pendi
   assert.deepEqual(await last(), { count: 2, turns: [{ ask: 'Again', reply: 'Checking' }], complete: false });
   put(path, lines([...previous, { type: 'assistant', message: { id: 'three', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Ready' }] } }]));
   assert.deepEqual(await last(), { count: 2, turns: [{ ask: 'Again', reply: 'Ready' }], complete: true });
+  const task = (backgroundTaskId, ago) => ({ type: 'user', timestamp: new Date(Date.now() - ago).toISOString(), toolUseResult: { backgroundTaskId }, message: { content: [{ type: 'tool_result' }] } });
+  put(path, lines([...previous, task('server', 2 * 36e5), task('tests', 60e3), { type: 'assistant', isApiErrorMessage: true, message: { id: 'three', content: [{ type: 'text', text: 'x'.repeat(900) }] } }]));
+  const { background, failed } = await last(); // the server from two hours ago doesn't count
+  assert.equal(background, 1);
+  assert.ok(failed.length < 350);
   const send = who => r.action('input', { id, text: 'Again', program: 'claude', submit: true, voice: who }, noCheck);
   await assert.rejects(send({ ...voice, id: 'other' }), /Check the chat/);
   assert.equal((await send(voice)).sent, true);

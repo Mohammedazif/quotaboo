@@ -1,7 +1,23 @@
 'use strict';
-// Uses the same controls and chat reader as the terminal. No recognition event
-// sends keystrokes. Each turn starts with a tap on Send in this dialog.
-function openVoice({ id, at, program, draft, save, send }) {
+// An iPhone only reads aloud after it did so once in a tap. And its speech recognition goes deaf after a session was cut off, or
+// when two follow each other with nothing said in between (WebKit bug 321436). So the tap that opens this says a silent word,
+// sessions end by themselves, and a few words come before the next one.
+const onApple = /iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+let loosened = !onApple, spokenAt = 0, listenedAt = 0; // when something was last said, and when the last session began
+function loosenVoice() {
+  if (loosened || !window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
+  loosened = true;
+  try { speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(' '), { volume: 0 })); } catch { /* it stays silent */ }
+}
+document.addEventListener('click', e => { if (e.isTrusted && e.target.closest?.('.voice-shortcut, dialog.voice')) loosenVoice(); }, true);
+
+// Keep talking is hidden for now, because an answer often takes minutes. With it on, what you said goes out by itself a few
+// seconds after you finished, and it listens again after each answer.
+const keepTalking = false;
+
+// Uses the same controls and chat reader as the terminal. Each turn starts with a tap on Send.
+// back: what you were waiting for when the phone was locked or lost the connection.
+function openVoice({ id, at, program, draft, save, send, back }) {
   dismiss();
   const provider = programProvider(program);
   const linked = () => {
@@ -43,32 +59,46 @@ function openVoice({ id, at, program, draft, save, send }) {
     input.setAttribute('role', 'switch');
     return { input, label: el('label', '', label(name, about), input) };
   };
-  const speak = option('Read answers aloud', 'As soon as they are ready', canSpeak);
-  const again = option('Keep talking', 'Listens again after each answer', false);
-  const settings = div('voice-settings', choice, canSpeak && session && speak.label, hasMic && session && again.label);
+  let kept = {};
+  try { kept = JSON.parse(localStorage.getItem('quotaboo-voice')) || {}; } catch { /* the usual choices */ }
+  const speak = option('Read answers aloud', 'As soon as they are ready', canSpeak && kept.speak !== false);
+  const again = option('Keep talking', 'Sends what you say, then listens again', keepTalking && kept.again === true);
+  for (const { input } of [speak, again]) input.onchange = () => {
+    hold();
+    try { localStorage.setItem('quotaboo-voice', JSON.stringify({ speak: speak.input.checked, again: again.input.checked })); } catch { /* until it closes */ }
+  };
+  const settings = div('voice-settings', choice, canSpeak && session && speak.label, keepTalking && hasMic && session && again.label);
   const stage = div('voice-stage', figure, waveform, status, hint, request, answer, replay);
   const dock = div('voice-dock', settings, edit, div('voice-buttons', mic, submit), notice);
   const dialog = el('dialog', 'voice', el('header', 'detail-head', badge(provider), heading, close), stage, dock);
   dialog.setAttribute('aria-label', 'Voice chat');
   document.body.append(dialog);
   sheet = dialog;
-  let phase, currentMood, recognition, capture, utterance, timer, lastReply = '', sent = '', generation = 0;
+  let phase, currentMood, recognition, capture, utterance, timer, lock, asked, counting = false, lastReply = '', sent = '', generation = 0;
   const active = () => sheet === dialog && !document.hidden && pane?.id === id && place === at;
   const valid = () => active() && data?.control && (!target || (linked()?.id === target.id && linked().tool === target.tool));
   const writable = () => target && !linked()?.waiting;
   const message = () => edit.value.trim().replace(/\r\n?/g, '\n').replace(/\t/g, '  ');
   function stop() {
     generation++;
+    counting = false;
     clearTimeout(timer);
     const old = recognition;
     recognition = null;
     try { old?.abort(); } catch { /* already ended */ }
     capture?.cancel();
     capture = null;
-    if (utterance) { utterance = null; synth.cancel(); }
+    if (utterance) { utterance = null; spokenAt = Date.now(); synth.cancel(); }
   }
+  // The screen stays on while you talk, wait or listen, because a locked phone would close this.
+  function awake(on) {
+    if (on) lock ||= navigator.wakeLock?.request('screen').catch(() => { lock = null; });
+    else if (lock) { lock.then(l => l?.release()).catch(() => {}); lock = null; }
+  }
+  dialog.unheard = () => (['waiting', 'speaking'].includes(phase) && asked ? { ...asked, target, sent } : null);
   dialog.ended = () => {
     stop();
+    awake(false);
     if (valid()) save(edit.value);
     window.removeEventListener('pagehide', dismiss);
   };
@@ -77,7 +107,9 @@ function openVoice({ id, at, program, draft, save, send }) {
     else if (phase === 'ready') buttons();
     else if (phase === 'waiting' && !writable()) {
       stop();
+      asked = null;
       show('ready', 'Answer the question in the terminal first.');
+      announce(ai + ' has a question.');
     }
   };
   dialog.oncancel = e => { e.preventDefault(); dismiss(); };
@@ -98,6 +130,7 @@ function openVoice({ id, at, program, draft, save, send }) {
   const headline = () => (message() ? 'Check your message' : hasMic ? 'Ready to talk' : 'Write or dictate');
   function show(next, note) {
     phase = dialog.dataset.phase = next;
+    awake(next !== 'ready');
     const ready = next === 'ready', recording = next === 'listening', playing = next === 'speaking';
     const mood = ready || recording || playing ? 'happy' : 'working';
     if (mood !== currentMood) {
@@ -112,9 +145,9 @@ function openVoice({ id, at, program, draft, save, send }) {
       message() ? 'Change anything you like, then tap Send.' : 'Tap Talk and say what you want to do.';
     status.textContent = { ready: headline(),
       starting: 'Opening the microphone…', listening: 'Listening…', transcribing: 'Writing it down…', sending: 'Sending…',
-      waiting: ai + ' is working…', reading: 'Opening the chat…', speaking: ai + ' is speaking' }[next];
+      waiting: asked?.read ? 'Working in the background…' : ai + ' is working…', reading: 'Opening the chat…', speaking: ai + ' is speaking' }[next];
     hint.textContent = note || (ready ? fallback : recording ? 'Tap Finish when you’re done.' :
-      playing ? '' : next === 'waiting' ? 'You can close this. The work goes on.' : '');
+      playing ? '' : next !== 'waiting' ? '' : asked?.read ? ai + ' answers again when that’s done.' : 'You can close this. The work goes on.');
     hint.hidden = !hint.textContent;
     request.hidden = !sent;
     request.textContent = sent;
@@ -131,14 +164,15 @@ function openVoice({ id, at, program, draft, save, send }) {
     mic.className = recording || (ready && !message()) ? 'primary' : 'second'; // what you do next is the blue one
     submit.className = ready && !message() ? 'second' : 'primary';
     mic.replaceChildren(icon(sign, 21), does);
-    submit.hidden = !ready && !playing;
-    if (playing) {
+    submit.hidden = !ready && !playing && next !== 'waiting';
+    if (playing || next === 'waiting') {
       submit.hidden = !hasMic;
       submit.disabled = false;
       submit.replaceChildren(icon('mic', 20), 'Talk');
     } else buttons();
     if (next !== 'ready' || !lastReply) stage.scrollTop = 0;
   }
+  edit.onfocus = () => hold();
   edit.oninput = () => {
     buttons();
     // Only the words here, so that the field keeps its keyboard.
@@ -150,7 +184,13 @@ function openVoice({ id, at, program, draft, save, send }) {
   };
   engine.onchange = privacy;
   privacy();
-  show('ready');
+  if (back && target && back.target.id === target.id && back.target.tool === target.tool) {
+    ({ sent } = back);
+    asked = back;
+    lastReply = back.read || '';
+    show('waiting');
+    follow(++generation, back.before, back.read);
+  } else show('ready');
   // Do not download a language pack. Prefer one already installed and never
   // silently retry with an online recognizer after a local failure.
   if (isSecureContext && Recognition?.available && 'processLocally' in Recognition.prototype) {
@@ -165,23 +205,48 @@ function openVoice({ id, at, program, draft, save, send }) {
   }
 
   function toggleMic() {
+    if (counting) return hold();
     if (phase === 'ready') return listen();
     if (phase === 'listening') {
       show('transcribing');
       if (capture) capture.finish();
-      else {
-        clearTimeout(timer);
-        timer = setTimeout(() => { stop(); show('ready', 'That took too long. Check the words, or try again.'); }, 12000);
-        try { recognition.stop(); } catch { stop(); show('ready', 'The microphone stopped. Check the words.'); }
-      }
+      else settle();
       return;
     }
     stop();
+    if (phase === 'speaking') return done(false);
+    asked = null;
+    show('ready');
+  }
+  // It ends by itself in the silence after you spoke, and is only cut off when that doesn't happen.
+  function settle() {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = setTimeout(() => { stop(); show('ready', 'That took too long. Check the words, or try again.'); }, 9000);
+      try { recognition.stop(); } catch { stop(); show('ready', 'The microphone stopped. Check the words.'); }
+    }, onApple ? 3000 : 600);
+  }
+  // What you said goes out by itself, unless you touch it.
+  function countdown(left = 3) {
+    if (phase !== 'ready' || !counting || !valid() || !writable() || !message()) return hold();
+    if (!left) return submitDraft();
+    awake(true);
+    status.textContent = `Sending in ${left}…`;
+    hint.textContent = 'Tap the message to change it first.';
+    hint.hidden = false;
+    mic.replaceChildren(icon('close', 21), 'Not yet');
+    timer = setTimeout(countdown, 1000, left - 1);
+  }
+  function hold() {
+    if (!counting) return;
+    counting = false;
+    clearTimeout(timer);
     show('ready');
   }
   function listen() {
     if (!valid() || !hasMic) return;
     stop();
+    asked = null;
     const turn = generation;
     const prefix = edit.value.trimEnd();
     const current = () => turn === generation && valid();
@@ -195,6 +260,9 @@ function openVoice({ id, at, program, draft, save, send }) {
       preview(value);
       show('ready', error || (!value.trim() ? 'Nothing was heard. Try again.' :
         message().length > 5000 ? 'Shorten your message to 5,000 characters.' : undefined));
+      if (error || !value.trim() || message().length > 5000 || !again.input.checked || !writable()) return;
+      counting = true;
+      countdown();
     };
     const started = () => {
       if (!current()) return;
@@ -222,7 +290,7 @@ function openVoice({ id, at, program, draft, save, send }) {
         capture = recordVoice(at, started, () => show('transcribing'), finish, failed);
         return;
       }
-      const rec = recognition = new Recognition();
+      const rec = new Recognition();
       rec.lang = locale;
       rec.continuous = false;
       rec.interimResults = true;
@@ -230,7 +298,7 @@ function openVoice({ id, at, program, draft, save, send }) {
       let transcript = '', interim = '';
       rec.onstart = started;
       rec.onspeechend = () => {
-        if (current() && phase === 'listening') toggleMic();
+        if (current() && phase === 'listening') { show('transcribing'); settle(); }
       };
       rec.onresult = e => {
         if (!current()) return;
@@ -239,25 +307,58 @@ function openVoice({ id, at, program, draft, save, send }) {
         interim = parts.map(result => result[0].transcript).join(' ');
         preview(interim);
       };
-      rec.onerror = failed;
+      rec.onerror = e => { if (current()) recognition = null; failed(e); }; // it is over by itself
       rec.onend = () => {
         if (!current()) return;
         recognition = null;
         finish(transcript || interim, !transcript && interim ? 'Only a part was heard. Check the words.' : undefined);
       };
-      rec.start();
+      whenSilent(() => {
+        if (!current()) return;
+        recognition = rec;
+        listenedAt = Date.now();
+        try { rec.start(); } catch (e) { failed(e); }
+      }, current);
     } catch (e) { failed(e); }
+  }
+  // Goes on when nothing is being said. On an iPhone a few words come first if nothing was said since the last session.
+  function whenSilent(go, current) {
+    if (!onApple || !canSpeak) return go();
+    const rest = () => setTimeout(go, 400);
+    if (listenedAt && spokenAt < listenedAt) {
+      const line = utterance = new SpeechSynthesisUtterance('I’m listening.');
+      let over = false;
+      const then = () => {
+        if (over || !current()) return;
+        over = true;
+        utterance = null;
+        spokenAt = Date.now();
+        rest();
+      };
+      line.lang = 'en-US';
+      line.onend = line.onerror = then;
+      setTimeout(then, 4000);
+      synth.speak(line);
+    } else if (synth.speaking) { // the silent word
+      const until = Date.now() + 1500;
+      (function wait() { if (synth.speaking && Date.now() < until) setTimeout(wait, 100); else rest(); })();
+    } else if (Date.now() - spokenAt < 400) rest();
+    else go();
   }
 
   const latest = () => api('chat', { ...target, voice: true }, at);
-  const sameTurn = (turn, text) => turn?.ask?.replace(/\s+/g, ' ').trim() === text.replace(/\s+/g, ' ').trim();
+  // Letters and numbers only: a picture you added comes in front of it, and a program can change quotes and spaces.
+  const bare = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const sameTurn = (turn, text) => bare(turn?.ask).includes(bare(text.slice(0, 2500)));
   function problem(e) {
     if (e.status === 401 || e.status === 423) return failure(e);
     show('ready', e.status ? e.message : 'This chat can’t be read now. Look at the terminal.');
   }
   async function submitDraft() {
-    if (phase === 'speaking') return listen();
+    if (phase === 'speaking' || phase === 'waiting') return listen();
     if (phase !== 'ready' || !valid() || !message() || message().length > 5000) return;
+    counting = false;
+    clearTimeout(timer);
     if (!writable()) return dismiss();
     const turn = ++generation, value = message();
     show('sending');
@@ -271,94 +372,143 @@ function openVoice({ id, at, program, draft, save, send }) {
       edit.value = '';
       sent = value;
       lastReply = '';
+      asked = null;
       show('waiting');
       follow(turn, before);
     } catch (e) { if (turn === generation && active()) problem(e); }
   }
   // Read only the last chat turn. The counter also distinguishes two identical
   // questions. Older computers send the usual 20 turns without a counter.
-  function follow(turn, before) {
-    const start = Date.now();
-    let candidate;
+  // read: the answer you have already got, while its background tasks go on.
+  function follow(turn, before, read) {
+    const start = Date.now(), first = data;
+    let candidate, since, heard = start, moved = start;
+    asked = { before, read };
     async function poll() {
       if (turn !== generation || !valid()) return;
-      if (Date.now() - start > 180000) return show('ready', 'This takes longer. Look at the terminal.');
       try {
         const now = await latest();
         if (turn !== generation || !valid()) return;
+        heard = Date.now();
         const last = now.turns.at(-1);
         const fresh = now.count != null && before.count != null ? now.count > before.count :
           JSON.stringify(now.turns) !== JSON.stringify(before.turns);
         if (fresh && last && !sameTurn(last, sent)) return show('ready', 'The chat went on. Look at the terminal.');
-        const busy = !now.complete && linked()?.busy && Date.parse(data.generatedAt) >= start;
-        if (fresh && last?.reply && !busy && now.complete !== false) {
-          if (last.reply === candidate || now.complete) {
+        if (fresh && now.failed !== undefined) return halted(now.failed);
+        // Whether it works comes with the next reading of the computer, and by that one's clock.
+        const known = Date.parse(data.generatedAt) > Date.parse(first.generatedAt);
+        const works = fresh && now.complete === false || known && linked()?.busy && !(fresh && now.complete);
+        if (works || now.background) moved = heard;
+        if (read && last?.reply === read) {
+          candidate = null;
+          if (!works && !now.background) { asked = null; return show('ready'); }
+        } else if (fresh && last?.reply && !works) {
+          if (last.reply !== candidate) { candidate = last.reply; since = heard; }
+          // Some AIs don't say when an answer is complete. Then it has to stay the same for a while.
+          if (now.complete || heard - since > (known ? 3000 : 12000)) {
             lastReply = last.reply;
-            if (speak.input.checked) play(true);
-            else done(true);
+            asked.more = now.background;
+            if (speak.input.checked) play();
+            else done();
             return;
           }
-          candidate = last.reply;
         } else candidate = null;
+        // It can work for an hour. Without any sign of that, something is wrong.
+        if (heard - moved > (fresh ? 900000 : 180000) || heard - start > 3600000) return show('ready', 'This takes longer. Look at the terminal.');
       } catch (e) {
         if (turn !== generation || !active()) return;
-        if (e.status !== 409) return problem(e);
+        // The network can be away for a moment.
+        if ([401, 403, 404, 410, 423].includes(e.status) || Date.now() - heard > 60000) return problem(e);
       }
-      timer = setTimeout(poll, Date.now() - start < 15000 ? 1600 : 4000);
+      const waited = Date.now() - start;
+      timer = setTimeout(poll, waited < 15000 ? 1600 : waited < 180000 ? 4000 : 8000);
     }
     timer = setTimeout(poll, 900);
   }
   async function readLast() {
     if (!valid() || phase !== 'ready') return;
-    if (lastReply) return play(false);
     const turn = ++generation;
     show('reading');
     try {
       const now = await latest();
       if (turn !== generation || !valid()) return;
       const last = now.turns.at(-1);
-      if (!last?.reply) return show('ready', 'There is no answer yet.');
+      if (now.failed) return halted(now.failed);
+      if (!last?.reply) return lastReply ? play() : show('ready', 'There is no answer yet.');
+      asked = now.background && now.count != null ? { before: { count: now.count - 1 }, more: now.background } : null;
       sent = last.ask;
       lastReply = last.reply;
-      play(false);
+      play();
     } catch (e) { if (turn === generation && active()) problem(e); }
   }
-  function done(resume) {
-    show('ready');
-    if (resume && again.input.checked && hasMic && writable()) listen();
+  // An error or a stop in place of the answer.
+  function halted(error) {
+    stop();
+    asked = null;
+    show('ready', error || 'It was stopped before it had finished.');
+    status.textContent = ai + (error ? ' stopped with an error' : ' was stopped');
+    if (error) announce(ai + ' stopped because of an error.');
   }
-  function play(resume) {
+  // What you should know when you aren't looking at the phone.
+  function announce(words) {
+    if (!canSpeak || !speak.input.checked) return;
+    const line = utterance = Object.assign(new SpeechSynthesisUtterance(words), { lang: 'en-US' });
+    line.onend = line.onerror = () => { if (utterance === line) { utterance = null; spokenAt = Date.now(); } };
+    synth.speak(line);
+  }
+  function done(goOn = true) {
+    if (asked?.more) { // more comes when its background tasks have ended
+      asked.read = lastReply;
+      show('waiting');
+      return follow(++generation, asked.before, lastReply);
+    }
+    show('ready');
+    if (goOn && again.input.checked && hasMic && writable()) listen();
+  }
+  function play() {
     stop();
     const turn = generation;
     const phrases = spokenParts(lastReply);
+    let tries = 0;
     show('speaking');
     const failed = () => {
-      if (turn !== generation || !valid()) return;
       stop();
       show('ready', 'Reading aloud stopped. Tap Read again.');
     };
     function next() {
       if (turn !== generation || !valid()) return;
       clearTimeout(timer);
-      if (!phrases.length) { utterance = null; return done(resume); }
+      if (!phrases.length) { utterance = null; return done(); }
+      say(phrases.shift());
+    }
+    function say(words) {
+      if (turn !== generation || !valid()) return;
       try {
-        const line = utterance = new SpeechSynthesisUtterance(phrases.shift());
+        const line = utterance = new SpeechSynthesisUtterance(words);
+        const ours = () => line === utterance && turn === generation && valid();
         const voices = synth.getVoices().filter(v => v.localService);
         const voice = voices.find(v => v.lang === locale) || voices.find(v => v.lang.split(/[-_]/)[0] === locale.split('-')[0]);
         if (voice) line.voice = voice;
         line.lang = voice?.lang || locale;
-        line.onend = next;
-        line.onerror = failed;
-        // A mobile browser can require a tap to play audio after a long wait.
-        timer = setTimeout(failed, 6500);
+        line.onend = () => { if (ours()) { spokenAt = Date.now(); next(); } };
+        line.onerror = () => { if (ours()) failed(); };
+        // It can be stuck, so it is asked twice. And a browser can want a tap first.
+        timer = setTimeout(() => {
+          if (!ours()) return;
+          if (tries++) return failed();
+          utterance = null;
+          synth.cancel();
+          timer = setTimeout(say, 300, words);
+        }, 5000);
         line.onstart = () => {
-          if (line !== utterance) return;
+          if (!ours()) return;
           clearTimeout(timer);
-          timer = setTimeout(failed, 45000);
+          timer = setTimeout(() => { if (ours()) failed(); }, 45000);
         };
         synth.speak(line);
       } catch { failed(); }
     }
+    if (synth.speaking || synth.pending) synth.cancel(); // the silent word
     next();
   }
 }
@@ -410,13 +560,15 @@ function recordVoice(at, started, transcribing, finish, failed) {
     } catch (e) { failed(e); }
   }
   async function start() {
-    const resume = context.resume();
+    context.resume().catch(() => {}); // in the tap
     const worklet = context.audioWorklet.addModule('/recorder.js');
     const media = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }).then(value => {
       stream = value;
       if (ended) release();
     });
-    await Promise.all([resume, worklet, media]);
+    await Promise.all([worklet, media]);
+    if (ended) return;
+    await context.resume(); // without a tap, an iPhone allows it once the microphone is on
     if (ended) return;
     node = new AudioWorkletNode(context, 'voice-recorder');
     node.onprocessorerror = failed;

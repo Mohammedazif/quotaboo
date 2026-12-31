@@ -92,7 +92,10 @@ async function answer() {
     const chat = file && readChat(tool, file);
     const all = chat?.turns || [];
     const turns = all.slice(voice ? -1 : -20).map(t => ({ ask: cut(t.ask, 5000), reply: cut(t.reply, 12000) }));
-    fs.writeFileSync(1, JSON.stringify(voice ? { turns, count: all.length, complete: chat?.complete } : { turns }));
+    // A server that never ends is no reason to wait, so only what began within the last hour counts.
+    const tasks = [...chat?.tasks.values() || []].filter(at => Date.now() - at < 36e5).length;
+    fs.writeFileSync(1, JSON.stringify(voice ? { turns, count: all.length, complete: chat?.complete,
+      failed: chat?.failed && cut(chat.failed, 300) || chat?.failed, background: tasks || undefined } : { turns }));
   }
 }
 if (require.main === module && process.argv[2] === '--read') answer().catch(() => { process.exitCode = 1; });

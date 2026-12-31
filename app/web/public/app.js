@@ -108,7 +108,7 @@ const grouped = (items, hint) => items.length ? div('panel group', ...items) : e
 let data, page = given.get('view') === 'alerts' ? 'Alerts' : 'Home', chat, pane, results, query = '', selectedProject = 0, epoch = 0;
 let timer, toastTimer, polling = null, previous = '', sending = false;
 let dialScroll = 0, selectedDay;
-let filter = 'All', period = 7, restore, sheet, returnScroll = 0;
+let filter = 'All', period = 7, restore, unheard = null, sheet, returnScroll = 0; // unheard: the answer that voice chat waits for
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
 const schemes = ['System', 'Light', 'Dark'];
 let scheme = 'System';
@@ -140,6 +140,8 @@ function appearance(again) {
 systemDark.addEventListener('change', () => appearance());
 new MutationObserver(() => appearance()).observe(root, { childList: true }); // another page may have another colour at its top
 appearance();
+// Where you are, to come back to it after a break.
+const spot = () => restore || (data && { page, pane: pane?.id, chat: chat?.id, tool: chat?.tool, voice: sheet?.unheard?.() });
 function dismiss() {
   if (!sheet) return;
   sheet.ended?.();
@@ -799,7 +801,8 @@ async function refresh() {
     if (last) {
       const active = last.chat && data.control && data.sessions.find(s => s.id === last.chat && s.tool === last.tool);
       const terminal = last.pane && byID(last.pane);
-      if (terminal) { chat = active; return openPane(terminal, true); }
+      unheard = terminal && last.voice || null;
+      if (terminal) { chat = active; return openPane(terminal, true, Boolean(unheard)); }
       if (active) return openChat(active, true);
     }
     if (!pressed && !sheet && !pane && !chat && !['INPUT', 'SELECT'].includes(document.activeElement?.tagName) &&
@@ -817,7 +820,7 @@ async function refresh() {
       once = null;
       return resume(key);
     }
-    const route = restore || (data && { page, pane: pane?.id, chat: chat?.id, tool: chat?.tool });
+    const route = spot();
     forget();
     restore = route;
     if (e.status === 503 && place) loading(title('Waiting for ' + (nameOf(place) || 'the other computer')), el('p', '', 'Is it on, with QuotaBoo open and Phone turned on?'), ...ways());
@@ -1213,6 +1216,7 @@ function terminals() {
 }
 function openPane(p, restoring = false, voice = false) {
   dismiss();
+  if (!voice) unheard = null;
   if (!restoring && !pane) enterDetail();
   if (!chat && !pane) returnScroll = scroller()?.scrollTop || 0;
   pane = p;
@@ -1560,8 +1564,9 @@ function consoleView(startVoice) {
     openVoice({
       id: current.id, at, program, draft: input.value,
       save(value) { input.value = value; grow(); enable(ready); },
-      send: (text, voice) => send({ text, voice, submit: true }),
+      send: (text, voice) => send({ text, voice, submit: true }), back: unheard,
     });
+    unheard = null;
   }, 'voice-shortcut');
   mic.hidden = true;
   insert.before(mic);
@@ -1730,7 +1735,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) appearance(true);
   if (!document.hidden && Date.now() - looked > 10000) looked = 0; // you can be on another network now
   if (document.hidden) {
-    const route = data && { page, pane: pane?.id, chat: chat?.id, tool: chat?.tool };
+    const route = spot();
     forget();
     restore = route;
     center(title('QuotaBoo'));

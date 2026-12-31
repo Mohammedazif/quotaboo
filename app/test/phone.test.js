@@ -659,7 +659,7 @@ test('phone: another network can be picked while it is on, and one that is gone 
 
 test('phone: two computers that use each other are one line each', { skip: noOpenssl }, async t => {
   const named = host => ({ locked: () => false, state: async () => ({ host, tools: [], sessions: [], alerts: [] }), action: async () => ({}) });
-  const name = require('os').hostname(); // both are this computer here
+  const name = require('os').hostname().slice(0, 40); // both are this computer here, and longer names are cut
   const [a, b] = [await begin({ createRemote: () => named(name) }), await begin({ createRemote: () => named(name) })];
   t.after(() => { a.phone.stop(); b.phone.stop(); });
   for (const { phone } of [a, b]) phone.act({ do: 'start' });

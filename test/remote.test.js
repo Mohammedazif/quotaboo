@@ -149,6 +149,24 @@ test('real tmux can create, read and type in an isolated server', { skip: !linux
   assert.fail('Expected output from the isolated shared terminal');
 });
 
+test('the moment after the last shared terminal has closed is no error', async () => {
+  const ends = ['server exited unexpectedly', 'no current target'];
+  const fail = stderr => Promise.reject(Object.assign(Error('tmux'), { stderr }));
+  for (const text of ends) {
+    let left = 2, made = 0;
+    const terminal = terminals({ projects: [project], bin: 'tmux', execute: async (bin, args) => {
+      if (args[2] === 'list-panes') return fail(text);
+      made++;
+      return left-- ? fail(text) : '7878 $1 @2 %3 ' + process.pid + ' /dev/pts/1 - sh\n';
+    } });
+    assert.deepEqual(await terminal.list(), []);
+    assert.equal((await terminal.open(project, noCheck)).program, 'sh');
+    assert.equal(made, 3);
+  }
+  const broken = terminals({ projects: [project], bin: 'tmux', execute: () => fail('permission denied') });
+  await assert.rejects(broken.list(), /can't be read now/);
+});
+
 test('a program that changes while the phone reads its terminal is read once more', async () => {
   const mock = stub(), { terminal } = mock;
   const { id } = (await terminal.list())[0];

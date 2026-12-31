@@ -36,6 +36,8 @@ function paneOf(line) {
   return { id, target: '%' + pane, pid: Number(pid), tty, session, window, program: clean(program), folder, chat: chat === '-' ? undefined : chat };
 }
 
+// What tmux answers for a moment after its last terminal has closed.
+const ENDING = /server exited|lost server|no current target/i;
 function terminals({ projects, execute = run, bin = process.platform === 'win32' ? null : findBin('tmux') }) {
   const tmux = (args, input) => execute(bin, ['-L', socket, ...args], input);
   async function list() {
@@ -44,7 +46,7 @@ function terminals({ projects, execute = run, bin = process.platform === 'win32'
       const lines = await tmux(['list-panes', '-a', '-F', format]);
       return lines.split('\n').map(paneOf).filter(Boolean);
     } catch (e) {
-      if (/no server running|No such file or directory|no sessions|Connection refused/i.test(e.stderr)) return [];
+      if (/no server running|No such file or directory|no sessions|Connection refused/i.test(e.stderr) || ENDING.test(e.stderr)) return [];
       throw problem('The shared terminals can\'t be read now.');
     }
   }
@@ -162,7 +164,13 @@ function terminals({ projects, execute = run, bin = process.platform === 'win32'
     if (!bin) throw problem('Install tmux on the computer first.');
     if ((await list()).length >= 32) throw problem('Close a shared terminal first.');
     check();
-    const out = await tmux(['new-session', '-d', '-P', '-F', format, '-x', '84', '-y', '30', '-c', folder]);
+    const fresh = again => tmux(['new-session', '-d', '-P', '-F', format, '-x', '84', '-y', '30', '-c', folder]).catch(async e => {
+      if (!again || !ENDING.test(e.stderr)) throw e;
+      await pause(100);
+      check();
+      return fresh(again - 1);
+    });
+    const out = await fresh(5);
     const pane = paneOf(out.split('\n')[0]);
     if (!pane) throw problem('Look under Terminals for the new one.');
     return pane;

@@ -13,6 +13,7 @@ const { create } = require('../phone.js');
 
 const HOST = '127.0.0.1';
 const noOpenssl = spawnSync('openssl', ['version']).error ? 'openssl is missing' : false;
+const noTmux = process.platform === 'win32' || spawnSync('tmux', ['-V']).error ? 'tmux is missing' : false;
 const freePort = () => new Promise(ok => { const s = net.createServer().listen(0, HOST, () => { const { port } = s.address(); s.close(() => ok(port)); }); });
 const until = async look => { for (let n = 0; n < 200; n++) { const r = look(); if (r) return r; await new Promise(ok => setTimeout(ok, 20)); } throw new Error('Waited too long'); };
 
@@ -255,7 +256,7 @@ test('phone: the certificate is optional, and each kind of phone gets its own st
   assert.strictEqual(phone.state().waiting, body.waiting);
 });
 
-test('phone: the window lists the shared terminals, opens one here and closes one', { skip: noOpenssl }, async t => {
+test('phone: the window lists the shared terminals, opens one here and closes one', { skip: noOpenssl || noTmux }, async t => {
   let list = [{ id: 'a', program: 'claude', folder: 'boat', session: '4', pid: 1, tty: '/dev/pts/9' }];
   const closed = [];
   const { phone, seen } = await begin({ shared: { available: true, list: async () => list, close: async x => { closed.push(x.id); list = []; } } });

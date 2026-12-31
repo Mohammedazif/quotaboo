@@ -96,7 +96,7 @@ function terminals({ projects, execute = run, bin = process.platform === 'win32'
     return true;
   }
   // With its colours. size: how many letters and lines the phone can show.
-  async function screen(id, size = {}) {
+  async function screen(id, size = {}, again = 3) {
     const p = await select(id);
     const fits = await fit(p, size).catch(() => false);
     // The last line is ours: whether the program has the whole screen, and keeps what is above to itself.
@@ -104,7 +104,10 @@ function terminals({ projects, execute = run, bin = process.platform === 'win32'
     const own = /(?:^|\n)own ([01])\n?$/.exec(out);
     let text = (own ? out.slice(0, own.index) : out).replace(/(?:\s|\x1b\[[\d;:]*m)+$/, '');
     if (text.length > 131072) text = text.slice(text.indexOf('\n', text.length - 131072) + 1);
-    if ((await select(id)).program !== p.program) throw problem('Another program is running now. Open the terminal again.');
+    if ((await select(id)).program !== p.program) { // it changed right then, so this may be the screen of either
+      if (again) return screen(id, size, again - 1);
+      throw problem('Another program is running now. Open the terminal again.');
+    }
     return { text, program: p.program, fits, own: own?.[1] === '1' };
   }
   // Scrolls a program that has the whole screen, like the wheel of a mouse does in any terminal. lines: below zero is up.

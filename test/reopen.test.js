@@ -73,8 +73,14 @@ test('reopen: of several windows that start together, only one gets a list', asy
   const r = load('race');
   for (let i = 0; i < 20; i++) crashed(r.at, `${gonePid}-${String(i).padStart(8, '0')}.json`, [chat(`race-chat-${i}`)]);
   const code = `const r = require(${JSON.stringify(path.join(SOURCE, 'reopen.js'))}); const w = r.keep(() => (${JSON.stringify(shop)}));
-    while (Date.now() < ${Date.now() + 1500}); w.takeOver(); console.log(JSON.stringify(w.closed().map(c => c.id)));`;
-  const got = await Promise.all([1, 2, 3, 4].map(() => new Promise((ok, no) => require('child_process').execFile(process.execPath, ['-e', code], (e, out) => (e ? no(e) : ok(JSON.parse(out)))))));
+    while (Date.now() < ${Date.now() + 1500}); w.takeOver(); console.log(JSON.stringify(w.closed().map(c => c.id))); process.stdin.resume();`;
+  // All stay open until the last one is done. A window that has closed leaves its list to the others.
+  const windows = [1, 2, 3, 4].map(() => require('child_process').spawn(process.execPath, ['-e', code], { stdio: ['pipe', 'pipe', 'inherit'] }));
+  const got = await Promise.all(windows.map(w => new Promise((ok, no) => {
+    let out = '';
+    w.stdout.on('data', part => { out += part; if (out.endsWith('\n')) ok(JSON.parse(out)); });
+    w.on('error', no).on('exit', () => no(new Error('It closed too early')));
+  }))).finally(() => { for (const w of windows) w.stdin.end(); });
   assert.deepStrictEqual(got.flat().sort(), Array.from({ length: 20 }, (_, i) => `race-chat-${i}`).sort());
 });
 

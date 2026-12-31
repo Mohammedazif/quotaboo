@@ -149,6 +149,17 @@ test('real tmux can create, read and type in an isolated server', { skip: !linux
   assert.fail('Expected output from the isolated shared terminal');
 });
 
+test('a program that changes while the phone reads its terminal is read once more', async () => {
+  const mock = stub(), { terminal } = mock;
+  const { id } = (await terminal.list())[0];
+  const names = ['sh', 'claude', 'claude', 'claude'];
+  Object.defineProperty(mock, 'program', { get: () => (names.length > 1 ? names.shift() : names[0]) });
+  assert.equal((await terminal.screen(id)).program, 'claude');
+  let n = 0;
+  Object.defineProperty(mock, 'program', { get: () => 'p' + n++ }); // one that never stays the same
+  await assert.rejects(terminal.screen(id), /Another program is running now/);
+});
+
 test('a terminal has the phone\'s size while it looks, and the laptop\'s again after that, with its colours', { skip: !linux || !require('../platform.js').findBin('tmux') }, async t => {
   const { execFile } = require('child_process');
   const socket = root + '/size-test.sock';
@@ -315,8 +326,10 @@ test('a chat moves from its own terminal to a shared one, and says so in the old
 });
 
 test('a file from the phone gets a safe name of its own, for its owner only, and goes after 30 days', async () => {
-  const fs = require('node:fs'), inbox = root + '/data/from-phone';
-  const remote = createRemote({ terminal: stub().terminal });
+  const fs = require('node:fs'), inbox = (root + '/data/from-phone').replace(/\\/g, '/');
+  const own = createRemote({ terminal: stub().terminal });
+  // Windows writes a place with other strokes, and so in quotes.
+  const remote = { receive: async (...file) => (await own.receive(...file)).replace(/^'(.*)'$/, '$1').replace(/\\/g, '/') };
   const place = await remote.receive('../../.ssh/My photo (1).PNG', Buffer.from('one'));
   assert.equal(place, inbox + '/My-photo-1.PNG');
   assert.equal(fs.readFileSync(place, 'utf8'), 'one');

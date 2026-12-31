@@ -333,4 +333,4 @@ function terminals({ projects, execute = run, bin, system = process.platform, re
   return { get available() { return Boolean(program()); }, name: nameOf(system), list, seenIn, screen, scroll, input, create, open, start, end, close };
 }
 
-module.exports = { terminals, command, attach, findTmux, bringPsmux, PSMUX };
+module.exports = { terminals, run, command, attach, findTmux, bringPsmux, PSMUX };

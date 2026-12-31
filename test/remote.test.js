@@ -21,7 +21,7 @@ const noCheck = () => {};
 function stub() {
   const calls = [];
   const mock = { program: 'claude', pid: process.pid, calls };
-  mock.terminal = terminals({ projects: [project], bin: 'tmux',
+  mock.terminal = terminals({ projects: [project], bin: 'tmux', system: 'linux', // tmux's own way, wherever the test runs
     execute: async (bin, args, input) => {
       assert.equal(bin, 'tmux');
       assert.deepEqual(args.slice(0, 2), ['-L', 'quotaboo']);
@@ -348,7 +348,7 @@ test('the moment after the last shared terminal has closed is no error', async (
   const fail = stderr => Promise.reject(Object.assign(Error('tmux'), { stderr }));
   for (const text of ends) {
     let left = 2, made = 0;
-    const terminal = terminals({ projects: [project], bin: 'tmux', execute: async (bin, args) => {
+    const terminal = terminals({ projects: [project], bin: 'tmux', system: 'linux', execute: async (bin, args) => {
       if (args[2] === 'list-panes') return fail(text);
       made++;
       return left-- ? fail(text) : '7878 $1 @2 %3 ' + process.pid + ' /dev/pts/1 - sh\n';
@@ -357,7 +357,7 @@ test('the moment after the last shared terminal has closed is no error', async (
     assert.equal((await terminal.open(project, noCheck)).program, 'sh');
     assert.equal(made, 3);
   }
-  const broken = terminals({ projects: [project], bin: 'tmux', execute: () => fail('permission denied') });
+  const broken = terminals({ projects: [project], bin: 'tmux', system: 'linux', execute: () => fail('permission denied') });
   await assert.rejects(broken.list(), /can't be read now/);
 });
 

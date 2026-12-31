@@ -10,7 +10,7 @@ let openFolder = null;
 let only = saved.only || null; // tool id when filtered, otherwise null
 let last = null;
 let view = saved.view && saved.view !== 'home' ? saved.view : 'overview'; // a tab, or 'cleanup'
-const remember = () => vscode.setState({ withCache, showTable, only, celebrated, view });
+const remember = () => vscode.setState({ withCache, showTable, only, view });
 const go = to => { view = to; openFolder = null; remember(); render(); scrollTo(0, 0); };
 
 function el(tag, props = {}, ...kids) {
@@ -33,7 +33,7 @@ const aiOf = id => id.split('-')[0];
 const key = id => el('span', { className: 'key', style: { background: color(id) } });
 
 // Buddy arrives as a drawing made by the collector.
-let celebrated = saved.celebrated || null;
+let celebrated = null; // QuotaBoo keeps it too, so every reset is celebrated once, however often a page is opened
 let cheeredAt = 0; // when this page threw its confetti
 function buddy(b) {
   const art = document.importNode(new DOMParser().parseFromString(b.svg, 'image/svg+xml').documentElement, true);
@@ -42,6 +42,7 @@ function buddy(b) {
   return box;
 }
 
+const isNews = party => Boolean(party) && !party.seen && party.key !== celebrated;
 function confetti() {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const colors = ['var(--claude)', 'var(--codex)', 'var(--grok)', 'var(--warn)'];
@@ -620,10 +621,10 @@ function render() {
     if (error) app.replaceChildren(el('p', {}, `Couldn't load usage: ${error}`));
     return;
   }
-  if (data.party && data.party.key !== celebrated) {
+  if (isNews(data.party) && !document.hidden) {
     celebrated = data.party.key;
     cheeredAt = Date.now();
-    remember();
+    vscode.postMessage({ celebrated });
     confetti();
   }
   const installed = Object.entries(data.tools).filter(([, t]) => t.installed);
@@ -840,6 +841,7 @@ let typing = null;
 app.oninput = e => { typing = e.target; };
 app.onchange = () => { typing = null; };
 let answered = false;
+addEventListener('visibilitychange', () => { if (!document.hidden && isNews(last?.data?.party)) render(); }); // it waited for you
 addEventListener('message', e => {
   answered = true;
   if (e.data.view) { view = e.data.view; remember(); }

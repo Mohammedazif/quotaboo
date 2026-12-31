@@ -42,6 +42,8 @@ const STATE = 'state-9.json';
 // that weren't reloaded, would write something else there.
 const LATEST = path.join(DIRS.data, 'latest-3.json');
 const ACTIVE_MS = 10 * 60e3;
+const NEWS_MS = 12 * 3600e3; // how long a weekly reset is worth celebrating, while there is still
+const NEWS_USED = 10; // no more than this percentage used
 const LIMIT_TTL = 5 * 60e3;
 
 const pad = n => String(n).padStart(2, '0');
@@ -1092,6 +1094,7 @@ function aged(r, now = Date.now()) {
   }
   if (now - Date.parse(r.generatedAt) > ACTIVE_MS) {
     r.move = null;
+    r.party = null;
     for (const s of r.sessions) Object.assign(s, { busy: false, waiting: undefined, started: null, stall: undefined, action: 'Idle' });
     for (const t of Object.values(r.tools)) for (const l of t.limits) delete l.unusual;
     if (r.analysis) r.analysis.conflicts = [];
@@ -1355,6 +1358,7 @@ function finish(tools, state, elsewhere) {
   const worth = history.worth = history.worth || {};
   const due = [];
   const batches = new Map();
+  let party = null; // the weekly reset that is still news
   for (const t of Object.values(tools)) {
     t.reserve = settings['reserve' + t.own];
     t.free = /^free/i.test(t.plan || '');
@@ -1418,10 +1422,10 @@ function finish(tools, state, elsewhere) {
       if (isLong(l)) {
         Object.assign(l, { from: Math.max(l.resetsAt - l.minutes * 60e3, h.from), base: h.base, budget: insights.dailyBudget(l, h, Date.now(), settings[`budget${t.own}`]) });
         if (l.budget && l.budget.over && settings.budget && !t.sameAs) notifyOnce(`budget-${id}-${h.day.midnight}`, `${t.name}: daily budget reached`, `${l.budget.used}% used today, budget ${l.budget.budget}%.`, { kind: 'budget', severity: 'warning', tool: id }, batch);
-        // A new week, or a free reset during one, is worth celebrating.
+        // A new week, or a free reset during one, is worth celebrating, if it gave something back.
         const week = `${id}-${h.resetsAt}-${h.from}`;
         const later = before ? h.resetsAt - before.resetsAt : 0; // only a little after a free reset early in the week
-        if (later > 3 * 864e5 || (later > 3600e3 && l.percent < before.last) || (before && h.from && h.from !== before.from)) history.party = { key: week, name: t.name, at: Date.now() };
+        if (before && l.percent < before.last && (later > 3600e3 || (h.from && h.from !== before.from))) history.party = { key: week, name: t.name, at: Date.now() };
         // An extra reset leaves the end of the week as it was. After a gift from the AI's maker, a new week can begin before the
         // last one was over. The card tells when.
         if (h.from) l.lastReset = `Last reset: ${dayTime(l.from)}`;
@@ -1430,7 +1434,11 @@ function finish(tools, state, elsewhere) {
           const hours = Math.round((Math.max(0, ...ends) - l.from) / 3600e3);
           if (hours > 0) l.lastReset = `Last reset: ${dayTime(l.from)}, ${hours >= 36 ? `${Math.round(hours / 24)} days` : hours >= 20 ? 'a day' : hours > 1 ? `${hours} hours` : 'an hour'} early`;
         }
-        if (history.party && history.party.key === week) history.party.early = Boolean(l.lastReset) && !h.from;
+        if (history.party && history.party.key === week) {
+          history.party.early = Boolean(l.lastReset) && !h.from;
+          // Whoever looks much later, or has used a good part by then, isn't told that it is new.
+          if (l.percent <= NEWS_USED && Date.now() - l.from < NEWS_MS) party = { ...history.party, tool: id };
+        }
         if (!t.sameAs) remindUnused(id, t, l, batch);
       }
       if (!t.sameAs) due.push([id, t, l, h]);
@@ -1455,7 +1463,7 @@ function finish(tools, state, elsewhere) {
   for (const k of Object.keys(worth)) if (!Object.keys(worth[k]).length) delete worth[k];
   writeJson(file, history);
   cleanMarks();
-  return { back, limitWeeks: limitWeeks(tools, state.peaks || {}, history.peaks || {}), party: history.party && Date.now() - history.party.at < 864e5 ? history.party : null };
+  return { back, limitWeeks: limitWeeks(tools, state.peaks || {}, history.peaks || {}), party };
 }
 
 // A folder can have counted as the first account's before you added it, in a window that was started in it. Its chats then

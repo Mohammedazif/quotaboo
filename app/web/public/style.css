@@ -57,7 +57,7 @@ body, p, h1, h2, h3, pre { margin: 0 }
 html, body { height: 100%; overflow: hidden; overscroll-behavior: none }
 body { position: fixed; inset: 0; background: var(--bg); overflow-wrap: anywhere; letter-spacing: -.15px }
 #app { height: 100%; display: flex; flex-direction: column }
-.scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain }
+.scroll { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain }
 button, input, select, textarea { color: inherit; font: inherit; letter-spacing: inherit; border: none; min-width: 0; border-radius: 13px; background: none }
 button, select { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent }
 button {
@@ -115,7 +115,7 @@ svg { flex: none; display: block }
 .mast, .page { width: min(100%,780px); margin: 0 auto }
 .mast { flex: none; padding: calc(13px + var(--safe-top)) var(--gutter) 8px; gap: 6px }
 .brand { white-space: nowrap; font-size: 20px; font-weight: 800; letter-spacing: -.85px; gap: 7px; flex: none }
-.brand img { width: 34px; height: 34px }
+.brand :is(img,.ghost) { width: 36px; height: 36px }
 .demo { font-size: 10px; font-weight: 740; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); background: var(--edge); border-radius: 6px; padding: 3px 6px }
 .device { gap: 7px; min-width: 0; margin-right: -8px }
 .device .round { background: transparent; border: none }
@@ -322,8 +322,6 @@ nav [aria-current] svg { fill: var(--selected) }
 .pin .primary { min-height: 54px }
 .pin .code { font-size: 32px; letter-spacing: 6px; padding: 15px 8px }
 .welcome .panel.code { font-size: 38px; letter-spacing: 9px; text-indent: 9px }
-.spin { justify-self: center; width: 26px; height: 26px; border: 3px solid var(--edge); border-top-color: var(--accent); border-radius: 50%; animation: turn 1s linear infinite }
-@keyframes turn { to { transform: rotate(1turn) } }
 .toggle { width: 100%; gap: 12px; justify-content: flex-start; text-align: left; padding: 13px 16px; border: 1px solid var(--edge); border-radius: 18px; background: var(--card); font-weight: 620 }
 .toggle .knob { flex: none; width: 48px; height: 29px; border-radius: 99px; background: var(--track); position: relative; transition: background .15s }
 .toggle .knob::after { content: ''; position: absolute; left: 3px; top: 3px; width: 23px; height: 23px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px #0004; transition: transform .15s }
@@ -411,7 +409,52 @@ nav [aria-current] svg { fill: var(--selected) }
   .link:hover { text-decoration: underline }
   .keys button:hover { background: var(--edge) }
 }
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }
+/* The ghost. --at says how long ago a movement began, see app.js. */
+.ghost { flex: none }
+.ghost svg { display: block; width: 100%; height: 100%; overflow: visible }
+.ghost :is(.eyes,.look) { transform-box: fill-box; transform-origin: center }
+.ghost:is(.happy,.waiting,.working) svg { animation: float 3.2s ease-in-out var(--at,0s) infinite }
+.ghost:is(.happy,.waiting,.worried) .eyes { animation: blink 4s var(--at,0s) infinite }
+.ghost.working .look { animation: look 3.2s ease-in-out var(--at,0s) infinite }
+.ghost.worried svg { animation: shiver 9.6s var(--at,0s) infinite }
+.ghost.asleep svg { animation: breathe 6.4s ease-in-out var(--at,0s) infinite }
+.ghost.celebrating svg { animation: dance 1.2s ease-in-out var(--at,0s) infinite }
+@keyframes float { 50% { transform: translateY(-2px) } }
+@keyframes blink { 0%,94%,100% { scale: 1 1 } 97% { scale: 1 .1 } }
+@keyframes look { 0%,96%,100% { translate: -8px -3px } 40% { translate: 0 -3px } 48% { translate: -8px 4px } 88% { translate: 0 4px } }
+@keyframes shiver { 0%,9%,100% { transform: none } 1%,5% { transform: translateX(-1.5px) } 3%,7% { transform: translateX(1.5px) } }
+@keyframes breathe { 50% { transform: scale(1.04,.96) } }
+@keyframes dance { 30% { transform: translateY(-3px) rotate(-9deg) } 70% { transform: rotate(9deg) } }
+.waiting .welcome { animation: appear .3s ease-out calc(var(--at) + .15s) both }
+.welcome .ghost { width: 116px; height: 116px; justify-self: center; margin-bottom: 10px }
+.filling g[clip-path] path { animation: pour 2.4s ease-out calc(var(--at) + .15s) both, slosh 2.2s ease-in-out var(--at) infinite alternate }
+.filling g[clip-path] path + path { animation-direction: normal, alternate-reverse }
+@keyframes appear { from { opacity: 0 } }
+@keyframes pour { from { transform: translateY(160px) } }
+@keyframes slosh { from { translate: -9px 0 } to { translate: 9px 0 } }
+/* Home: the rings fill and the line is drawn. */
+.fills { animation: fill .9s cubic-bezier(.33,1,.68,1) var(--at) both }
+@keyframes fill { from { stroke-dashoffset: var(--full) } to { stroke-dashoffset: 0 } }
+.draws .line-of-days { stroke-dasharray: 100 100; animation: draw 1s ease-out var(--at) both }
+.draws :is(circle,path:not(.line-of-days)) { animation: appear .3s calc(var(--at) + .8s) both }
+@keyframes draw { from { stroke-dashoffset: 100 } to { stroke-dashoffset: 0 } }
+/* Another page, and a new alert. */
+.slides { animation: slide .3s cubic-bezier(.2,.8,.2,1) var(--at) both }
+@keyframes slide { from { opacity: 0; transform: translateX(var(--side)) } }
+.hops svg { animation: hop .34s ease-out var(--at) both }
+@keyframes hop { 45% { transform: translateY(-4px) scale(1.12) } }
+.opens { overflow: hidden; animation: open .42s cubic-bezier(.2,.8,.2,1) var(--at) backwards, glow 2.2s ease-out var(--at) backwards }
+@keyframes open { from { height: 0; padding-block: 0; opacity: 0 } to { height: var(--high) } }
+@keyframes glow { 20%,40% { background: color-mix(in srgb,var(--tone) 14%,transparent) } }
+nav .rings svg, .alert.rings .badge svg { transform-origin: 50% 12%; animation: ring .8s ease-in-out var(--at) both }
+@keyframes ring { 15% { transform: rotate(16deg) } 32% { transform: rotate(-14deg) } 50% { transform: rotate(10deg) } 67% { transform: rotate(-7deg) } 84% { transform: rotate(4deg) } }
+.rings.attention::after { animation: pop .38s ease-out calc(var(--at) + .15s) both }
+@keyframes pop { from { scale: 0 } 65% { scale: 1.4 } }
+.confetti { position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 6 }
+.confetti i { position: absolute; top: -16px; width: 8px; height: 12px; border-radius: 2px; animation: fall cubic-bezier(.3,.2,.7,1) both }
+.c0 { background: #3bbfff } .c1 { background: #ff8a2a } .c2 { background: #6865ef } .c3 { background: #ffce57 } .c4 { background: #10b981 }
+@keyframes fall { to { transform: translate(var(--x),106vh) rotate(640deg); opacity: .5 } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important } }
 .dial.low strong { color: var(--amber) }
 .dial.low .progress { stroke: #e69529 }
 @media (orientation:landscape) {

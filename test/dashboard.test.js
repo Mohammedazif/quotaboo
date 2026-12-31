@@ -302,6 +302,27 @@ test('pages: every message is shown, a warning first, and a reset is only news f
   assert.deepStrictEqual(pages().show(d, 'overview').includes('was reset'), false);
 });
 
+test('pages: a reset is celebrated once, also when the page is opened again, and only while somebody looks', () => {
+  const d = reading();
+  const cheers = page => page.sent().filter(m => m.celebrated).map(m => m.celebrated);
+  const page = pages();
+  d.party = { key: 'codex-1', name: d.tools.codex.name, at: Date.now() - 3 * HOUR, seen: false };
+  page.document.hidden = true;
+  page.show(d, 'overview');
+  assert.deepStrictEqual(cheers(page), []);
+  page.document.hidden = false;
+  page.show(d, 'overview');
+  page.show(d, 'overview');
+  assert.deepStrictEqual(cheers(page), ['codex-1']);
+  const again = pages(); // QuotaBoo knows by now
+  d.party.seen = true;
+  assert.doesNotMatch(again.show(d, 'overview'), /was reset/);
+  assert.deepStrictEqual(cheers(again), []);
+  d.party = { ...d.party, key: 'codex-2', seen: false }; // the next one
+  again.show(d, 'overview');
+  assert.deepStrictEqual(cheers(again), ['codex-2']);
+});
+
 test('pages: Compact is there for the chats that can take it, so not for Codex', () => {
   const page = pages();
   for (const view of ['sessions', 'chats']) {

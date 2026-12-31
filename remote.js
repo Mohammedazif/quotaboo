@@ -37,8 +37,11 @@ function dashboard(d, settings = {}) {
     return parts.length && { name: f.name, tools: (f.tools || []).filter(id => shown.has(id)), last: f.last, working: Array.isArray(f.working) ? f.working.filter(id => shown.has(id)) : f.working,
       today: sum('today'), week: sum('week'), month: sum('month') };
   }).filter(Boolean);
+  const face = d?.buddy?.[[...shown].filter(id => d.buddy[id]).join('+')] || d?.buddy?.all;
   return {
     generatedAt: d?.generatedAt || null,
+    buddy: face ? pick(face, ['mood', 'level', 'text']) : null, // the phone draws him itself
+    party: d?.party && shown.has(d.party.tool) && Date.now() - Date.parse(d.generatedAt) < 600000 ? pick(d.party, ['key', 'tool']) : null,
     ais: Object.entries(d?.tools || {}).filter(([, t]) => t.own && t.installed !== false).map(([id, t]) => ({ id, name: t.name, on: settings['show' + t.own] !== false })),
     tools: Object.entries(d?.tools || {}).filter(([id]) => shown.has(id)).map(([id, t]) => ({
       id, ...pick(t, ['name', 'plan', 'signedOut', 'sameAs', 'limitsAt', 'planEndsLabel', 'reserve', 'room']),

@@ -460,6 +460,22 @@ test('search: finds a chat, and other messages from the page neither start one n
   assert.deepStrictEqual(searches().map(s => [s.query, s.items.map(c => c.id)]).filter(([q, ids]) => q !== 'zebra' || ids.join() !== ID), []);
 });
 
+test('a weekly reset is celebrated once, for every window and the app together', async () => {
+  const { dir } = home('party');
+  const now = Date.now();
+  fs.mkdirSync(`${dir}/codex`, { recursive: true });
+  put(`${dir}/data/codex-limits.json`, JSON.stringify({ tried: now, at: new Date(now).toISOString(), windows: [{ name: '', used_percent: 2, window_minutes: 10080, resets_at: Math.round(now / 1000) + 167 * 3600 }] }));
+  put(`${dir}/data/limit-history.json`, JSON.stringify({ 'codex:Week': { resetsAt: now - 3600e3, from: 0, base: 0, last: 80, at: now - 7200e3 } }));
+  const page = await start(dir).open();
+  const seen = () => { page.send('ready'); return page.data().party.seen; };
+  assert.strictEqual(seen(), false);
+  page.send({ celebrated: 'another one' });
+  assert.strictEqual(seen(), false);
+  page.send({ celebrated: page.data().party.key });
+  assert.strictEqual(seen(), true);
+  assert.strictEqual(fs.readFileSync(`${dir}/data/celebrated`, 'utf8'), page.data().party.key);
+});
+
 test('privacy: the reason why a reading failed can name a folder, so it is left out', async () => {
   const { dir } = home('broken', { config: { privacy: true } });
   fs.mkdirSync(path.join(dir, 'data', require('../collector.js').STATE, 'x'), { recursive: true }); // so nothing can be saved

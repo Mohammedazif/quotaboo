@@ -54,6 +54,17 @@ test('remote view has usage and reset percentages, no raw metadata or chat ident
   }
 });
 
+test('the phone gets the ghost of the AIs that are on, and a weekly reset while it is news', () => {
+  const tools = { claude: { own: 'Claude', limits: [] }, codex: { own: 'Codex', limits: [] } };
+  const face = (mood, level) => ({ mood, level, text: 'Enough left', svg: '<svg/>', file: '/SECRET/a.svg' });
+  const d = { generatedAt: new Date().toISOString(), tools, buddy: { all: face('worried', 8), claude: face('happy', 60), codex: face('worried', 8), 'claude+codex': face('waiting', 60) }, party: { key: 'codex-1-2', tool: 'codex', name: 'Codex', at: 1 } };
+  assert.deepEqual(dashboard(d).buddy, { mood: 'waiting', level: 60, text: 'Enough left' });
+  assert.deepEqual(dashboard(d).party, { key: 'codex-1-2', tool: 'codex' });
+  assert.deepEqual([dashboard(d, { showCodex: false }).buddy.mood, dashboard(d, { showCodex: false }).party], ['happy', null]);
+  assert.equal(dashboard({ ...d, generatedAt: new Date(Date.now() - 3600e3).toISOString() }).party, null); // an old reading
+  assert.deepEqual([dashboard(null).buddy, dashboard(null).party], [null, null]);
+});
+
 test('an alert is on the phone at once, not only with the next reading', async () => {
   const { record } = require('../notifications.js');
   put(config, '{}');

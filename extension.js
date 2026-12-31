@@ -74,6 +74,9 @@ function activate(context) {
     accounts: accounts.list().filter(a => accounts.AIS[a.ai].variable).map(({ key, ai, first, name, home }) => ({ key, ai, first, name, home: tidy(home) })),
     foundAccounts: accounts.unlisted().map(({ ai, home }) => ({ ai, name: accounts.AIS[ai].name, home: tidy(home) })),
   });
+  // The weekly reset that was celebrated last, for all windows and the app together.
+  const partyFile = path.join(DATA_DIR, 'celebrated');
+  const celebrated = () => { try { return fs.readFileSync(partyFile, 'utf8'); } catch { return null; } };
   function pageData() {
     const folders = vscode.workspace.workspaceFolders;
     const current = vscode.window.activeTextEditor?.document?.uri;
@@ -84,6 +87,7 @@ function activate(context) {
     if (latest) roots.push(latest.path);
     const warns = APP ? undefined : vscode.workspace.getConfiguration('terminal.integrated').get('confirmOnExit') !== 'never';
     const shown = display(data && { ...data, ...accountList(), backup: backup.info(), closed: closedChats, warnsBeforeClose: warns, phone: APP || undefined, startup: APP ? vscode.env.startsWithComputer() : undefined }, roots);
+    if (shown?.party) shown.party = { ...shown.party, seen: celebrated() === shown.party.key };
     return shown && { ...shown, notifications: (shown.notifications || []).map(e => notices.present(e)) };
   }
   const publish = more => { const shown = pageData(); for (const w of webviews) w.postMessage({ data: shown, error: shownError(), old: stale, ...more }); };
@@ -1334,6 +1338,7 @@ function activate(context) {
     webview.onDidReceiveMessage(m => {
       if (m === 'ready') { awake.add(webview); webview.postMessage(data || error ? { data: pageData(), error: shownError(), old: stale, ...(openAt ? { view: openAt } : {}) } : { progress, ...(openAt ? { view: openAt } : {}) }); openAt = null; }
       if (m === 'clearNotifications') clearAlerts();
+      if (typeof m?.celebrated === 'string' && m.celebrated === data?.party?.key) try { fs.writeFileSync(partyFile, m.celebrated, { mode: 0o600 }); } catch { /* celebrated again next time */ }
       if (m === 'desktop') desktop();
       if (m === 'phone' && APP) vscode.commands.executeCommand('app.phone');
       if (typeof m?.startup === 'boolean' && APP) { vscode.commands.executeCommand('app.startup', m.startup); publish(); }

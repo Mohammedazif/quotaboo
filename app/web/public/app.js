@@ -231,9 +231,69 @@ function forget() {
   selectedDay = undefined;
   notice.hidden = true;
   notice.textContent = '';
+  clean();
   appearance();
 }
-const center = (...items) => root.replaceChildren(el('main', 'center', div('welcome', logo(), ...items)));
+const center = (...items) => { began.wait = 0; root.replaceChildren(el('main', 'center', div('welcome', logo(), ...items))); };
+
+// ---- What moves. A page is drawn again with every new reading, so an animation is told how long ago it began, and goes on
+// from there instead of starting over. style.css has the movements, and turns all of them off with Reduce Motion.
+const quiet = matchMedia('(prefers-reduced-motion: reduce)');
+const began = { wait: 0, home: 0, turn: 0, alert: 0, party: 0 };
+const ago = what => Date.now() - began[what];
+function from(node, ms) { node.style.setProperty('--at', -ms + 'ms'); return node; }
+function ghost(mood, level, cls = '') {
+  const art = new DOMParser().parseFromString(ghostSvg({ mood, level }), 'image/svg+xml').documentElement;
+  return div(('ghost ' + mood + ' ' + cls).trim(), document.importNode(art, true));
+}
+// Fills up while the phone waits for the computer.
+function loading(...items) {
+  began.wait ||= Date.now();
+  root.replaceChildren(el('main', 'center waiting', from(div('welcome', ghost('happy', 92, 'filling'), ...items), ago('wait'))));
+}
+// The one in the corner, with the same mood as on the computer. All his movements fit into 96 seconds.
+function face() {
+  if (!data.buddy) return logo();
+  const g = from(ghost(ago('party') < 7000 ? 'celebrating' : data.buddy.mood, data.buddy.level), Date.now() % 96000);
+  g.setAttribute('role', 'img');
+  g.setAttribute('aria-label', data.buddy.text);
+  return g;
+}
+// Counts up to a number, together with the ring around it.
+function count(text, to, start) {
+  const show = () => {
+    const t = Math.min(1, Math.max(0, (Date.now() - start) / 900));
+    text.data = String(Math.round(to * (1 - (1 - t) ** 3)));
+    return t < 1;
+  };
+  const step = () => { if (show() && text.isConnected) requestAnimationFrame(step); };
+  if (show()) requestAnimationFrame(step);
+}
+// A weekly limit that is back is celebrated once on this phone, when you look at Home.
+let cheered;
+try { cheered = localStorage.getItem('quotaboo-party'); } catch { /* Browser storage is optional. */ }
+function cheer() {
+  const { party } = data;
+  if (page !== 'Home' || !party || party.key === cheered) return;
+  cheered = party.key;
+  try { localStorage.setItem('quotaboo-party', cheered); } catch { /* session only */ }
+  began.party = Date.now();
+  toast(tool(party.tool) + '’s weekly limit is back.');
+  setTimeout(() => { if (data) root.querySelector('.brand .ghost')?.replaceWith(face()); }, 7000);
+  if (quiet.matches) return;
+  const paper = div('confetti', ...Array.from({ length: 36 }, (_, i) => {
+    const bit = el('i', 'c' + i % 5);
+    bit.style.left = (i * 37) % 100 + '%';
+    bit.style.setProperty('--x', (i % 7 - 3) * 12 + 'px');
+    bit.style.animationDelay = (i * 53) % 700 + 'ms';
+    bit.style.animationDuration = 1700 + (i * 97) % 1100 + 'ms';
+    return bit;
+  }));
+  paper.setAttribute('aria-hidden', 'true');
+  document.body.append(paper);
+  setTimeout(() => paper.remove(), 4000);
+}
+const clean = () => document.querySelector('.confetti')?.remove();
 function signIn(message) {
   forget();
   const input = Object.assign(el('input', 'code'), { type: 'text', inputMode: 'numeric', placeholder: '000 000', maxLength: 7, required: true, autocomplete: 'one-time-code' });
@@ -293,17 +353,17 @@ async function scan() {
 }
 // Without a number, the computer asks whether this phone may connect.
 async function pair(value) {
-  center(title('Connecting…'));
+  loading(title('Connecting…'));
   try { const r = await api(value ? 'pair' : 'ask', value ? { code: value } : {}); waiting(r.waiting); }
   catch (e) { signIn(e.status ? e.message : 'Cannot reach your computer.'); }
 }
 function waiting(number) {
-  center(title('Allow it on your computer'), div('panel code', number), el('p', '', 'It shows this number too.'), div('spin'), link('Cancel', logout));
+  loading(title('Allow it on your computer'), div('panel code', number), el('p', '', 'It shows this number too.'), link('Cancel', logout));
   schedule(1200);
 }
 async function logout() {
   forget();
-  center(title('Disconnecting…'));
+  loading(title('Disconnecting…'));
   try { await api('logout'); signIn(); }
   catch { center(title('Not disconnected yet'), text('Try again, or remove it on your computer.'), button('Retry', logout)); }
 }
@@ -339,7 +399,7 @@ async function fixTrust() {
 }
 // ---- Alerts. While the app is open it shows a new one itself. When it isn't, the phone gets it from the computer, if you turn
 // that on. An iPhone allows that only for the icon on its home screen, and every phone only with the certificate.
-let heard, listening, asked = false; // listening: undefined until the phone has said it
+let heard, known = Infinity, listening, asked = false; // listening: undefined until the phone has said it
 const canListen = () => 'PushManager' in window && 'Notification' in window && 'serviceWorker' in navigator;
 const keyOf = sub => { const k = sub?.options?.applicationServerKey; return k ? btoa(String.fromCharCode(...new Uint8Array(k))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : null; };
 let lastSeen = 0;
@@ -348,6 +408,10 @@ const newest = () => Math.max(0, ...data.alerts.filter(a => !a.muted).map(a => a
 function hear() {
   const loud = data.alerts.filter(a => !a.muted);
   const at = newest();
+  if (heard !== undefined && at > heard) {
+    known = heard; // those after it slide in
+    began.alert = Date.now();
+  }
   if (heard !== undefined && at > heard && page !== 'Alerts') {
     const [first] = loud.filter(a => a.at > heard).sort((a, b) => b.at - a.at);
     toast(first.title + '. ' + first.body);
@@ -460,7 +524,7 @@ async function refresh() {
     const route = restore || (data && { page, pane: pane?.id, chat: chat?.id, tool: chat?.tool });
     forget();
     restore = route;
-    center(title('Waiting for your computer'), el('p', '', 'Is QuotaBoo open there, with Phone on? Are both on the same network?'), div('spin'));
+    loading(title('Waiting for your computer'), el('p', '', 'Is QuotaBoo open there, with Phone on? Are both on the same network?'));
     schedule(3000);
   } finally {
     polling = false;
@@ -478,7 +542,7 @@ function meter(n) {
   s.append(svg('rect', { width: n + '%', height: '100%', rx: 3 }));
   return s;
 }
-function dial(t) {
+function dial(t, i) {
   const l = firstLimit(t);
   const value = left(l);
   const hint = t.signedOut ? 'Signed out' : t.sameAs ? 'Shared' : !l ? 'No reading' : l.idle ? 'Idle' :
@@ -486,9 +550,16 @@ function dial(t) {
   const ring = svg('svg', { viewBox: '0 0 84 84', 'aria-hidden': 'true' });
   const shape = { cx: 42, cy: 42, r: 36, 'stroke-width': 7, fill: 'none' };
   ring.append(svg('circle', { ...shape, class: 'track' }));
-  if (value) ring.append(svg('circle', { ...shape, class: 'progress', pathLength: 100, 'stroke-linecap': 'round',
-    'stroke-dasharray': value + ' 100', transform: 'rotate(-90 42 42)' }));
+  const start = Math.max(began.home + i * 110, data.party?.tool === t.id ? began.party : 0);
+  const filling = value && Date.now() - start < 900 && !quiet.matches;
+  if (value) {
+    const full = svg('circle', { ...shape, class: 'progress' + (filling ? ' fills' : ''), pathLength: 100, 'stroke-linecap': 'round',
+      'stroke-dasharray': value + ' 100', transform: 'rotate(-90 42 42)' });
+    full.style.setProperty('--full', value);
+    ring.append(from(full, Date.now() - start));
+  }
   const percent = el('strong', '', value ?? '—', value !== null && el('span', '', '%'));
+  if (filling) count(percent.firstChild, value, start);
   const b = button(div('ring', ring, providerLogo(t.id), percent), () => limits(t.id), 'dial ' + t.id.split('-')[0]);
   if (l?.level) b.classList.add('low');
   b.append(el('b', 'cut', t.name), el('small', 'reset', l?.resetsAt && !l.idle && icon('clock', 12), hint));
@@ -510,7 +581,7 @@ function quotaPanel() {
   if (!data.tools.length) return empty(data.generatedAt ? 'No limits yet.' : 'Open QuotaBoo on your computer first.');
   const all = link('Details', () => limits());
   all.append(icon('next', 15));
-  const strip = div('dials', ...data.tools.map(dial));
+  const strip = div('dials', ...data.tools.map((t, i) => dial(t, i)));
   strip.onscroll = () => { dialScroll = strip.scrollLeft; };
   return el('section', 'quota panel', row(el('h2', '', 'Limits left'), all), strip);
 }
@@ -526,13 +597,15 @@ function sparkline(days) {
   const gradient = svg('linearGradient', { id: 'fade', x2: '0%', y2: '100%' });
   gradient.append(svg('stop', { 'stop-color': 'currentColor', 'stop-opacity': .25 }), svg('stop', { offset: 1, 'stop-color': 'currentColor', 'stop-opacity': 0 }));
   graph.append(gradient, svg('path', { d: line + ' V42 H3 Z', fill: 'url(#fade)' }),
-    svg('path', { d: line, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }),
+    svg('path', { d: line, class: 'line-of-days', pathLength: 100, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }),
     svg('circle', { cx: 138.85, cy: 37 - 31 * days.at(-1).tokens / top, r: 3.4, fill: 'currentColor' }));
   return graph;
 }
 function usagePreview() {
   const b = button(div('grow', small('Tokens today'), el('strong', '', num(total('today')))), () => go('Usage'), 'panel preview');
-  b.append(sparkline(daysOf(14)), chev());
+  const graph = from(sparkline(daysOf(14)), ago('home') - 250);
+  if (ago('home') < 1500) graph.classList.add('draws');
+  b.append(graph, chev());
   return b;
 }
 const stateOf = s => s.waiting ? 'Needs input' : s.busy ? 'Working' : 'Idle';
@@ -1249,7 +1322,7 @@ function alertRow(a) {
     : ['input', 'done', 'longChat', 'stall', 'conflict'].includes(a.kind) ? link('View chats', () => go('Chats'))
     : ['limit', 'unused', 'reset', 'budget', 'reserve', 'surge', 'summary', 'plan'].includes(a.kind) ? link('View usage', () => go('Usage')) : null;
   const label = [levels[tone], a.count > 1 && a.count + ' alerts', a.muted && 'Muted'].filter(Boolean).join(' · ');
-  return div('line alert ' + tone, div('badge', icon(a.muted ? 'moon' : 'Alerts', 20)),
+  return div('line alert ' + tone + (!a.muted && a.at > known && ago('alert') < 2300 ? ' new' : ''), div('badge', icon(a.muted ? 'moon' : 'Alerts', 20)),
     div('grow', row(el('small', 'priority', label), small(age(a.at))), el('h3', '', a.title), text(a.body), action));
 }
 function alerts() {
@@ -1262,10 +1335,17 @@ function alerts() {
   })];
 }
 
+let side = 1; // where the next page comes from
 const tabs = { Home: home, Chats: chats, Terminals: terminals, Usage: usage, Alerts: alerts };
 function go(tab) {
   dismiss();
   epoch++;
+  if (tab !== page) {
+    const order = Object.keys(tabs);
+    side = Math.sign(order.indexOf(tab) - order.indexOf(page));
+    began.turn = Date.now();
+    if (tab === 'Home') began.home = Date.now();
+  }
   page = tab;
   chat = pane = undefined;
   if (tab === 'Alerts') hear();
@@ -1288,27 +1368,40 @@ function render() {
   const at = scroller()?.scrollTop || 0;
   if (pane || chat) {
     const screen = el('main', pane ? 'detail console' : 'detail conversation', ...(pane ? consoleView() : conversation()));
+    clean();
     root.replaceChildren(screen);
     return;
   }
+  if (root.querySelector('.center')) began.home = Date.now(); // just connected
+  began.wait = 0;
+  cheer();
   const host = button(el('span', 'cut', data.host), settings, 'host');
   host.title = 'Connection and settings';
   host.prepend(el('i', 'dot'));
   host.append(icon('down', 15));
-  const brand = div('line brand', logo(), 'QuotaBoo', data.demo && el('span', 'demo', 'Demo'));
+  const brand = div('line brand', face(), 'QuotaBoo', data.demo && el('span', 'demo', 'Demo'));
   const head = el('header', 'mast', brand, div('line device', host));
-  const main = el('main', 'page ' + page.toLowerCase(), ...tabs[page]());
+  const turning = ago('turn') < 350, ringing = ago('alert') < 900;
+  const main = from(el('main', 'page ' + page.toLowerCase() + (turning ? ' slides' : ''), ...tabs[page]()), ago('turn'));
+  main.style.setProperty('--side', side * 46 + 'px');
   const nav = el('nav', '', ...Object.keys(tabs).map(tab => {
     const b = button(tab, () => go(tab));
     b.prepend(icon(tab, 23));
     if (page === tab) b.setAttribute('aria-current', 'page');
     if (tab === 'Chats' && data.sessions.some(s => s.waiting) || tab === 'Alerts' && page !== tab && lastSeen && newest() > lastSeen) b.className = 'attention';
+    if (turning && page === tab) from(b, ago('turn')).classList.add('hops');
+    if (ringing && tab === 'Alerts') from(b, ago('alert')).classList.add('rings');
     return b;
   }));
   root.replaceChildren(head, div('scroll', main), nav);
   scroller().scrollTop = at;
   const strip = main.querySelector('.dials');
   if (strip) strip.scrollLeft = dialScroll;
+  // A new alert opens to its own height, which is only known now.
+  for (const a of main.querySelectorAll('.alert.new')) {
+    a.style.setProperty('--high', a.offsetHeight + 'px');
+    from(a, ago('alert')).classList.add('opens', 'rings');
+  }
 }
 
 // Keep a route in memory while the app is backgrounded. Drop all rendered content,
@@ -1320,7 +1413,10 @@ document.addEventListener('visibilitychange', () => {
     forget();
     restore = route;
     center(title('QuotaBoo'));
-  } else refresh();
+  } else {
+    refresh();
+    setTimeout(() => { if (!data && !document.hidden && root.querySelector('.center:not(.waiting) h1')?.textContent === 'QuotaBoo') loading(title('Connecting…')); }, 500);
+  }
 });
 window.addEventListener('pageshow', e => { if (e.persisted) refresh(); });
 function sizeViewport() {
@@ -1339,4 +1435,4 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
   });
   navigator.serviceWorker.register('/sw.js').catch(() => { /* without it, the icon needs the computer to open */ });
 }
-if (code) pair(code); else refresh();
+if (code) pair(code); else { loading(title('Connecting…')); refresh(); }

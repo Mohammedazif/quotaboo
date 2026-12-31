@@ -456,6 +456,25 @@ test('unused week and new week: reminded once, celebrated for a day', { skip: !l
   assert.deepStrictEqual([at(0, 40, 30), at(7, 40, 30), at(8, 41, 30), at(31, 1, 198), at(60, 5, 198)], [[0, false], [1, false], [1, false], [1, true], [1, false]]);
 });
 
+test('a new week is only news while it is new: not hours later, not once a part is used, and not when nothing came back', { skip: !linux }, () => {
+  const now = by - 300 * h;
+  let n = 0;
+  const party = (...readings) => {
+    const dir = `${root}/u3-${n++}`;
+    for (const [hours, used_percent, end] of readings) runAt(now + hours * h, dir, { windows: [{ name: '', used_percent, window_minutes: 10080, resets_at: (now + end * h) / 1000 }] });
+    const { party: p } = JSON.parse(fs.readFileSync(`${dir}/data/latest-3.json`));
+    return p && p.tool;
+  };
+  const before = [0, 80, 30];
+  assert.strictEqual(party(before, [31, 2, 198]), 'codex');
+  assert.strictEqual(party(before, [31, 2, 198], [40, 9, 198]), 'codex'); // almost full the next morning
+  assert.strictEqual(party(before, [31, 2, 198], [36, 50, 198]), null); // half of it is used by now
+  assert.strictEqual(party(before, [31, 2, 198], [43, 3, 198]), null); // long ago
+  assert.strictEqual(party(before, [36, 50, 198]), null); // first noticed when half was used
+  assert.strictEqual(party(before, [80, 4, 198]), null); // first noticed two days later
+  assert.strictEqual(party([0, 0, 30], [31, 0, 198]), null); // it was full before too
+});
+
 test('a free reset: noticed early in the week too, and the card tells when it was', { skip: !linux }, () => {
   const now = by - 300 * h;
   const dir = `${root}/u2`;

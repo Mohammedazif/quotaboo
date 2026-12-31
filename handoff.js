@@ -52,6 +52,7 @@ function reader() {
       const t = clean(text);
       if (!t || /^(\[Request interrupted by user|\/continue-in\b|continue-in(\s+\S+){0,4}$)/.test(t)) return;
       chat.turns.push({ ask: t, reply: '', at });
+      delete chat.complete;
     },
     say(text) { const t = clean(text); if (t && chat.turns.length) chat.turns[chat.turns.length - 1].reply = t; },
     file(f) { if (f) { chat.files.delete(f); chat.files.set(f, n++); } },
@@ -78,6 +79,9 @@ function readClaude(file, r) {
       else if (!d.isMeta && !d.toolUseResult && (!d.origin || d.origin.kind === 'human') && !/^\s*<(command-|local-command|task-notification|bash-)/.test(text)) r.ask(text, d.timestamp);
     } else if (d.type === 'assistant' && d.message) {
       // A reply is logged in pieces that share an id.
+      const reason = d.message.stop_reason;
+      const usingTool = Array.isArray(d.message.content) && d.message.content.some(c => c?.type === 'tool_use');
+      r.chat.complete = usingTool || reason === 'tool_use' ? false : reason === 'end_turn' ? true : undefined;
       if (d.message.id !== id) { id = d.message.id; said = ''; }
       for (const b of Array.isArray(d.message.content) ? d.message.content : []) {
         if (b.type === 'text' && b.text.trim()) { said += (said ? '\n\n' : '') + b.text; r.say(said); }
@@ -101,7 +105,10 @@ function readCodex(file, r) {
     const it = p.item;
     if (!it) return;
     if (it.type === 'UserMessage') r.ask(textOf(it.content).split('## My request for Codex:').pop(), d.timestamp);
-    else if (it.type === 'AgentMessage') r.say(textOf(it.content));
+    else if (it.type === 'AgentMessage') {
+      r.say(textOf(it.content));
+      r.chat.complete = it.phase ? it.phase === 'final_answer' : undefined;
+    }
     else if (it.type === 'FileChange') for (const f of Object.keys(it.changes || {})) r.file(f);
   });
 }

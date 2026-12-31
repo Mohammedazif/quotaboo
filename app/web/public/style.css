@@ -18,6 +18,7 @@
   --soft: #8993a5;
   --accent: #2857e6;
   --selected: #e9efff;
+  --glow: #eef2fd;
   --good: #088267;
   --amber: #aa5905;
   --danger: #c73340;
@@ -46,6 +47,7 @@
   --soft: #939db2;
   --accent: #8db0ff;
   --selected: #24355b;
+  --glow: #1c273f;
   --good: #50d6b1;
   --amber: #ffbf64;
   --danger: #ff8c97;
@@ -220,6 +222,12 @@ nav [aria-current] svg { fill: var(--selected) }
 .excerpt { font-size: 13px; margin-top: 6px; line-height: 1.5 }
 .terminal-row .status { font-size: 12px }
 .computer-row:disabled { opacity: .6 }
+.computer-row .go { color: var(--accent); font-weight: 650; padding: 0 5px }
+.adding { display: grid; gap: 13px }
+.adding .link { justify-self: center }
+.adding form input { flex: 1; min-width: 0 }
+.busy::before { content: ''; display: inline-block; width: 14px; height: 14px; margin-right: 9px; vertical-align: -2px; border: 2px solid var(--edge); border-top-color: var(--accent); border-radius: 50%; animation: circle 1s linear infinite }
+@keyframes circle { to { transform: rotate(1turn) } }
 .computer-row.attention::after { top: 11px; left: 47px }
 .host { position: relative }
 .host.attention::after { top: calc(50% - 15px); left: auto; right: -3px; width: 9px; height: 9px }
@@ -241,13 +249,17 @@ nav [aria-current] svg { fill: var(--selected) }
 .bars svg { height: 100%; width: 76%; max-width: 42px; fill: #6289f9 }
 .bars button[aria-current] svg { fill: var(--accent) }
 .bars:has([aria-current]) button:not([aria-current]) svg { opacity: .4 }
+/* Makes the iPhone look again at the colour for the time, see appearance(). */
+.strip { position: fixed; inset: 0 0 auto; height: 16px; z-index: 9 }
 /* One viewport for a conversation or shell, with its own scroll area. */
 .detail {
   position: fixed; inset: var(--visible-top,0) 0 auto; height: min(var(--visible-height,100dvh),100dvh);
   display: grid; grid-template-rows: auto minmax(0,1fr) auto; grid-template-columns: minmax(0,1fr);
   width: min(100%,880px); margin: auto; background: var(--bg); overflow: hidden;
 }
+/* Sticky only for the iPhone, which takes the colour behind the time from a fixed or sticky element. */
 .detail-head {
+  position: sticky; top: 0; z-index: 1;
   display: grid; grid-template-columns: 54px minmax(0,1fr) 54px; padding: calc(9px + var(--safe-top)) 13px 9px; border-bottom: 1px solid var(--edge);
   align-items: center; background: var(--card);
 }
@@ -315,7 +327,74 @@ nav [aria-current] svg { fill: var(--selected) }
 .composer button { flex: none; min-height: 42px; padding: 0 6px; color: var(--accent); font-size: 14px }
 .composer .add { width: 34px; padding: 0; margin-left: -8px; background: none; border: none; color: var(--muted) }
 .composer .primary { width: 42px; border-radius: 12px; color: white; background: #3569fa }
-.center { flex: 1; min-height: 0; overflow-y: auto; display: grid; place-items: center; padding: calc(24px + var(--safe-top)) 24px calc(24px + var(--safe-bottom)); background: radial-gradient(ellipse at 50% 22%,var(--selected),transparent 54%) }
+/* Voice stays inside the current AI terminal. The keyboard can shrink the stage. */
+.reply .voice-shortcut { background: var(--selected); color: var(--accent); flex: 0 0 50px; height: 50px; border-radius: 15px }
+.composer .voice-shortcut { width: 40px; padding: 0 }
+.voice {
+  position: fixed; inset: var(--visible-top,0) 0 auto; margin: 0 auto; padding: 0; border: 0;
+  width: min(100%,680px); max-width: 100%; height: min(var(--visible-height,100dvh),100dvh); max-height: none;
+  color: var(--ink); background: var(--bg); overflow: hidden; overscroll-behavior: contain;
+}
+.voice[open] { display: grid; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto }
+.voice::backdrop { background: #10131dde }
+.voice .detail-head { padding-inline: max(var(--gutter),env(safe-area-inset-left)) max(var(--gutter),env(safe-area-inset-right)) }
+.voice-stage {
+  display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px var(--gutter); text-align: center;
+  background: radial-gradient(ellipse at 50% 32%,var(--glow),transparent 68%); overflow-y: auto; overscroll-behavior: contain;
+}
+.voice-stage > * { flex: none; max-width: 100% }
+.voice-stage > :first-child { margin-top: auto }
+.voice-stage::after { content: ''; margin-bottom: auto }
+.voice-stage .muted { font-size: 15px; max-width: 32ch }
+.voice-stage h2 { font-size: 25px; letter-spacing: -.9px }
+.voice-figure { width: clamp(74px,16dvh,144px); filter: drop-shadow(0 12px 15px #4640ac21) }
+.voice-figure .ghost { aspect-ratio: 1 }
+.voice-stage:has(.voice-answer:not([hidden])) .voice-figure { width: 72px }
+.waveform { display: flex; align-items: center; height: 34px; gap: 5px; color: var(--accent) }
+.waveform i { background: currentColor; height: 5px; width: 5px; border-radius: 4px }
+.waveform i:nth-child(even) { height: 12px; animation-delay: -.25s }
+.waveform i:nth-child(3n) { height: 18px; animation-delay: -.4s }
+.waveform i:nth-child(5) { height: 24px; animation-delay: -.55s }
+.voice:is([data-phase=listening],[data-phase=speaking]) .waveform i { animation-name: talk; animation-iteration-count: infinite; animation-duration: .72s }
+.voice[data-phase=listening] .waveform { color: var(--good) }
+@keyframes talk { 0%,100% { transform: scaleY(.45) } 45% { transform: scaleY(1.5) } }
+.voice-question, .voice-answer { white-space: pre-wrap; text-align: start; font-size: 16px; line-height: 1.5; padding: 12px 16px }
+.voice-question { align-self: end; background: var(--selected); border-radius: 20px 6px 20px 20px; max-width: 90% }
+.voice-answer { align-self: start; background: var(--card); border-radius: 6px 20px 20px; border: 1px solid var(--edge) }
+.voice-dock {
+  display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; padding: 12px var(--gutter) calc(16px + var(--safe-bottom));
+  background: var(--card); border-top: 1px solid var(--edge); max-height: min(65dvh,calc(var(--visible-height,100dvh) - 72px)); overflow-y: auto;
+}
+.voice-dock textarea { resize: none; line-height: 1.4 }
+.voice-dock > small { text-align: center; font-size: 12px; text-wrap: pretty }
+.voice-settings, .voice-buttons { display: flex; gap: 10px; justify-content: space-between; align-items: center; flex-wrap: wrap }
+.voice-settings { row-gap: 0 }
+.voice-settings label { min-height: 40px; gap: 6px; cursor: pointer; font-size: 14px; font-weight: 580 }
+.voice-settings input { margin: 0; accent-color: var(--accent); width: 18px; height: 18px; padding: 0 }
+.voice-settings select { flex: 1 0 100%; padding-block: 8px }
+.voice-buttons button { flex: 1; height: 54px; border-radius: 18px; font-size: 16px }
+.voice-buttons .second { background: var(--selected); color: var(--accent); padding-inline: 5px }
+.voice:is([data-phase=listening],[data-phase=speaking]) .second { background: var(--ink); color: var(--card) }
+@media (max-width: 355px) { .voice-settings label { font-size: 12px } .composer .voice-shortcut { width: 34px } }
+@media (max-height: 690px) {
+  .voice-stage { padding-block: 10px; gap: 5px }
+  .voice-figure { width: 56px }
+  .waveform { display: none }
+  .voice-stage h2 { font-size: 21px }
+  .voice-stage .muted { font-size: 13px }
+  .voice-dock { gap: 6px }
+  .voice-dock textarea { height: 54px }
+}
+@media (max-height: 560px) {
+  .voice-figure, .waveform { display: none }
+  .voice-stage { padding-block: 10px; gap: 6px }
+  .voice-dock { gap: 5px; padding-block: 5px; max-height: 56dvh }
+}
+/* The glow has one colour along its top, which the strip behind the time has too. The iPhone takes it from background-color. */
+.center {
+  flex: 1; min-height: 0; overflow-y: auto; display: grid; place-items: center; padding: calc(24px + var(--safe-top)) 24px calc(24px + var(--safe-bottom));
+  position: sticky; top: 0; background: linear-gradient(var(--glow),transparent 34%), radial-gradient(ellipse at 50% 22%,var(--selected),transparent 54%), linear-gradient(var(--bg),var(--bg)) var(--glow);
+}
 .welcome { width: min(100%,360px); text-align: center; display: grid; grid-template-columns: minmax(0,1fr); gap: 16px }
 .welcome img { width: 84px; height: 84px; justify-self: center; margin-bottom: 10px; filter: drop-shadow(0 8px 14px #385dcd22) }
 .welcome p { color: var(--muted); font-size: 16px; line-height: 1.5; padding: 0 10px }

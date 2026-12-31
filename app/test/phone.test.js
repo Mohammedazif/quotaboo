@@ -20,7 +20,7 @@ const until = async look => { for (let n = 0; n < 200; n++) { const r = look(); 
 
 const cert = path.join(root, 'cert.pem'), key = path.join(root, 'key.pem');
 function wifi(more = {}) {
-  return { here: true, addresses() { return this.here ? [{ ip: HOST, name: 'wlan0', usual: true }] : [{ ip: '10.9.9.9', name: 'wlan0', usual: true }]; }, address: ip => ip || HOST, paths: () => ({ cert, key }),
+  return { here: true, addresses() { return this.here ? [{ ip: HOST, name: 'wlan0', usual: true }] : [{ ip: '10.9.9.9', name: 'wlan0', usual: true }]; }, async pick(ip) { return this.here ? { ip: ip || HOST } : { ip: '10.9.9.9' }; }, paths: () => ({ cert, key }),
     prepare() {
       if (!fs.existsSync(cert)) {
         put(path.join(root, 'openssl.cnf'), '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=Test laptop\n[ext]\nsubjectAltName=IP:127.0.0.1,IP:127.0.0.2\n');
@@ -155,10 +155,11 @@ test('phone: without its network it waits, and goes on by itself', { skip: noOpe
   t.after(() => phone.stop());
   phone.act({ do: 'start' });
   await until(() => phone.state().on);
-  Object.assign(card, { addresses: () => [], address() { throw new Error('none'); } });
+  Object.assign(card, { addresses: () => [], pick: async () => ({ all: [] }) });
   phone.look();
+  await until(() => phone.state().problem);
   assert.deepStrictEqual([phone.on(), phone.state().on, phone.state().problem.waiting], [true, false, true]);
-  Object.assign(card, { addresses: () => [{ ip: HOST, name: 'wlan0', usual: true }], address: () => HOST });
+  Object.assign(card, { addresses: () => [{ ip: HOST, name: 'wlan0', usual: true }], pick: async () => ({ ip: HOST }) });
   phone.act({ do: 'start' }); // or five seconds later by itself
   await until(() => phone.state().on);
   assert.strictEqual(phone.state().problem, null);
@@ -167,19 +168,23 @@ test('phone: without its network it waits, and goes on by itself', { skip: noOpe
 test('phone: what stops it is said in words, with what to do', { skip: noOpenssl }, async t => {
   const missing = await begin({ wifi: wifi({ prepare() { throw Object.assign(new Error('no'), { missing: 'mkcert' }); } }) });
   missing.phone.act({ do: 'start' });
+  await until(() => missing.phone.state().problem);
   assert.match(missing.phone.state().problem.command, /mkcert/);
   assert.strictEqual(missing.phone.on(), false);
 
   const both = [{ ip: '192.168.1.5', name: 'wlan0' }, { ip: '10.0.0.2', name: 'eth0' }];
-  const several = await begin({ wifi: wifi({ addresses: () => both, address(ip) { if (!ip) throw new Error('several'); return ip; }, prepare() { throw new Error('chosen'); } }) });
+  const several = await begin({ wifi: wifi({ addresses: () => both, pick: async ip => (ip ? { ip } : { all: both }), prepare() { throw new Error('chosen'); } }) });
   several.phone.act({ do: 'start' });
+  await until(() => several.phone.state().problem);
   assert.deepStrictEqual(several.phone.state().problem.choose, both);
   several.phone.act({ do: 'start', ip: '10.0.0.2' });
+  await until(() => several.phone.state().problem);
   assert.match(several.phone.state().problem.text, /chosen/);
 
-  const none = await begin({ wifi: wifi({ addresses: () => [], address() { throw new Error('none'); } }) });
+  const none = await begin({ wifi: wifi({ addresses: () => [], pick: async () => ({ all: [] }) }) });
   t.after(() => none.phone.stop());
   none.phone.act({ do: 'start' });
+  await until(() => none.phone.state().problem);
   assert.match(none.phone.state().problem.text, /home network/);
 
   const busy = await begin();
@@ -437,8 +442,9 @@ test('phone: with Tailscale it stays on in another network, and only that way', 
   phone.act({ do: 'start' }); // "Turn on here"
   await until(() => phone.state().both);
   assert.deepStrictEqual(JSON.parse(seen.kept.phoneNetworks), ['home', 'cafe']);
-  Object.assign(card, { addresses: () => [], address() { throw new Error('none'); } }); // only a mobile network
+  Object.assign(card, { addresses: () => [], pick: async () => ({ all: [] }) }); // only a mobile network
   phone.look();
+  await until(() => phone.state().problem);
   assert.deepStrictEqual([phone.state().on, phone.state().problem.waiting], [true, true]);
   assert.strictEqual((await call('state', {}, cookie, AWAY)).status, 200);
 });
@@ -457,14 +463,15 @@ test('phone: a problem with one way leaves the other one on', { skip: noSecond }
   assert.match(one.phone.state().away.problem, /already in use/);
 
   const both = [{ ip: '192.168.1.5', name: 'wlan0' }, { ip: '10.0.0.2', name: 'eth0' }];
-  const two = await begin({ kept, wifi: withTailscale({ addresses: () => both, address(ip) { if (!ip) throw new Error('several'); return ip; } }) });
+  const two = await begin({ kept, wifi: withTailscale({ addresses: () => both, pick: async () => ({ all: both }) }) });
   t.after(() => two.phone.stop());
   two.phone.act({ do: 'start' });
-  await until(() => two.phone.state().on);
+  await until(() => two.phone.state().on && two.phone.state().problem);
   assert.deepStrictEqual([two.phone.state().way, two.phone.state().problem.choose], ['away', both]);
 
   const none = await begin({ kept, wifi: withTailscale({ prepare() { throw Object.assign(new Error('no'), { missing: 'mkcert' }); } }) });
   none.phone.act({ do: 'start' });
+  await until(() => none.phone.state().problem);
   assert.deepStrictEqual([none.phone.on(), Boolean(none.phone.state().problem.command)], [false, true]);
 });
 
@@ -564,8 +571,10 @@ test('phone: another computer is added with the same number on both, and its ale
   office.phone.act({ do: 'control', id: waiting });
   const [one] = await until(() => { const { list } = main.phone.state().others; return list[0]?.name === 'office' && list; }); // what it calls itself
   assert.deepStrictEqual([one.on, one.gone, one.control], [true, false, true]);
-  // There it is in the list, but not counted as a phone.
-  assert.deepStrictEqual([office.phone.phones(), office.phone.state().step, office.phone.state().phones.map(d => d.computer)], [0, 'done', [true]]);
+  // There it is among the computers, not the phones.
+  const computers = b => b.phone.state().others.list.map(c => [c.name, Boolean(c.id), c.here?.control]);
+  assert.deepStrictEqual([office.phone.phones(), office.phone.state().step, office.phone.state().phones, computers(office).map(c => c.slice(1))], [0, 'done', [], [[false, true]]]);
+  assert.deepStrictEqual(computers(main), [['office', true, undefined]]);
   assert.ok(!JSON.stringify(main.phone.state()).includes(JSON.parse(main.seen.kept.computers)[0].key)); // never in the window
 
   // A phone that isn't looking gets the alerts of both, with the name of the other computer.
@@ -597,6 +606,75 @@ test('phone: another computer is added with the same number on both, and its ale
   await until(() => next.phone.state().on);
   assert.deepStrictEqual(next.phone.state().others.list.map(c => c.id), [one.id]);
   next.phone.act({ do: 'drop', id: one.id });
-  await until(() => !office.phone.state().phones.length);
+  await until(() => !office.phone.state().others.list.length);
   assert.deepStrictEqual(next.phone.state().others.list, []);
+});
+
+test('phone: one that comes another way is the same phone, when you say so', { skip: noOpenssl }, async t => {
+  const { phone, seen, call } = await begin({ kept: { phoneTrusted: 'true' } });
+  t.after(() => phone.stop());
+  phone.act({ do: 'start' });
+  await until(() => phone.state().on);
+  const ask = async () => { const r = await call('ask'); return { id: r.body.waiting, cookie: r.cookie }; };
+  const first = await ask();
+  assert.deepStrictEqual(phone.state().question.like, []);
+  phone.act({ do: 'control', id: first.id });
+  phone.act({ do: 'access', id: first.id, role: 'view' }); // so the next one can't be taken for its icon by itself
+  const second = await ask();
+  assert.deepStrictEqual(phone.state().question.like, [{ id: first.id, name: 'Browser', control: false }]);
+  phone.act({ do: 'same', id: second.id, as: 'nobody' });
+  assert.strictEqual(phone.state().waiting, second.id);
+  phone.act({ do: 'same', id: second.id, as: first.id });
+  assert.deepStrictEqual([phone.phones(), phone.state().waiting, phone.state().twins], [1, null, null]);
+  assert.deepStrictEqual((await call('state', {}, second.cookie)).body.control, false);
+  assert.strictEqual((await call('state', {}, first.cookie)).status, 200);
+
+  // Allowed as another one. It asks once, until you answer.
+  const third = await ask();
+  phone.act({ do: 'control', id: third.id });
+  assert.deepStrictEqual(phone.state().twins, [first.id, third.id]);
+  phone.act({ do: 'apart', id: first.id, other: third.id });
+  assert.deepStrictEqual([phone.state().twins, phone.phones(), JSON.parse(seen.kept.phonesApart)], [null, 2, [`${first.id},${third.id}`]]);
+  phone.act({ do: 'combine', id: first.id, other: third.id });
+  assert.deepStrictEqual([phone.phones(), (await call('state', {}, third.cookie)).body.control], [1, false]);
+  phone.act({ do: 'remove', id: first.id });
+  for (const { cookie } of [first, second, third]) assert.strictEqual((await call('state', {}, cookie)).status, 401);
+});
+
+test('phone: another network can be picked while it is on, and one that is gone is found anew', { skip: noSecond }, async t => {
+  const both = [{ ip: HOST, name: 'wlan0' }, { ip: AWAY, name: 'eth0' }];
+  let now = both;
+  const { phone } = await begin({ kept: { phoneTrusted: 'true' }, wifi: wifi({ addresses: () => now, pick: async ip => ({ ip: now.some(a => a.ip === ip) ? ip : now[0].ip }) }) });
+  t.after(() => phone.stop());
+  phone.act({ do: 'start' });
+  await until(() => phone.state().on);
+  assert.deepStrictEqual(phone.state().networks, both);
+  phone.act({ do: 'start', ip: AWAY });
+  await until(() => phone.state().on && phone.state().addresses[0].at.startsWith(AWAY));
+  now = both.slice(0, 1);
+  phone.look();
+  await until(() => phone.state().on && phone.state().addresses[0].at.startsWith(HOST));
+  assert.strictEqual(phone.state().problem, null);
+});
+
+test('phone: two computers that use each other are one line each', { skip: noOpenssl }, async t => {
+  const named = host => ({ locked: () => false, state: async () => ({ host, tools: [], sessions: [], alerts: [] }), action: async () => ({}) });
+  const name = require('os').hostname(); // both are this computer here
+  const [a, b] = [await begin({ createRemote: () => named(name) }), await begin({ createRemote: () => named(name) })];
+  t.after(() => { a.phone.stop(); b.phone.stop(); });
+  for (const { phone } of [a, b]) phone.act({ do: 'start' });
+  await until(() => [a, b].every(x => x.phone.state().on));
+  for (const [one, two] of [[a, b], [b, a]]) {
+    one.phone.act({ do: 'join', at: `${HOST}:${two.port}` });
+    const id = await until(() => two.phone.state().waiting);
+    await until(() => one.phone.state().others.joining?.number);
+    one.phone.act({ do: 'agree' });
+    two.phone.act({ do: 'control', id });
+    await until(() => one.phone.state().others.list.some(c => c.id && c.on));
+  }
+  for (const { phone } of [a, b]) assert.deepStrictEqual([phone.phones(), phone.state().others.list.map(c => [c.name, Boolean(c.id), c.here?.control])], [0, [[name, true, true]]]);
+  const [{ id, here }] = a.phone.state().others.list;
+  a.phone.act({ do: 'drop', id, device: here.id });
+  assert.deepStrictEqual(a.phone.state().others.list, []);
+  await until(() => !b.phone.state().others.list[0]?.here); // gone there as well
 });

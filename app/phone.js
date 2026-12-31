@@ -12,7 +12,7 @@ const { computers, welcome, split } = require('./web/computers.js');
 const { handler } = require('./web/handler.js');
 const { pairing, nicknameProblem } = require('./web/pairing.js');
 const push = require('./web/push.js');
-const { fair } = require('./web/wifi.js');
+const { fair, isTailscale } = require('./web/wifi.js');
 
 const PORT = 4390; // the next two are for the setup of a new phone
 const SETUP = 20 * 60e3; // how long a new phone can get the certificate
@@ -251,18 +251,18 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
   }
   function startHome() {
     if (doors.home || !wanted || checking || problem?.again) return;
-    if (!wifi.network) { openHome(); return; }
-    let at;
-    try { at = wifi.address(choice || undefined); } catch { openHome(); return; /* it says what is wrong */ }
     checking = true;
-    wifi.network(at).catch(() => null).then(id => {
+    const picked = choice;
+    wifi.pick(choice || undefined).catch(() => ({ all: [] })).then(async at => ({ at, id: at.ip && wifi.network ? await wifi.network(at.ip).catch(() => null) : null })).then(({ at, id }) => {
       checking = false;
       if (doors.home || !wanted) return;
+      if (choice !== picked) { startHome(); return; } // you picked another one meanwhile
+      if (!at.ip || !wifi.network) { openHome(at); return; } // it says what is wrong
       if (agreed || !store.get('phoneNetworks')) { if (id) store.set('phoneNetworks', [...new Set([...(store.get('phoneNetworks') || []), id])].slice(-20)); }
       else if (!allowedHere(id)) { pause(); return; }
       agreed = false;
       misses = id ? 0 : -1; // -1: it can't be told apart here, and you turned it on all the same
-      openHome();
+      openHome(at);
     });
   }
   // Tailscale's network is private wherever this computer is, so no other network pauses it. You turn it on for one address of
@@ -286,12 +286,10 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
       pause();
     });
   }
-  function openHome() {
-    let all = [], host;
-    try { host = wifi.address(choice || undefined); } catch { try { all = wifi.addresses(); } catch { /* it says so itself */ } }
-    if (host) unlock('home', host, fail);
+  function openHome({ ip, all = [] }) {
+    if (ip) unlock('home', ip, fail);
     else if (!all.length) { problem = { waiting: true, text: 'This computer isn\'t on a home network. Phone goes on by itself once it is.' }; changed(); }
-    else { choice = null; fail({ text: 'This computer has several networks. Choose the one your phone is on.', choose: all.map(a => ({ ip: a.ip, name: a.name })) }); }
+    else fail({ text: 'This computer has several networks. Choose the one your phone is on.', choose: all.map(a => ({ ip: a.ip, name: a.name })) });
   }
   function unlock(which, host, failed) {
     const all = wifi.paths(), files = which === 'away' ? all.away : all;
@@ -355,9 +353,20 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     start();
   }
 
+  const entry = d => ({ id: d.id, name: d.name, control: d.control, away: isTailscale(d.from), active: Date.now() - d.seen < 20000, seen: Math.floor(d.seen / 60000) * 60000 });
+  const cards = () => { try { return wifi.addresses().map(({ ip, name }) => ({ ip, name })); } catch { return []; } };
+  // Each computer once. This one can use it, or it can use this one, or both. here: what it may do here. They are two
+  // permissions, and only shown together when its address and its name both fit.
+  function list(devices) {
+    const left = devices.filter(d => d.computer);
+    return [...others.list().map(({ id, name, own, hosts, on: there, gone, control }) => {
+      const at = left.findIndex(d => d.own === own && (!d.from || hosts.some(h => split(h).host === d.from)));
+      return { id, name, on: there, gone, control, here: at < 0 ? null : entry(left.splice(at, 1)[0]) };
+    }), ...left.map(d => ({ id: null, name: d.name, here: entry(d) }))];
+  }
   const allow = (id, role) => { if (pair?.approve(String(id), role)) { step = 'done'; invite = null; } };
   const actions = {
-    start: ({ ip }) => { if (typeof ip === 'string') { choice = ip; store.set('phoneAddress', ip); } store.set('phoneOn', true); agreed = true; begin(); },
+    start: ({ ip }) => { if (typeof ip === 'string') { choice = ip; store.set('phoneAddress', ip); if (doors.home && doors.home.host !== ip) shut('home'); } store.set('phoneOn', true); agreed = true; begin(); },
     stop: () => { wanted = false; store.set('phoneOn', false); stop(); problem = awayProblem = null; },
     prepare: () => { if (running()) { step = 'prepare'; invite = null; openSetup(); } },
     connect: ({ to }) => { if (running()) { if (Object.hasOwn(doors, to)) way = to; if (doors.home?.ready) problem = null; closeSetup(); step = 'connect'; invite = null; newInvite(); } },
@@ -376,6 +385,9 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     done: () => { if (pair?.devices().length) { closeSetup(); step = 'done'; invite = null; } },
     control: ({ id }) => allow(id, 'control'),
     view: ({ id }) => allow(id, 'view'),
+    same: ({ id, as }) => { if (pair?.same(String(id), String(as))) { step = 'done'; invite = null; } }, // the phone that asks was allowed before
+    combine: ({ id, other }) => pair?.combine(String(id), String(other)),
+    apart: ({ id, other }) => store.set('phonesApart', [...(store.get('phonesApart') || []), [id, other].join()].slice(-50)),
     access: ({ id, role }) => pair?.access(String(id), role),
     rename: async ({ id }) => {
       const current = pair;
@@ -396,7 +408,7 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     },
     agree: () => others.agree(),
     leave: () => others.leave(),
-    drop: ({ id }) => others.remove(String(id)),
+    drop: ({ id, device }) => { if (id) others.remove(String(id)); if (device) pair?.revoke(String(device)); }, // in both directions
     call: async ({ id }) => {
       const c = others.list().find(c => c.id === id);
       if (!c || !ask) return;
@@ -432,7 +444,7 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     state() {
       const on = running();
       const waiting = on ? pair.pending() : null;
-      const card = tailscale(), agreedTo = store.get('phoneAway') || null;
+      const card = tailscale(), agreedTo = store.get('phoneAway') || null, devices = on ? pair.devices() : [];
       return {
         wanted, on, starting: !on && Boolean(doors.home || doors.away), step, origin: door()?.origin || '', waiting,
         // While phones with Tailscale can connect, the rest is only about the ones on the home network.
@@ -442,9 +454,11 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
         invite: on && step === 'connect' && !waiting && invite ? { qr: invite.qr, pin: invite.pin, until: invite.until } : null,
         opening: Boolean(setup?.trusted), // the phone goes on by itself
         setup: on && step === 'prepare' && setup ? { qr: setup.qr, url: setup.url, fingerprint: setup.door.certificate.fingerprint, name: setup.door.certificate.name, kind: setup.kind, seen: setup.seen, loaded: setup.loaded, refused: setup.refused } : null,
-        phones: on ? pair.devices().map(d => ({ id: d.id, name: d.name, computer: d.computer, control: d.control, active: Date.now() - d.seen < 20000, seen: Math.floor(d.seen / 60000) * 60000 })) : [],
-        others: { list: others.list().map(({ id, name, on: there, gone, control }) => ({ id, name, on: there, gone, control })), joining: others.joining(), looking: others.looking() },
+        phones: on ? devices.filter(d => !d.computer).map(entry) : [],
+        twins: on && pair.twins(store.get('phonesApart') || []) || null, // two entries that can be one phone
+        others: { list: list(devices), joining: others.joining(), looking: others.looking() },
         addresses: opened().map(d => ({ at: named(d.host), away: d.which === 'away' })),
+        networks: doors.home?.ready ? cards() : [], // to pick another one
         terminals: shared?.available ?? findBin(MUX) ? { open: open.map(({ id, program, folder }) => ({ id, program, folder })) } : { no: `To use terminals on the phone, install ${MUX}. Then turn Phone off and on.`, command: install('tmux', 'tmux', 'marlocarlo.psmux') },
       };
     },

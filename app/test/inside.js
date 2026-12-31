@@ -140,7 +140,7 @@ async function run() {
   // Phone access, from the button to a phone that is connected. The network and the certificate are made up.
   const wifi = require('../web/wifi.js');
   const pem = [path.join(home, 'phone.pem'), path.join(home, 'phone-key.pem')];
-  Object.assign(wifi, { addresses: () => [{ ip: '127.0.0.1', name: 'wlan0', usual: true }], address: () => '127.0.0.1', tailscale: () => null, paths: () => ({ cert: pem[0], key: pem[1], away: { cert: pem[0], key: pem[1] } }), prepare() { throw Object.assign(new Error('missing'), { missing: 'mkcert' }); } });
+  Object.assign(wifi, { addresses: () => [{ ip: '127.0.0.1', name: 'wlan0', usual: true }], pick: async () => ({ ip: '127.0.0.1' }), tailscale: () => null, paths: () => ({ cert: pem[0], key: pem[1], away: { cert: pem[0], key: pem[1] } }), prepare() { throw Object.assign(new Error('missing'), { missing: 'mkcert' }); } });
   await until('the Phone button', () => inPage(w, "(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent === 'Phone'); if (b) b.click(); return Boolean(b); })()"));
   // It lies over the dashboard, in the same window.
   const over = () => w.contentView.children.find(v => v.webContents && v.webContents !== w.webContents);

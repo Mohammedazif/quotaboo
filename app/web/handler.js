@@ -4,11 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { fail } = require('./pairing.js');
 const { valid } = require('./push.js');
+const { whisper, limit } = require('./whisper.js');
 
 const assets = new Map(Object.entries({
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
   '/ghost.js': ['ghost.js', 'text/javascript; charset=utf-8'],
+  '/voice.js': ['voice.js', 'text/javascript; charset=utf-8'],
+  '/recorder.js': ['recorder.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/fonts/DMSans-Latin.woff2': ['fonts/DMSans-Latin.woff2', 'font/woff2'],
@@ -30,18 +33,19 @@ const assets = new Map(Object.entries({
 const basic = {
   'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Resource-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff',
-  'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()',
+  'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=()',
 };
 const policy = check => "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src 'self'" + (check ? ' ' + check : '') + "; img-src 'self'; style-src 'self'; font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const nameOf = agent => /iPhone|iPod/.test(agent) ? 'iPhone' : /iPad/.test(agent) ? 'iPad' : /Android/.test(agent) ? 'Android phone' : /Macintosh/.test(agent) ? 'Mac or iPad' : 'Browser';
 const MOST = 25e6; // bytes of one file from a phone
-async function bytesOf(req) {
+async function bytesOf(req, max = MOST) {
+  const tooBig = () => fail(413, max === MOST ? 'This file is over 25 MB.' : 'Record up to 45 seconds at a time.');
   if (req.headers['content-type'] !== 'application/octet-stream' || req.headers['x-quotaboo'] !== '1') fail(415, 'Expected an app request.');
-  if (Number(req.headers['content-length']) > MOST) fail(413, 'This file is over 25 MB.');
+  if (Number(req.headers['content-length']) > max) tooBig();
   let size = 0;
   const parts = [];
   for await (const part of req) {
-    if ((size += part.length) > MOST) fail(413, 'This file is over 25 MB.');
+    if ((size += part.length) > max) tooBig();
     parts.push(part);
   }
   if (!size) fail(400, 'This file is empty.');
@@ -65,7 +69,7 @@ async function read(req) {
 // check: an address that only answers a phone that trusts this computer's certificate. setup: starts the steps for that.
 // alerts: { key }, when phones can get alerts while they aren't looking.
 // self, computers: what this one says to another computer, and the ones it passes on to. Both from computers.js.
-function handler({ origin, remote, pair, demo = false, check = null, setup = null, alerts = null, self = null, computers = null }) {
+function handler({ origin, remote, pair, demo = false, check = null, setup = null, alerts = null, self = null, computers = null, transcribe = demo ? null : whisper() }) {
   const site = new URL(origin);
   const secure = site.protocol === 'https:';
   const name = secure ? '__Host-quota' : 'qb-local';
@@ -107,6 +111,20 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
       if (req.headers.origin !== origin || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) fail(403, 'Unexpected origin.');
       const place = !demo && req.headers['x-computer']; // another computer than this one
       if (place && !computers) fail(410, 'This computer was removed.'); // never done here instead
+      if (!demo && req.url === '/api/transcribe') {
+        const allowed = () => {
+          if (pair.auth(key, true, from).computer && place) fail(403, 'Not from another computer.');
+          if (remote.locked()) fail(423, 'Paused. Privacy mode is on.');
+        };
+        allowed();
+        if (!place && !transcribe) fail(404, 'Local transcription is off on this computer.');
+        const pcm = await bytesOf(req, limit);
+        if (pcm.length % 2) fail(400, 'Invalid recording.');
+        allowed();
+        const text = place ? (await computers.pass(place, 'transcribe', pcm)).text : await transcribe(pcm);
+        allowed();
+        return send(200, { text: String(text || '') });
+      }
       if (!demo && req.url === '/api/file') {
         const allowed = () => { if (pair.auth(key, true).computer && place) fail(403, 'Not from another computer.'); if (!place && remote.locked()) fail(423, 'Paused. Privacy mode is on.'); };
         allowed(); // before anything is read
@@ -143,16 +161,27 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
       if (!demo && route === 'state' && pair.waiting(key)) return send(200, { waiting: pair.waiting(key) });
       const auth = control => demo ? { control: true } : pair.auth(key, control, from);
       const one = demo ? {} : auth(false);
-      if (one.computer && (place || ['home', 'alerts', 'setup'].includes(route))) fail(403, 'Not from another computer.');
+      if (one.computer && (place || ['home', 'alerts', 'setup', 'computers'].includes(route))) fail(403, 'Not from another computer.');
       if (one.computer && self && route === 'about') return send(200, self.about());
       // Every computer, this one first. The phone names the one it means with each request.
       const list = async (control, mine) => {
-        if (!computers?.list().length) return {};
+        const add = computers && control ? { add: true } : {}; // this phone can add one
+        if (!computers?.list().length) return add;
         const now = mine || await remote.state(false);
         const latest = (now.alerts || []).filter(a => !a.muted).sort((a, b) => b.at - a.at)[0];
-        return { computers: [{ id: '', name: remote.name || now.host || 'This computer', on: true, control, needs: Boolean(now.sessions?.some(s => s.waiting)), latest: latest ? { at: latest.at, title: latest.title, body: latest.body } : null },
-          ...computers.list().map(c => ({ ...c, control: c.control && control }))] };
+        return { ...add, computers: [{ id: '', name: remote.name || now.host || 'This computer', on: true, control, needs: Boolean(now.sessions?.some(s => s.waiting)), latest: latest ? { at: latest.at, title: latest.title, body: latest.body } : null },
+          ...computers.list().map(({ own, hosts, ...c }) => ({ ...c, control: c.control && control }))] };
       };
+      // Adding another computer. That one still asks whoever sits there.
+      if (!demo && route === 'computers' && computers) {
+        auth(true);
+        if (remote.locked()) fail(423, 'Paused. Privacy mode is on.');
+        if (body.do === 'find') { computers.leave(); computers.search(); } // goes on while the phone asks again
+        else if (body.do === 'join') computers.join(String(body.at || '').slice(0, 40));
+        else if (body.do === 'agree') computers.agree();
+        else if (body.do === 'leave') computers.leave();
+        return send(200, { joining: computers.joining(), looking: computers.looking(), there: computers.list().filter(c => !c.gone).map(({ id, name }) => ({ id, name })) });
+      }
       if (place && route !== 'home' && route !== 'alerts' && route !== 'setup') {
         if (route !== 'state') auth(true);
         const { control } = one;
@@ -171,7 +200,7 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         const state = await remote.state(control);
         auth(false);
         if (!state.locked && remote.locked()) return send(200, { locked: true, control, demo, ...said, ...(one.computer ? {} : await list(control, { locked: true })) });
-        return send(200, { ...state, control, demo, ...said, ...(demo || one.computer ? {} : await list(control, state)), ...(check ? { check } : {}), ...(alerts ? { alertKey: alerts.key } : {}) });
+        return send(200, { ...state, control, demo, ...said, ...(transcribe && control && !state.locked ? { whisper: true } : {}), ...(demo || one.computer ? {} : await list(control, state)), ...(check ? { check } : {}), ...(alerts ? { alertKey: alerts.key } : {}) });
       }
       if (!demo && route === 'alerts' && alerts) {
         auth(false);

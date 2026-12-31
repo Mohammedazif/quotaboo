@@ -61,6 +61,9 @@ const icons = {
   scan: 'M4 8V5.5Q4 4 5.5 4H8M16 4H18.5Q20 4 20 5.5V8M20 16V18.5Q20 20 18.5 20H16M8 20H5.5Q4 20 4 18.5V16M8 8H11V11H8ZM13.5 13.5H16V16H13.5Z',
   plus: 'M12 5V19M5 12H19',
   read: 'M6 3H15L19 7V21H6Q5 21 5 20V4Q5 3 6 3ZM9 9H13M9 13H15M9 17H15',
+  mic: 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6',
+  speaker: 'M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 6Q25 12 19 18',
+  stop: 'M6 5H18Q19 5 19 6V18Q19 19 18 19H6Q5 19 5 18V6Q5 5 6 5Z',
   search: 'M17.5 10.5a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM16 16 21 21',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7V12L15 14',
   refresh: 'M20 9A8.5 8.5 0 1 0 20 15M20 4V9H15',
@@ -113,21 +116,33 @@ try {
   const saved = localStorage.getItem('quotaboo-theme');
   if (schemes.includes(saved)) scheme = saved;
 } catch { /* Browser storage is optional. */ }
-function appearance() {
+let shown; // the colour that the strip behind the time should have now
+function appearance(again) {
   const dark = scheme === 'Dark' || (scheme === 'System' && systemDark.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  const color = pane || chat ? (dark ? '#1c1e24' : '#ffffff') : (dark ? '#101114' : '#f5f6fa');
+  const [light, night] = root.querySelector('.center') ? ['#eef2fd', '#1c273f'] : root.querySelector('.detail') ? ['#ffffff', '#1c1e24'] : ['#f5f6fa', '#101114'];
+  const color = dark ? night : light;
   // New elements, because the iPhone tries both looks while the app is closed and may keep the wrong colour behind the time.
   for (const m of document.querySelectorAll('meta[name=theme-color]')) {
-    const again = m.cloneNode();
-    again.content = color;
-    m.replaceWith(again);
+    const copy = m.cloneNode();
+    copy.content = color;
+    m.replaceWith(copy);
   }
+  if (color === shown && again !== true) return;
+  shown = color;
+  // Since iOS 26 the iPhone takes that colour from what lies at the top of the page, and looks again only when something
+  // appears or goes there. So something does, in the same colour. An open sheet covers all else, so it goes in there.
+  const strip = el('div', 'strip');
+  strip.style.background = color;
+  (sheet || document.body).append(strip);
+  requestAnimationFrame(() => requestAnimationFrame(() => strip.remove()));
 }
-systemDark.addEventListener('change', appearance);
+systemDark.addEventListener('change', () => appearance());
+new MutationObserver(() => appearance()).observe(root, { childList: true }); // another page may have another colour at its top
 appearance();
 function dismiss() {
   if (!sheet) return;
+  sheet.ended?.();
   sheet.close();
   sheet.remove();
   sheet = null;
@@ -196,16 +211,77 @@ function aiSwitches() {
   });
   return [row(el('h3', '', 'AIs'), small(data.control ? 'Same as on your computer' : 'Change these on your computer')), div('ais', ...rows)];
 }
+// Another computer in the same app. The main one looks for it and asks it. You compare the number on both screens, and allow
+// it over there.
+async function addComputer() {
+  const box = div('adding');
+  showSheet('Add a computer', box);
+  const mine = sheet, before = new Set(all.filter(c => !c.gone).map(c => c.id));
+  let now = {}, drawn = '', typing = false;
+  const show = r => {
+    if (sheet !== mine) return;
+    now = r;
+    const fresh = r.there.find(c => !before.has(c.id));
+    if (fresh) { now = {}; dismiss(); toast(fresh.name + ' was added. Tap ' + (nameOf(place) || data?.host || 'the name') + ' at the top to switch.'); schedule(0); return; }
+    const { joining: j, looking: l } = r;
+    if (j) typing = false;
+    const same = typing ? 'typing' : JSON.stringify([j, l]);
+    if (same === drawn) return;
+    drawn = same;
+    const wait = s => el('p', 'muted busy', s);
+    if (typing) {
+      const input = Object.assign(el('input'), { type: 'text', inputMode: 'decimal', placeholder: '192.168.1.20', maxLength: 21, required: true, autocomplete: 'off' });
+      input.setAttribute('aria-label', 'Address of the other computer');
+      input.oninput = () => { input.value = input.value.replace(/,/g, '.'); }; // some keyboards only have that
+      const form = el('form', '', input, Object.assign(button('Add', null, 'primary'), { type: 'submit' }));
+      form.onsubmit = e => { e.preventDefault(); ask('join', { at: input.value.trim() }); };
+      box.replaceChildren(text('Open Phone on the other computer. Its address is at the bottom of that page.'), form, link('Back', () => { typing = false; show(now); }));
+      input.focus();
+    } else if (j?.problem) box.replaceChildren(el('p', 'warn', j.problem), button('Try again', () => ask('join', { at: j.at }), 'primary'), link('Cancel', () => ask('find')));
+    else if (j && !j.number) box.replaceChildren(wait('Asking ' + (j.name || j.at) + '…'), link('Cancel', () => ask('find')));
+    else if (j) box.replaceChildren(el('p', '', j.agreed ? 'Now allow it on ' + j.name + '.' : 'Does ' + j.name + ' show this same number?'), div('panel code', j.number.slice(0, 3) + ' ' + j.number.slice(3)),
+      ...(j.agreed ? [wait('Waiting for ' + j.name + '…')] : [button('Yes, the same', () => ask('agree'), 'primary')]), link('Cancel', () => ask('find')));
+    else {
+      const found = (l?.found || []).map(f => {
+        const b = button(null, () => ask('join', { at: f.at }), 'row terminal-row computer-row');
+        b.append(div('badge', icon('computer', 24)), label(f.name || f.at, f.old ? 'Update QuotaBoo there first' : f.at), f.old ? '' : el('span', 'go', 'Add'));
+        b.disabled = f.old;
+        return b;
+      });
+      box.replaceChildren(...(found.length ? [div('panel group', ...found)] : []),
+        l?.busy ? wait('Looking on your network…') : found.length ? '' : text('None found. Open QuotaBoo on the other computer and turn on Phone there.'),
+        row(l?.busy ? '' : link('Look again', () => ask('find')), link('Type an address', () => { typing = true; show(now); })));
+    }
+  };
+  const ask = async (what, more = {}) => {
+    try { show(await api('computers', { do: what, ...more })); }
+    catch (e) { if (sheet === mine && (e.status || what !== 'look')) { if (e.status) dismiss(); failure(e); } } // a short break doesn't matter
+  };
+  // Closed by you. The other computer doesn't have to go on asking.
+  mine.ended = () => { if (!document.hidden && (now.joining || now.looking)) api('computers', { do: 'leave' }).catch(() => {}); };
+  await ask('look'); // it may be waiting for the other one still
+  if (sheet === mine && !now.joining) await ask('find');
+  while (sheet === mine) {
+    await new Promise(ok => setTimeout(ok, 1000));
+    if (sheet === mine) await ask('look');
+  }
+}
+const adder = () => {
+  if (!data.add) return [];
+  const b = button('Add a computer', addComputer, 'second');
+  b.prepend(icon('plus', 19));
+  return [b];
+};
 function settings() {
   if (all.length > 1) {
-    return showSheet('Computers', grouped(all.map(computerRow)), ...aiSwitches(), el('h3', '', 'Appearance'), themes(),
+    return showSheet('Computers', grouped(all.map(computerRow)), ...adder(), ...aiSwitches(), el('h3', '', 'Appearance'), themes(),
       button('Disconnect this phone', logout, 'danger leave wide'));
   }
   showSheet('Connection',
     div('line panel equipment', div('badge online', icon('computer', 25)),
       label(data.host, data.demo ? 'Demo · Simulated activity' : (data.control ? 'Full access' : 'Only the dashboard') + (data.generatedAt ? ' · ' + age(data.generatedAt) : '')),
       !data.demo && named(button('Disconnect', logout, 'danger leave'), 'Disconnect this phone')),
-    ...aiSwitches(), el('h3', '', 'Appearance'), themes());
+    ...adder(), ...aiSwitches(), el('h3', '', 'Appearance'), themes());
 }
 function toast(message) {
   clearTimeout(toastTimer);
@@ -219,7 +295,7 @@ const away = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(location.hostname);
 // typed can't reach another one. Pairing and alerts are always about the main one.
 let place = '', all = [];
 try { place = localStorage.getItem('quotaboo-computer') || ''; } catch { /* session only */ }
-const always = ['pair', 'ask', 'resume', 'logout', 'home', 'setup', 'alerts'];
+const always = ['pair', 'ask', 'resume', 'logout', 'home', 'setup', 'alerts', 'computers'];
 const toPlace = (at, route) => at && !always.includes(route) ? { 'X-Computer': at } : {};
 const nameOf = id => all.find(c => c.id === id)?.name;
 async function api(route, body = {}, at = place) {
@@ -553,6 +629,11 @@ async function refresh() {
     }
     const signature = Math.floor(Date.now() / 60000) + JSON.stringify(r);
     data = r;
+    if (!data.control && (pane || chat)) {
+      dismiss();
+      return go('Home');
+    }
+    sheet?.checkVoice?.();
     const last = restore;
     restore = undefined;
     if (last) page = last.page;
@@ -874,8 +955,9 @@ function conversation() {
   const go = !p && wayOf(chat);
   const reply = p ? button('Reply in terminal', () => openPane(p), 'primary') : button('Continue here', () => continueSheet(chat), 'primary');
   reply.prepend(icon('Terminals', 19));
+  const mic = p && programProvider(p.program) && iconButton('mic', 'Voice chat', () => openPane(p, false, true), 'voice-shortcut');
   return [heading, div('messages', (stats.length || chat.last) ? div('conversation-stats', chat.last && status(chat), small(stats.join(' · '))) : null, ...turns),
-    div('reply', p || go ? reply : text(data.terminal?.available ? 'Close this chat on your computer to continue it here.' : 'To reply here, open Phone on your computer. It says what to install for terminals.'))];
+    div('reply', p || go ? div('line', reply, mic) : text(data.terminal?.available ? 'Close this chat on your computer to continue it here.' : 'To reply here, open Phone on your computer. It says what to install for terminals.'))];
 }
 // How this chat can go on in a shared terminal. One that is closed on the computer just opens again.
 function wayOf(c) {
@@ -971,14 +1053,14 @@ function terminals() {
     t.available && elsewhere().length > 0 && div('block', heading('Open on your computer'), grouped(elsewhere().map(elsewhereRow)),
       text('Tap one to continue it here.'))];
 }
-function openPane(p, restoring = false) {
+function openPane(p, restoring = false, voice = false) {
   dismiss();
   if (!restoring && !pane) enterDetail();
   if (!chat && !pane) returnScroll = scroller()?.scrollTop || 0;
   pane = p;
   epoch++;
   schedule(2500);
-  render();
+  render(voice);
 }
 function switchTerminal() {
   const panes = data.terminal?.shared || [];
@@ -1120,7 +1202,7 @@ function addSheet(id, program) {
   }, 'second');
   showSheet('Add from this phone', choose, navigator.clipboard?.read && paste, text('Your computer keeps a copy for 30 days.'));
 }
-function consoleView() {
+function consoleView(startVoice) {
   const current = pane, at = place;
   const stamp = epoch;
   const screen = el('pre', '', 'Reading terminal…');
@@ -1239,6 +1321,7 @@ function consoleView() {
       displayedDepth = history;
       if (stick && depth > 400) depth = 400;
       screen.style.touchAction = mode !== 'local' && screen.scrollHeight <= screen.clientHeight + 1 ? 'pan-x pinch-zoom' : 'auto';
+      if (program !== r.program && sheet?.checkVoice) dismiss();
       if (program !== undefined && program !== r.program && input.value) {
         clear();
         toast('Another program runs now, so your text was cleared.');
@@ -1247,10 +1330,14 @@ function consoleView() {
       live.textContent = data.demo ? 'Demo' : 'Live';
       if (program !== r.program) showProgram(r.program);
       asText.hidden = !programProvider(r.program) || !about();
+      mic.hidden = !programProvider(r.program);
       program = r.program;
       enable(!sending);
+      if (startVoice && !sheet && !mic.hidden && program === current.program) mic.click();
+      startVoice = false;
     } catch (e) {
       if (epoch !== stamp) return;
+      if (sheet?.checkVoice) dismiss();
       enable(false);
       live.classList.remove('on');
       live.textContent = 'Paused';
@@ -1271,9 +1358,15 @@ function consoleView() {
       await api('input', { ...body, id: current.id, program }, at);
       if (epoch === stamp) {
         screen.scrollTop = screen.scrollHeight;
-        if (body.text && typed() === body.text) clear();
+        if (body.text && (body.voice || typed() === body.text)) clear();
+        return true;
       }
-    } catch (e) { if (epoch === stamp) failure(e); }
+    } catch (e) {
+      if (epoch === stamp) {
+        if (body.voice && sheet?.checkVoice) dismiss();
+        failure(e);
+      }
+    }
     finally {
       sending = false;
       clearTimeout(nextScreen);
@@ -1305,12 +1398,22 @@ function consoleView() {
     form.requestSubmit();
   };
   const add = iconButton('plus', 'Add a photo or file', () => addSheet(current.id, program), 'add');
+  const mic = iconButton('mic', 'Voice chat', () => {
+    if (!ready || !programProvider(program) || stamp !== epoch) return;
+    openVoice({
+      id: current.id, at, program, draft: input.value,
+      save(value) { input.value = value; grow(); enable(ready); },
+      send: (text, voice) => send({ text, voice, submit: true }),
+    });
+  }, 'voice-shortcut');
+  mic.hidden = true;
+  insert.before(mic);
   form.prepend(add);
   input.onpaste = e => {
     const files = [...e.clipboardData?.files || []];
     if (files.length && ready) { e.preventDefault(); bring(files, current.id, program); }
   };
-  controls.push(...buttons, ...more, enter, insert, submit, add);
+  controls.push(...buttons, ...more, enter, insert, submit, add, mic);
   // The same chat as text that fits this phone. A terminal can't move its tables.
   const about = () => data?.sessions.find(s => s.terminal === current.id && s.id);
   const asText = iconButton('read', 'Read as text', () => {
@@ -1423,11 +1526,10 @@ async function manualRefresh(e) {
 }
 // The page itself never moves. Only what is between the top and the tabs scrolls.
 const scroller = () => root.querySelector('.scroll');
-function render() {
-  appearance();
+function render(startVoice = false) {
   const at = scroller()?.scrollTop || 0;
   if (pane || chat) {
-    const screen = el('main', pane ? 'detail console' : 'detail conversation', ...(pane ? consoleView() : conversation()));
+    const screen = el('main', pane ? 'detail console' : 'detail conversation', ...(pane ? consoleView(startVoice === true) : conversation()));
     clean();
     root.replaceChildren(screen);
     return;
@@ -1467,7 +1569,7 @@ function render() {
 // Keep a route in memory while the app is backgrounded. Drop all rendered content,
 // drafts and search results, and check the grant and pane identity again on return.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) appearance();
+  if (!document.hidden) appearance(true);
   if (document.hidden) {
     const route = data && { page, pane: pane?.id, chat: chat?.id, tool: chat?.tool };
     forget();

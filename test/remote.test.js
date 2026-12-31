@@ -564,3 +564,32 @@ test('a file from the phone gets a safe name of its own, for its owner only, and
   assert.ok(!fs.existsSync(place) && fs.existsSync(inbox + '/My-photo-1-2.PNG'));
   await assert.rejects(createRemote({ terminal: { available: false } }).receive('a', Buffer.from('x')), /Install tmux/);
 });
+
+test('voice reads only the latest turn and sends to its linked AI, never a pending question or another chat', async () => {
+  put(config, '{}');
+  put(latest, JSON.stringify(reading));
+  const mock = stub();
+  mock.chat = 'claude:' + logId;
+  const r = createRemote({ terminal: mock.terminal });
+  const id = (await r.state(true)).terminal.shared[0].id;
+  const voice = { tool: 'claude', id: logId };
+  const path = root + '/claude/projects/project/' + logId + '.jsonl';
+  const previous = [
+    { type: 'user', message: { content: 'Again' } },
+    { type: 'assistant', message: { id: 'one', content: [{ type: 'text', text: 'Old' }] } },
+    { type: 'user', message: { content: 'Again' } },
+    { type: 'assistant', message: { id: 'two', stop_reason: 'tool_use', content: [{ type: 'text', text: 'Checking' }] } },
+  ];
+  put(path, lines(previous));
+  const last = () => r.action('chat', { ...voice, voice: true }, noCheck);
+  assert.deepEqual(await last(), { count: 2, turns: [{ ask: 'Again', reply: 'Checking' }], complete: false });
+  put(path, lines([...previous, { type: 'assistant', message: { id: 'three', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Ready' }] } }]));
+  assert.deepEqual(await last(), { count: 2, turns: [{ ask: 'Again', reply: 'Ready' }], complete: true });
+  const send = who => r.action('input', { id, text: 'Again', program: 'claude', submit: true, voice: who }, noCheck);
+  await assert.rejects(send({ ...voice, id: 'other' }), /Check the chat/);
+  assert.equal((await send(voice)).sent, true);
+  put(latest, JSON.stringify({ ...reading, sessions: [{ ...reading.sessions[0], waiting: Date.now() }] }));
+  await assert.rejects(send(voice), /Check the chat/);
+  assert.equal(mock.calls.filter(c => c.input === 'Again').length, 1);
+  put(latest, JSON.stringify(reading));
+});

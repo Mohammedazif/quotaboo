@@ -80,9 +80,8 @@ function logs(request) {
 
 async function answer() {
   const { findLog, readChat, cut } = require('./handoff.js');
-  let text = '';
-  for await (const part of process.stdin.setEncoding('utf8')) text += part;
-  const { query, tool, id } = JSON.parse(text);
+  // This is a one-request worker. Read its pipe directly, like the output below.
+  const { query, tool, id, voice } = JSON.parse(fs.readFileSync(0, 'utf8'));
   if (query) {
     const { items } = require('./search.js').search(query, null, 35);
     fs.writeFileSync(1, JSON.stringify(items.map(c => ({
@@ -91,8 +90,9 @@ async function answer() {
   } else {
     const file = findLog(tool, id);
     const chat = file && readChat(tool, file);
-    const turns = (chat?.turns || []).slice(-20).map(t => ({ ask: cut(t.ask, 5000), reply: cut(t.reply, 12000) }));
-    fs.writeFileSync(1, JSON.stringify({ turns }));
+    const all = chat?.turns || [];
+    const turns = all.slice(voice ? -1 : -20).map(t => ({ ask: cut(t.ask, 5000), reply: cut(t.reply, 12000) }));
+    fs.writeFileSync(1, JSON.stringify(voice ? { turns, count: all.length, complete: chat?.complete } : { turns }));
   }
 }
 if (require.main === module && process.argv[2] === '--read') answer().catch(() => { process.exitCode = 1; });
@@ -207,7 +207,18 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
     const verify = () => { authorize(); check(); };
     verify();
     if (route === 'screen') return terminal.screen(body.id, body);
-    if (route === 'input') return terminal.input(body, verify);
+    if (route === 'input') {
+      if (body.voice) {
+        // A voice dialog covers the terminal. Check its chat again before pressing Enter.
+        const { sessions = [] } = await state(true);
+        verify();
+        const here = sessions.filter(s => s.terminal === body.id);
+        const [s] = here;
+        if (here.length !== 1 || s.id !== body.voice.id || s.tool !== body.voice.tool || s.waiting)
+          throw problem('Check the chat and any questions in the terminal first.');
+      }
+      return terminal.input(body, verify);
+    }
     if (route === 'scroll') return terminal.scroll(body, verify);
     if (route === 'create') return terminal.create(body.project, verify);
     if (route === 'close') return terminal.close(body, verify);
@@ -234,7 +245,7 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
         if (typeof tool !== 'string' || typeof id !== 'string' ||
             !(data?.sessions || []).some(s => s.tool === tool && s.id === id) && !(Date.now() - results.get(JSON.stringify([tool, id]))?.at < 600000))
           throw problem('Choose an open chat or search again.');
-        const chat = await logs({ tool, id });
+        const chat = await logs({ tool, id, voice: body.voice === true });
         verify();
         return chat;
       }

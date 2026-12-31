@@ -12,7 +12,7 @@ const PORT = 4390;
 const LIMIT = 8; // computers
 const LARGEST = 8e6; // bytes of one answer
 // What is passed on, and how long an answer may take. Pairing, alerts and signing out stay with the main computer.
-const PASSED = { state: 8000, screen: 8000, input: 8000, scroll: 8000, show: 8000, close: 8000, create: 10000, chat: 10000, continue: 23000, search: 33000, file: 80000 };
+const PASSED = { state: 8000, screen: 8000, input: 8000, scroll: 8000, show: 8000, close: 8000, create: 10000, chat: 10000, continue: 23000, search: 33000, file: 80000, transcribe: 55000 };
 
 const hash = data => createHash('sha256').update(data).digest();
 const random = () => randomBytes(32).toString('base64url');
@@ -130,15 +130,21 @@ function computers({ name, saved = [], save = () => {}, changed = () => {}, near
   const find = id => all.find(c => c.id === id);
   const lasting = c => [c.gone, c.control, c.name].join(), status = c => [c.on, c.needs, lasting(c)].join();
 
-  // The address that worked last comes first.
+  // The address that worked last comes first. If nobody answers there, the others are tried at the same time, and what was
+  // asked goes to one of them only.
   async function reach(c, route, body, options) {
+    const [first, ...rest] = c.hosts;
     let last;
-    for (const at of c.hosts) {
+    for (let list = [first], at; (at = list.shift());) {
       try {
         const r = await send({ at, key: c.key, agent: c.agent }, route, body, options);
         if (at !== c.hosts[0]) { c.hosts = [at, ...c.hosts.filter(h => h !== at)]; keep(); }
         return r;
-      } catch (e) { last = e; if (e.out) break; }
+      } catch (e) {
+        last = e;
+        if (e.out) break;
+        if (at === first) list = (await Promise.all(rest.map(async h => await knock(h) && h))).filter(Boolean);
+      }
     }
     throw last;
   }
@@ -256,7 +262,7 @@ function computers({ name, saved = [], save = () => {}, changed = () => {}, near
       finish(mine);
     } catch (e) {
       if (joining !== mine) return;
-      mine.problem = e.say || 'No QuotaBoo answers there. Is Phone turned on there?';
+      mine.problem = e.say || 'No answer there. Is Phone turned on there, and QuotaBoo allowed in its firewall?';
       changed();
     }
   }
@@ -321,7 +327,7 @@ function computers({ name, saved = [], save = () => {}, changed = () => {}, near
   return { pass, check, search, join, agree, leave, remove, rename,
     has: id => Boolean(find(id)),
     // For the phone, and for the window.
-    list: () => all.map(c => ({ id: c.id, name: title(c), on: c.on !== false, gone: c.gone, control: c.control, needs: c.needs && c.on !== false, latest: c.latest })),
+    list: () => all.map(c => ({ id: c.id, name: title(c), own: c.name, hosts: c.hosts, on: c.on !== false, gone: c.gone, control: c.control, needs: c.needs && c.on !== false, latest: c.latest })),
     joining: () => joining && { at: joining.at, name: joining.name, number: joining.number, agreed: joining.agreed, problem: joining.problem },
     looking: () => looking && { busy: looking.busy, found: looking.found.filter(f => !own().includes(f.at)) },
     stop() { leave(); for (const c of all) { c.agent.destroy(); c.on = undefined; } } };

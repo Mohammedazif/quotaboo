@@ -1,9 +1,11 @@
 'use strict';
 const { randomBytes, randomInt, createHash } = require('node:crypto');
+const { isTailscale } = require('./wifi.js');
 const fail = (status, message) => { throw Object.assign(new Error(message), { status, public: true }); };
 const token = () => randomBytes(32).toString('base64url');
 const digits = n => String(randomInt(10 ** n)).padStart(n, '0');
 const hash = key => createHash('sha256').update(String(key)).digest('base64url');
+const KEYS = 8; // of one phone: its browser and its icon, each on the home network and with Tailscale, and some old ones
 const HOURS = 3600, DAYS = 24 * HOURS;
 const lifetime = 8 * HOURS;
 
@@ -12,6 +14,10 @@ function nicknameProblem(value) {
   if ([...value.trim()].length > 40) return 'Use up to 40 characters.';
   return null;
 }
+
+// Two entries that can be one phone: it came over the home network and with Tailscale, or from the same address. For a phone
+// those are two apps that know nothing of each other. None of this proves it, so only you can say so, on the computer.
+const alike = (a, b) => a !== b && !a.computer && !b.computer && a.name === b.name && (a.from === b.from || isTailscale(a.from) !== isTailscale(b.from));
 
 // saved, save: the approved phones, to keep them for the next start. They hold no key, only what it is compared with.
 // lifetime: in seconds, counted from the last use when it is longer than a day.
@@ -72,10 +78,33 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     // The browser and the icon of one phone: the same address at the same time. An address goes on to another phone later, and
     // that one must not share the rights of the first.
     const same = from && devices.find(d => d.from === from && d.name === name && Boolean(d.computer) === Boolean(computer) && d.control === (role === 'control') && now() - d.seen < 600000);
-    if (same) Object.assign(same, { until: now() + life * 1000, seen: now(), keys: [...same.keys, hash(key)].slice(-4) });
+    if (same) admit(same);
     else devices.push({ id, name, computer, from, control: role === 'control', until: now() + life * 1000, seen: now(), keys: [hash(key)] });
+    answered();
+    return true;
+  }
+  const admit = device => Object.assign(device, { until: now() + life * 1000, seen: now(), keys: [...device.keys, hash(pending.key)].slice(-KEYS) });
+  function answered() {
     pending = null;
     asks = [];
+    keep();
+  }
+  // You say that the phone that asks is one you allowed before. It keeps its name and what it can do.
+  function same(id, as) {
+    const device = active().find(d => d.id === as);
+    if (!device || pending?.id !== id || !alike(device, pending)) return false;
+    admit(device);
+    answered();
+    return true;
+  }
+  // You say that two entries are one phone. What only one of them could do ends.
+  function combine(id, other) {
+    const [a, b] = [id, other].map(x => active().find(d => d.id === x));
+    if (!a || !b || !alike(a, b)) return false;
+    const [late, early] = a.seen < b.seen ? [b, a] : [a, b];
+    Object.assign(a, { nickname: a.nickname || b.nickname, control: a.control && b.control, until: Math.max(a.until, b.until), seen: late.seen, from: late.from,
+      keys: [...early.keys, ...late.keys].slice(-KEYS), homes: [...(early.homes || []), ...(late.homes || [])].slice(-10), push: late.push || early.push });
+    devices = devices.filter(d => d !== b);
     keep();
     return true;
   }
@@ -139,7 +168,7 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     if (!device) fail(401, 'Connect this phone on the computer.');
     device.homes = device.homes.filter(h => h.hash !== hash(once));
     const key = token();
-    device.keys = [...device.keys, hash(key)].slice(-4);
+    device.keys = [...device.keys, hash(key)].slice(-KEYS);
     keep();
     return key;
   }
@@ -152,12 +181,19 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     for (const d of devices) if (d.push?.endpoint === endpoint) d.push = undefined;
     keep();
   }
-  return { issue, ask, subscribe, unsubscribe, listeners: () => active().filter(d => d.push).map(({ push, seen }) => ({ push, seen })), request, approve, access, revoke, remove, auth, renew, home, resume, lifetime: life,
-    rename, devices: () => active().map(({ id, name, nickname, computer, control, until, seen }) => ({ id, name: nickname || name, computer: computer === true, control, until, seen })),
+  return { issue, ask, subscribe, unsubscribe, listeners: () => active().filter(d => d.push).map(({ push, seen }) => ({ push, seen })), request, approve, same, combine, access, revoke, remove, auth, renew, home, resume, lifetime: life,
+    rename, devices: () => active().map(({ id, name, nickname, computer, control, until, seen, from }) => ({ id, name: nickname || name, own: name, computer: computer === true, control, until, seen, from })),
+    // The first two entries that can be one phone, without the ones you said no to.
+    twins(apart = []) {
+      const list = active();
+      for (const a of list) for (const b of list.slice(list.indexOf(a) + 1)) if (alike(a, b) && !apart.includes([a.id, b.id].join())) return [a.id, b.id];
+      return null;
+    },
     open: () => Boolean(invite && invite.until > now()),
     pending() { active(); return pending ? pending.id : null; },
     pendingName() { active(); return pending ? pending.name : null; },
-    question() { active(); return pending && { id: pending.id, name: pending.name, number: pending.number || pending.id, computer: pending.computer === true }; },
+    question() { active(); return pending && { id: pending.id, name: pending.name, number: pending.number || pending.id, computer: pending.computer === true,
+      like: devices.filter(d => alike(d, pending)).sort((a, b) => b.seen - a.seen).slice(0, 2).map(d => ({ id: d.id, name: d.nickname || d.name, control: d.control })) }; },
     waiting(key) { active(); return key && key === pending?.key ? pending.id : null; } };
 }
 module.exports = { pairing, fail, lifetime, nicknameProblem };

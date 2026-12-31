@@ -328,6 +328,8 @@ If Windows asks whether QuotaBoo may use your private networks, allow it.
 - On the computer, open **Phone** and choose **Rename** beside a phone. The name stays in QuotaBoo across reconnects. Clear the field to restore the original name.
 - **Continue a chat on the phone:** open it there and tap **Continue here**. Other programs can't type into a terminal that is already open, so the chat ends there and opens again in a shared terminal, with everything that was said. That works once it has finished its reply, and tasks it runs in the background end.
 - **Read a chat as text:** the page icon at the top of a shared terminal shows the chat's last 20 messages as normal text, with tables that fit the phone.
+- With full access, tap the **microphone** in a shared AI terminal or next to **Reply in terminal**. Tap **Talk**, review the transcript and tap **Send**. **Speak replies** reads new answers aloud. **Talk** interrupts playback and starts your next draft. Turn on **Listen after reply** to reopen the mic after a reply. Check approval prompts in the terminal.
+- Use trusted HTTPS for microphone access. If your browser lacks speech recognition, use your keyboard’s microphone. Browser speech services may process audio or replies online. For local transcription, start the desktop app with `QUOTABOO_WHISPER_BIN` and `QUOTABOO_WHISPER_MODEL` set to the absolute paths of your installed whisper.cpp CLI and model. This optional mode sends up to 45 seconds of audio to the selected computer and saves no recording.
 - **Send a photo or file:** tap **+** next to the message, then **Photo or file** or **Paste a picture**. The computer keeps a copy for 30 days in `~/.local/share/quotaboo/from-phone`, and its place is typed into the terminal, where the AI can open it. Up to 25 MB each. Photos are made smaller and lose the place where they were taken.
   - In VS Code, the same terminal tab then shows the shared terminal, if the QuotaBoo extension is installed there. Any other terminal shows the command to open it.
   - Codex stays open on the computer too. A chat in a side panel is continued in a copy.
@@ -335,10 +337,12 @@ If Windows asks whether QuotaBoo may use your private networks, allow it.
 - **Terminals:** start one on the phone, with **New shared terminal…** on the Phone page, or with `tmux -L quotaboo new-session` (on Windows with `psmux`, if you installed that yourself). Close it on the phone or on the Phone page. While you look at one on the phone, it has the phone's width, so lines aren't cut in the middle. It gets the computer's width back when you type there, or when you leave it on the phone. Swipe down to read earlier lines in Claude, Codex, Grok or Antigravity. Swipe up to return to the latest output.
 - **AIs:** tap the computer's name on the phone to turn an AI on or off. It's the same setting as on the computer.
 - **On your phone's home screen:** in Safari, choose **Share > Add to Home Screen**. In Chrome, open the menu **⋮** and choose **Add to Home screen**. The icon is connected already if you add it within a week after opening QuotaBoo in the browser. If it isn't, tap **Connect** in it and allow the phone on the computer. **Scan code** in it reads the code of the Phone page: the iPhone's own camera always opens Safari, not the icon.
-- **Alerts on the phone:** turn them on under **Alerts** on the phone, on an iPhone in the app from the home screen. Then a finished reply or a question also reaches a phone that doesn't have QuotaBoo open. Phones only take these through the service of their maker, such as Apple, so they need the internet. Their text is encrypted for your phone. Everything else goes only between the phone and the computer.
+- **Alerts on the phone:** turn them on under **Alerts** on the phone, on an iPhone in the app from the home screen. Then a finished reply or a question also reaches a phone that doesn't have QuotaBoo open. Phones only take these through the service of their maker, such as Apple, so they need the internet. Their text is encrypted for your phone.
 - **Closing QuotaBoo's window** doesn't end it. The tray menu says when it's on. If you leave it on, it's on again when QuotaBoo starts. With **Start with the computer** in Settings, QuotaBoo starts in the tray when you sign in.
 - **Another network:** Phone is paused there until you turn it on there too. So it never goes on by itself in a café. Phones connected to Tailscale can still use it.
 - **Privacy mode** pauses the phone, and its alerts.
+- **The same phone twice in the list?** Over the network and with Tailscale, a phone connects like two phones. QuotaBoo asks whether they are the same one, and then shows it once. **Remove** ends both.
+- **Several networks:** QuotaBoo takes the one with a router, not the ones of VirtualBox or VMware. If it's the wrong one, pick another at the bottom of the Phone page.
 - **It can't connect?** Keep the computer awake, and use the same network, not a guest network. A firewall must allow ports 4390 to 4392.
 - **The certificate** lets the phone trust whatever this computer signs. Its key stays in `~/.config/quotaboo/wifi/authority`. Never share that folder, and remove the certificate from the phone when you stop using this.
 
@@ -347,14 +351,15 @@ If Windows asks whether QuotaBoo may use your private networks, allow it.
 One icon on the phone can show all your computers. Your phone stays connected to one of them, the main computer, and that one passes everything on to the others.
 
 1. Install the app on the other computer too, open **Phone** there and turn it on.
-2. On the main computer, open **Phone** and choose **Add a computer**. If the other one isn't found, type its address. It's at the bottom of the Phone page there.
-3. Both show a number. If it's the same, confirm it on the main computer and allow it on the other.
+2. On the phone, tap the computer's name at the top and choose **Add a computer**. You can also do it on the main computer, under **Phone**. If the other one isn't found, type its address. It's at the bottom of the Phone page there.
+3. Both show a number. If it's the same, confirm it where you started and allow it on the other computer.
 4. On the phone, tap the computer's name at the top and choose one.
 
 - **Limits, chats, terminals, usage and files** then come from the computer you chose. Its name is at the top, also above a terminal.
 - **Alerts** come from all of them, with the computer's name.
 - **The main computer has to be on and awake,** so choose the one that runs most. If another one is off, the phone says so and gets it back by itself.
 - **Access:** a phone that may only see the dashboard gets no terminal on any computer. A phone with full access can use the others as far as they allow the main computer. You can change or remove that on the other computer under **Phone**.
+- **Adding one from the phone** needs full access.
 - **Linux, Windows and macOS** can be mixed.
 - **On another network?** Turn on **Away from home** there, see below, and type its Tailscale IP address. The main computer needs Tailscale too.
 
@@ -365,7 +370,7 @@ With [Tailscale](https://tailscale.com/download), your computer and your phone a
 1. Install Tailscale on the computer and on the phone, and log in to the same Tailscale account on both.
 2. In the app, open **Phone** and turn on **Away from home**.
 3. Connect the phone in the Tailscale app, scan the code, and allow the phone like at home. The certificate from before still counts.
-4. Add this page to the home screen too. It has another address, so it's a second icon. It also works at home, so you can delete the first one, and remove its entry under **Phone**.
+4. Add this page to the home screen too. It has another address, so it's a second icon. It also works at home, so you can delete the first one. When the computer asks about the phone, choose **It's “iPhone”, already in the list**, so it stays one phone.
 
 - **It's off until you turn it on,** also when this computer is connected to Tailscale. If its Tailscale IP address changes, like with another account, you turn it on again.
 - **Who can connect:** everybody in your tailnet can ask, and only phones you allow get in. Nothing is opened to the rest of the internet.

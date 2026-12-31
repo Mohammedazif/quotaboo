@@ -30,7 +30,7 @@ function toggle(name, on, onclick) {
 }
 
 function header(s) {
-  const n = s.phones.filter(d => !d.computer).length;
+  const n = s.phones.length;
   const [dot, text] = !s.wanted ? ['', 'Off'] : !s.on ? ['wait', s.starting ? 'Starting…' : s.problem?.elsewhere ? 'Paused, another network' : 'Waiting for your network'] : ['on', n ? `On, ${n} phone${n === 1 ? '' : 's'} allowed` : 'On, ready to connect'];
   const flip = toggle('Phone access', s.wanted, send(s.wanted ? 'stop' : 'start'));
   const back = button('‹', send('back'), 'back');
@@ -41,7 +41,7 @@ function header(s) {
 }
 
 const trouble = s => s.problem && el('section', { className: `card ${s.problem.waiting ? '' : 'warn'}` }, p(s.problem.text), s.problem.command && command(s.problem.command),
-  s.problem.choose && el('div', { className: 'row' }, s.problem.choose.map(a => button(`${a.ip} (${a.name})`, send('start', { ip: a.ip })))),
+  s.problem.choose && el('div', { className: 'row' }, s.problem.choose.map(a => button(`${a.name} (${a.ip})`, send('start', { ip: a.ip })))),
   s.on && !s.problem.choose && (s.problem.elsewhere || s.problem.again) && el('div', { className: 'row' }, button(s.problem.elsewhere ? 'Turn on here' : 'Try again', send('start'))));
 
 function off(s) {
@@ -73,8 +73,12 @@ function question(s) {
       el('div', { className: 'choices' }, choice('Allow full access', 'Its phones with full access can read chats and run commands on this computer as you.', 'control'), choice('Allow only the dashboard', 'Its phones see limits, usage, and the names of chats and projects.', 'view')),
       button('Not my computer', send('remove', { id: s.waiting }), 'link'));
   }
+  // A phone that comes over the network and with Tailscale is two apps for the browser, but one phone for you.
+  const like = (s.question?.like || []).map(d => el('button', { type: 'button', onclick: send('same', { id: s.waiting, as: d.id }) }, el('b', { textContent: `It's “${d.name}”, already in the list` }),
+    el('span', { className: 'soft small', textContent: `The same phone, connected another way. It keeps ${d.control ? 'full access' : 'the dashboard only'}.` })));
   return el('section', { className: 'card ask' }, drawing(PHONE, 46), h(`${s.waitingName || 'A phone'} wants to connect`), el('div', { className: 'number', textContent: s.waiting }),
     p('Does your phone show this same number? Then choose what it can do.', 'soft'),
+    like.length > 0 && el('div', { className: 'choices one' }, like),
     el('div', { className: 'choices' }, choice('Allow full access', 'See everything, read chats, and run commands on this computer as you.', 'control'), choice('Allow only the dashboard', 'See limits, usage, and the names of chats and projects.', 'view')),
     button('Not my phone', send('remove', { id: s.waiting }), 'link'));
 }
@@ -126,31 +130,43 @@ function connect(s) {
       warns, el('div', { className: 'row' }, button(s.trusted ? 'Browser says “not private”?' : 'Set up the certificate', send('prepare'), 'link'), s.phones.length > 0 && button('Cancel', send('done'), 'link'))))];
 }
 
+function access(d, label) {
+  const role = el('select', { ariaLabel: label }, el('option', { value: 'control', textContent: 'Full access' }), el('option', { value: 'view', textContent: 'Only the dashboard' }));
+  role.value = d.control ? 'control' : 'view';
+  role.onchange = () => send('access', { id: d.id, role: role.value })();
+  return role;
+}
 function phones(s) {
-  if (!s.phones.length) return null;
+  if (!s.phones.length) return el('section', { className: 'card' }, p('No phone is connected yet.', 'soft'), el('div', { className: 'row' }, button('Connect a phone', send('connect', { to: 'home' }), 'first')));
+  const two = s.twins && s.twins.map(id => s.phones.find(d => d.id === id));
+  const names = two?.every(Boolean) && two.map(d => d.name);
   return el('section', { className: 'card' }, s.phones.map(d => {
-    const role = el('select', { ariaLabel: `What ${d.name} can do` }, el('option', { value: 'control', textContent: 'Full access' }), el('option', { value: 'view', textContent: 'Only the dashboard' }));
-    role.value = d.control ? 'control' : 'view';
-    role.onchange = () => send('access', { id: d.id, role: role.value })();
     const rename = button('Rename', send('rename', { id: d.id }), 'link small');
     rename.setAttribute('aria-label', `Rename ${d.name}`);
     rename.id = 'rename-' + d.id;
-    return el('div', { className: 'phone' }, drawing(d.computer ? COMPUTER : PHONE, 32), el('div', { className: 'grow' },
+    return el('div', { className: 'phone' }, drawing(PHONE, 32), el('div', { className: 'grow' },
       el('div', { className: 'row device-name' }, h(d.name, 'h3'), rename),
-      el('div', { className: 'state soft small' }, el('i', { className: `dot ${d.active ? 'on' : ''}` }), d.active ? 'Connected' : ago(d.seen))),
-    role, button('Remove', send('remove', { id: d.id })));
-  }), s.step === 'done' && el('div', { className: 'row' }, button('Add another phone', send('connect', { to: 'home' }), 'link')));
+      el('div', { className: 'state soft small' }, el('i', { className: `dot ${d.active ? 'on' : ''}` }), d.active ? d.away ? 'Connected with Tailscale' : 'Connected' : ago(d.seen))),
+    access(d, `What ${d.name} can do`), button('Remove', send('remove', { id: d.id })));
+  }), names && el('div', { className: 'twins' }, p(names[0] === names[1] ? `Are these two “${names[0]}” the same phone?` : `Are “${names[0]}” and “${names[1]}” the same phone?`),
+    button('Yes, show it once', send('combine', { id: s.twins[0], other: s.twins[1] })), button('No', send('apart', { id: s.twins[0], other: s.twins[1] }), 'link')),
+  s.step === 'done' && el('div', { className: 'row' }, button('Add another phone', send('connect', { to: 'home' }), 'link')));
 }
 
 // Other computers for the same app on the phone. This one passes on what the phone wants from them.
 function others({ others: o }) {
+  // One row for each computer, for both directions: what this one can do there, and what its phones can do here.
   const row = c => {
-    const rename = button('Rename', send('call', { id: c.id }), 'link small');
+    const { here } = c;
+    const rename = button('Rename', c.id ? send('call', { id: c.id }) : send('rename', { id: here.id }), 'link small');
     rename.setAttribute('aria-label', `Rename ${c.name}`);
-    const remove = button('Remove', send('drop', { id: c.id }));
+    const remove = button('Remove', send('drop', { id: c.id, device: here?.id }));
     remove.setAttribute('aria-label', `Remove ${c.name}`);
+    const [on, text] = !c.id ? [here.active, here.active ? 'Connected. Its phones can use this computer.' : ago(here.seen)] : c.gone ? [false, 'Doesn\'t allow this computer any more. Add it again.']
+      : !c.on ? [false, 'Not reachable'] : [true, c.control ? 'Connected, full access' : 'Connected, only the dashboard'];
     return el('div', { className: 'phone' }, drawing(COMPUTER, 32), el('div', { className: 'grow' }, el('div', { className: 'row device-name' }, h(c.name, 'h3'), rename),
-      el('div', { className: 'state soft small' }, el('i', { className: `dot ${c.on && !c.gone ? 'on' : ''}` }), c.gone ? 'Doesn\'t allow this computer any more. Add it again.' : !c.on ? 'Not reachable' : c.control ? 'Connected, full access' : 'Connected, only the dashboard')), remove);
+      el('div', { className: 'state soft small' }, el('i', { className: `dot ${on ? 'on' : ''}` }), text),
+      here && el('label', { className: 'row soft small its' }, 'Its phones here:', access(here, `What the phones of ${c.name} can do here`))), remove);
   };
   const found = f => {
     const add = !f.old && button('Add', send('join', { at: f.at }));
@@ -186,6 +202,16 @@ function away({ away: a }) {
 const terminal = t => el('div', { className: 'phone' }, drawing('M3 5H21V19H3ZM7 10 10 12.5 7 15M12.5 15H16', 26), el('div', { className: 'grow' }, h(t.folder || 'Terminal', 'h3'), el('div', { className: 'soft small', textContent: t.program })),
   button('Open here', send('show', { id: t.id })), button('Close', send('close', { id: t.id })));
 
+// It finds the right one by itself. With several networks, you can still pick another one.
+function address(s) {
+  const home = s.addresses.find(a => !a.away), text = `This computer's address: ${s.addresses.map(a => (a.away ? `${a.at} (Tailscale)` : a.at)).join(', ')}`;
+  if (!home || s.networks.length < 2) return p(text, 'soft small');
+  const pick = el('select', { ariaLabel: 'Network for your phone' }, s.networks.map(n => el('option', { value: n.ip, textContent: `${n.name} (${n.ip})` })));
+  pick.value = home.at.split(':')[0];
+  pick.onchange = () => send('start', { ip: pick.value })();
+  return el('div', { className: 'networks' }, p(text, 'soft small'), el('label', { className: 'row soft small' }, 'Wrong network?', pick));
+}
+
 function on(s) {
   const calm = !s.waiting && s.step === 'done';
   return [
@@ -199,7 +225,7 @@ function on(s) {
       s.terminals.no ? [p(s.terminals.no, 'soft'), s.terminals.command && command(s.terminals.command)]
         : [p('Open a chat on the phone and tap Continue here. It moves to a shared terminal, for both.', 'soft'), ...s.terminals.open.map(terminal), el('div', { className: 'row' }, button('New shared terminal…', send('terminal'), 'link'))]),
     calm && p('You can close this window. Phones stay connected while this computer is awake.', 'soft small'),
-    !s.waiting && s.addresses.length > 0 && p(`This computer's address: ${s.addresses.map(a => (a.away ? `${a.at} (Tailscale)` : a.at)).join(', ')}`, 'soft small'),
+    !s.waiting && s.addresses.length > 0 && address(s),
   ];
 }
 

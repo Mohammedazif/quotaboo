@@ -52,3 +52,5 @@ details summary { cursor: pointer; color: var(--vscode-textLink-foreground); } d
 .device-name { gap: 2px 10px; } .device-name h3 { overflow-wrap: anywhere; } .device-name button.link { font-size: .92em; padding: 1px 0; }
 svg.art { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 @media (max-width: 620px) { .other { grid-template-columns: 1fr; justify-items: start; } .pair { grid-template-columns: 1fr; justify-items: center; } .side { width: 100%; } .three, .choices { grid-template-columns: 1fr; } .steps li:not(.now) span { display: none; } main, header { padding-left: 18px; padding-right: 18px; } }
+.choices.one { grid-template-columns: 1fr; } .choices.one button { border-color: var(--blue); } .twins { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; border-top: 1px solid var(--line); padding-top: 14px; } .twins p { flex: 1; min-width: 190px; }
+.its { margin-top: 7px; } .its select, .networks select { padding: 3px 6px; } .networks { display: grid; gap: 6px; }

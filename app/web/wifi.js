@@ -18,6 +18,7 @@ function addresses() {
     entries.filter(i => !i.internal && isPrivate(i.address)).map(i => ({ name, ip: i.address, usual: /^(wl|en|eth|wi-?fi)/i.test(name) })));
 }
 
+const isTailscale = ip => isIPv4(ip) && /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip);
 // This computer in the user's private Tailscale network, or null. Its addresses are 100.64.0.0/10, but other networks give out
 // such addresses too. So it has to be Tailscale's own card, which has no name of its own on macOS, only its IPv6 range there.
 function tailscale() {
@@ -25,7 +26,7 @@ function tailscale() {
   try { interfaces = os.networkInterfaces(); } catch { return null; }
   for (const [name, entries] of Object.entries(interfaces)) {
     const own = /^tailscale/i.test(name) || (/^utun\d+$/.test(name) && entries.some(i => /^fd7a:115c:a1e0:/i.test(i.address)));
-    const card = own && entries.find(i => !i.internal && isIPv4(i.address) && /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(i.address));
+    const card = own && entries.find(i => !i.internal && isTailscale(i.address));
     if (card) return { name, ip: card.address };
   }
   return null;
@@ -48,16 +49,32 @@ function address(requested) {
 const output = (bin, args) => new Promise(done => execFile(bin, args, { timeout: 3000, windowsHide: true }, (err, out) => done(err ? '' : out)));
 const text = file => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
 const number = hex => hex.match(/../g).reverse().map(b => parseInt(b, 16)).join('.');
-// The router's address on the network of this card, from the list that each system has.
-function routerIn(system, list, { name, ip }) {
-  for (const line of list.split('\n')) {
+const routes = async system => (system === 'linux' ? text('/proc/net/route') : system === 'win32' ? output('route', ['print', '-4', '0.0.0.0']) : output('netstat', ['-rn', '-f', 'inet']));
+// This card's way out, from the list that each system has: the router's address, and its cost. The system takes the cheapest.
+function routeIn(system, list, { name, ip }) {
+  for (const [at, line] of list.split('\n').entries()) {
     const f = line.trim().split(/\s+/);
     if (system === 'linux' ? f[0] === name && f[1] === '00000000' && /^[\dA-F]{8}$/i.test(f[2]) && f[2] !== '00000000' : system === 'win32' ? f[0] === '0.0.0.0' && f[1] === '0.0.0.0' && f[3] === ip : f[0] === 'default' && f[3] === name) {
       const router = system === 'linux' ? number(f[2]) : system === 'win32' ? f[2] : f[1];
-      if (isIPv4(router)) return router;
+      if (isIPv4(router)) return { router, cost: Number(system === 'linux' ? f[6] : system === 'win32' ? f[4] : at) || 0 };
     }
   }
   return null;
+}
+const routerIn = (...where) => routeIn(...where)?.router ?? null;
+// The address for phones on the home network: the card with a router. The ones that VirtualBox, VMware and others add have none,
+// although Windows calls them Ethernet too. chosen: the one you picked yourself, as long as this computer has it.
+// all: it can't be told, so you have to pick.
+async function pick(chosen, system = process.platform) {
+  const local = addresses();
+  if (local.some(a => a.ip === chosen)) return { ip: chosen };
+  const list = await routes(system);
+  const out = local.map(a => ({ ...a, way: routeIn(system, list, a) })).filter(a => a.way).sort((a, b) => a.way.cost - b.way.cost);
+  const cards = out.filter(a => a.usual);
+  if (cards.length) return { ip: cards[0].ip };
+  // A card with a name of its own, or a network without a router. Never a VPN, or the bridge of a container.
+  for (const some of [out.filter(a => !/^(tun|tap|utun|ppp|wg|zt|ham|docker|br-|veth|virbr|vmnet|vethernet)|vpn/i.test(a.name)), local.filter(a => a.usual)]) if (some.length === 1) return { ip: some[0].ip };
+  return { all: local };
 }
 // The number of its network card, which no other router has.
 function cardIn(list, router) {
@@ -69,7 +86,7 @@ function cardIn(list, router) {
 async function network(ip, system = process.platform) {
   const card = addresses().find(a => a.ip === ip);
   if (!card) return null;
-  const router = routerIn(system, system === 'linux' ? text('/proc/net/route') : system === 'win32' ? await output('route', ['print', '-4', '0.0.0.0']) : await output('netstat', ['-rn', '-f', 'inet']), { ...card, ip });
+  const router = routerIn(system, await routes(system), { ...card, ip });
   if (!router) return null;
   // The system only knows the router's card after it sent something there. One empty message is enough.
   await new Promise(done => {
@@ -135,4 +152,4 @@ function prepare({ host, cert, key, fresh = false, bin = 'mkcert' }, run = execF
   return { file, bytes: root.raw, fingerprint: root.fingerprint256, name: /^CN=(.*)$/m.exec(root.subject)?.[1] || 'mkcert' };
 }
 
-module.exports = { isPrivate, addresses, tailscale, address, network, routerIn, cardIn, fair, paths, prepare };
+module.exports = { isPrivate, isTailscale, addresses, tailscale, address, pick, network, routerIn, cardIn, fair, paths, prepare };

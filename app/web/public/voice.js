@@ -300,7 +300,7 @@ function openVoice({ id, at, program, draft, save, send, back }) {
       const note = ['not-allowed', 'service-not-allowed', 'NotAllowedError'].includes(reason) ?
         'Allow the microphone and speech recognition for QuotaBoo in your phone’s settings, or use the microphone on your keyboard.' :
         reason === 'network' ? 'Speech can’t be recognized now. Use the microphone on your keyboard.' :
-        reason === 'no-speech' ? unheard :
+        ['no-speech', 'aborted'].includes(reason) ? unheard :
         reason === 'language-not-supported' ? 'Your language isn’t available here. Use the microphone on your keyboard.' :
         problem.status ? problem.message : 'The microphone didn’t work. Use the one on your keyboard.';
       finish('', note);
@@ -320,8 +320,11 @@ function openVoice({ id, at, program, draft, save, send, back }) {
       if (engine.value === 'local') rec.processLocally = true;
       let transcript = '', interim = '';
       rec.onstart = started;
+      const ours = () => current() && recognition === rec;
+      let closed = false; // the microphone
+      rec.onaudioend = () => { closed = true; };
       rec.onspeechend = () => {
-        if (current() && phase === 'listening') { show('transcribing'); wrapUp(); }
+        if (ours() && phase === 'listening') { show('transcribing'); wrapUp(); }
       };
       let changed = 0;
       wrapUp = () => {
@@ -338,23 +341,31 @@ function openVoice({ id, at, program, draft, save, send, back }) {
         (function look() {
           if (!current()) return;
           const words = transcript || interim, now = Date.now();
-          if (now - Math.max(since, changed) < (words ? 700 : 2000) && now - since < 3000) { timer = setTimeout(look, 100); return; }
+          if (now - Math.max(since, changed) < (words ? 700 : 2000) && now - since < 2000) { timer = setTimeout(look, 100); return; }
           recognition = null;
-          letGo(rec);
+          letGo(rec, Math.max(0, since + 2000 - now));
           finish(words);
         })();
       };
       rec.onresult = e => {
-        if (!current()) return;
+        const parts = Array.from(e.results), complete = onApple && parts.length && parts.every(result => result.isFinal);
+        if (!ours()) { if (complete) letGo(rec, 0); return; }
         changed = Date.now();
-        const parts = Array.from(e.results);
         transcript = parts.filter(result => result.isFinal).map(result => result[0].transcript).join(' ');
         interim = parts.map(result => result[0].transcript).join(' ');
+        if (complete) { recognition = null; letGo(rec, 0); return finish(transcript); }
         preview(interim);
       };
-      rec.onerror = e => { if (current()) recognition = null; failed(e); }; // it is over by itself
+      rec.onerror = e => { // it is over by itself
+        if (!ours()) return;
+        recognition = null;
+        if (e.error === 'aborted' && interim) finish(transcript || interim, 'Only a part was heard. Check the words.');
+        else failed(e);
+      };
       rec.onend = () => {
-        if (!current()) return;
+        if (onApple && !closed) release();
+        if (leftOver === rec) leftOver = null;
+        if (!ours()) return;
         recognition = null;
         finish(transcript || interim, !transcript && interim ? 'Only a part was heard. Check the words.' : undefined);
       };
@@ -366,12 +377,24 @@ function openVoice({ id, at, program, draft, save, send, back }) {
       }, current);
     } catch (e) { failed(e); }
   }
-  // The microphone closes by itself in the silence after you spoke. It gets a moment for that, and then it is closed.
-  function letGo(rec) {
+  // Safari leaves the microphone on when a session ends by itself, so it is closed as soon as the words are complete. Closing it
+  // earlier can make an iPhone deaf for a minute, so after Finish it gets a moment to complete them.
+  function letGo(rec, wait) {
     leftOver = rec;
-    rec.onresult = rec.onerror = rec.onspeechend = null;
-    const wait = setTimeout(() => { try { rec.stop(); } catch { /* already ended */ } leftOver = null; }, 2000);
-    rec.onend = () => { clearTimeout(wait); if (leftOver === rec) leftOver = null; };
+    const shut = () => {
+      if (leftOver !== rec) return;
+      try { rec.stop(); } catch { /* already ended */ }
+      setTimeout(() => { if (leftOver === rec) leftOver = null; }, 1000);
+    };
+    if (wait) setTimeout(shut, wait);
+    else shut();
+  }
+  // It ended before it could be told to. Then only another session turns the microphone off.
+  function release() {
+    const next = new Recognition();
+    next.lang = locale;
+    next.onstart = () => next.abort();
+    try { next.start(); } catch { /* the page is closing */ }
   }
   // Goes on when nothing is being said. On an iPhone a few words come first if nothing was said since the last session.
   function whenSilent(go, current) {

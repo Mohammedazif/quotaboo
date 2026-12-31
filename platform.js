@@ -11,7 +11,7 @@ const HOME = os.homedir();
 
 // Programs started from the desktop often miss the folders that a terminal knows, so the usual ones are added.
 const PLACES = [['.local', 'bin'], ['.grok', 'bin'], ['.codex', 'bin'], ['.gemini', 'bin'], ['.claude', 'local'], ['.bun', 'bin'], ['.volta', 'bin']].map(p => path.join(HOME, ...p))
-  .concat(WIN ? [path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'npm')] : ['/usr/local/bin', ...(MAC ? ['/opt/homebrew/bin'] : [])]);
+  .concat(WIN ? [path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'npm'), ...[['Microsoft', 'WinGet', 'Links'], ['psmux']].map(p => path.join(process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local'), ...p))] : ['/usr/local/bin', ...(MAC ? ['/opt/homebrew/bin'] : [])]);
 function findBin(tool) {
   const name = tool === 'antigravity' ? 'agy' : tool; // its command has another name
   const names = WIN ? [`${name}.exe`, `${name}.cmd`] : [name];
@@ -22,6 +22,21 @@ function findBin(tool) {
     }
   }
   return undefined;
+}
+
+// A program that runs already doesn't notice what was installed after it started. Windows keeps the list of folders in its registry.
+function newFolders(read = key => execFileSync('reg.exe', ['query', key, '/v', 'Path'], { encoding: 'utf8', windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] })) {
+  const have = (process.env.PATH || '').split(';').filter(Boolean), seen = new Set(have.map(d => d.toLowerCase()));
+  for (const key of ['HKCU\\Environment', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment']) {
+    let text = '';
+    try { text = read(key); } catch { /* nothing there */ }
+    for (const part of (/^\s*Path\s+REG_\w+\s+(.*?)\s*$/im.exec(text)?.[1] || '').split(';')) {
+      const dir = part.replace(/%([^%]+)%/g, (all, name) => process.env[name] ?? all).trim();
+      if (dir && !seen.has(dir.toLowerCase())) { seen.add(dir.toLowerCase()); have.push(dir); }
+    }
+  }
+  // The usual places too, for programs that are started by their name alone.
+  process.env.PATH = [...have, ...PLACES.filter(d => !seen.has(d.toLowerCase()) && fs.existsSync(d))].join(';');
 }
 
 // Windows can't start a .cmd file directly. Every argument passed here is our own fixed text.
@@ -97,15 +112,15 @@ function startOf(pid) {
 const stillRuns = n => alive(n.pid, n.start) && (process.platform === 'linux' || n.at > Date.now() - os.uptime() * 1e3);
 
 // Every program on systems without /proc: its number -> the one that started it, and its command line.
+const LIST = WIN ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine -replace \'\\s+\', \' \')" }']]
+  : ['ps', ['-axww', '-o', 'pid=,ppid=,command=']];
+const listed = text => new Map(text.split(/\r?\n/).map(l => /^\s*(\d+)\s+(\d+)\s*(.*)$/.exec(l)).filter(Boolean).map(([, pid, parent, command]) => [Number(pid), { parent: Number(parent), command: command.trim() }]));
+const listing = timeout => ({ encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 32 * 1024 ** 2 });
 function programs(timeout = WIN ? 15e3 : 5e3) {
-  let text = '';
-  const options = { encoding: 'utf8', windowsHide: true, timeout, maxBuffer: 32 * 1024 ** 2, stdio: ['ignore', 'pipe', 'ignore'] };
-  try {
-    text = WIN ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CommandLine -replace \'\\s+\', \' \')" }'], options)
-      : execFileSync('ps', ['-axww', '-o', 'pid=,ppid=,command='], options);
-  } catch { /* nothing is known */ }
-  return new Map(text.split(/\r?\n/).map(l => /^\s*(\d+)\s+(\d+)\s*(.*)$/.exec(l)).filter(Boolean).map(([, pid, parent, command]) => [Number(pid), { parent: Number(parent), command: command.trim() }]));
+  try { return listed(execFileSync(...LIST, { ...listing(timeout), stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return new Map(); /* nothing is known */ }
 }
+// The same, while everything else goes on. On Windows this takes about a second.
+const programsSoon = (timeout = 10e3) => new Promise(done => execFile(...LIST, listing(timeout), (err, text) => done(err ? new Map() : listed(text))));
 
 // Those of these shells that run nothing. One that can't be looked at doesn't count as idle.
 function idle(pids) {
@@ -168,4 +183,4 @@ function openTerminal(cwd, line, failed = () => {}) {
     .on('exit', code => { if (MAC && code) failed(new Error('macOS did not let QuotaBoo open Terminal. Allow it in System Settings > Privacy & Security > Automation.')); }).unref();
 }
 
-module.exports = { WIN, MAC, findBin, launch, notify, notifyBatch, notifyCommand, alive, startOf, stillRuns, idle, ancestors, programOf, inTerminal, socketOf, quote, callOf, outside, openTerminal, execFile };
+module.exports = { WIN, MAC, findBin, newFolders, launch, programsSoon, programName, notify, notifyBatch, notifyCommand, alive, startOf, stillRuns, idle, ancestors, programOf, inTerminal, socketOf, quote, callOf, outside, openTerminal, execFile };

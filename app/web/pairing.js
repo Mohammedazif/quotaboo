@@ -18,10 +18,10 @@ function nicknameProblem(value) {
 function pairing({ control = false, now = Date.now, notify = () => {}, lifetime: life = lifetime, saved = [], save = () => {} } = {}) {
   let invite, pending, asks = [], refusedUntil = 0;
   let devices = (Array.isArray(saved) ? saved : []).filter(d => d && /^\d{4}$/.test(d.id) && Number.isFinite(d.until) && Array.isArray(d.keys))
-    .map(d => ({ id: d.id, name: String(d.name || 'Phone').slice(0, 40), control: d.control === true, until: d.until, seen: d.seen || 0, keys: d.keys.map(String), from: d.from ? String(d.from) : undefined,
+    .map(d => ({ id: d.id, name: String(d.name || 'Phone').slice(0, 40), computer: d.computer === true || undefined, control: d.control === true, until: d.until, seen: d.seen || 0, keys: d.keys.map(String), from: d.from ? String(d.from) : undefined,
       nickname: nicknameProblem(d.nickname) ? undefined : d.nickname.trim() || undefined,
       homes: (Array.isArray(d.homes) ? d.homes : []).filter(h => h && Number.isFinite(h.until) && typeof h.hash === 'string'), push: d.push?.endpoint && d.push.keys ? d.push : undefined }));
-  const keep = () => save(devices.map(({ id, name, nickname, control, until, seen, keys, from, homes, push }) => ({ id, name, nickname, control, until, seen, keys, from, homes, push })));
+  const keep = () => save(devices.map(({ id, name, nickname, computer, control, until, seen, keys, from, homes, push }) => ({ id, name, nickname, computer, control, until, seen, keys, from, homes, push })));
   const active = () => {
     const left = devices.filter(d => d.until > now());
     if (left.length !== devices.length) { devices = left; keep(); }
@@ -35,24 +35,25 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     return { qr: invite.qr, pin: invite.pin, until: invite.until };
   }
   // from: the address on the network. The same phone can come twice, with its browser and with the icon on its home screen.
-  function wait(name, from) {
+  // computer: another computer that passes on what its phones want, with the number that both screens show, see computers.js.
+  function wait(name, from, { computer, number } = {}) {
     invite = null;
     const ids = new Set(active().map(d => d.id));
     let id;
     do { id = digits(4); } while (ids.has(id));
-    pending = { key: token(), id, name, from, until: now() + 120000 };
+    pending = { key: token(), id, name, from, computer, number, until: now() + 120000 };
     notify(pending.id);
     return pending;
   }
   // Without a code. The computer asks, and only the answer there lets the phone in. Not more often than a person would, so
   // nobody on the network can keep the computer busy with it.
-  function ask(name = 'Phone', from) {
+  function ask(name = 'Phone', from, more = {}) {
     active();
-    if (pending) fail(429, 'Your computer is asking about a phone already. Answer there first.');
+    if (pending) fail(429, more.computer ? 'Another question is open there. Answer it first.' : 'Your computer is asking about a phone already. Answer there first.');
     asks = asks.filter(t => t > now() - 600000);
-    if (asks.length >= 3 || refusedUntil > now()) fail(403, 'Type the number from your computer this time.');
+    if (asks.length >= 3 || refusedUntil > now()) fail(403, more.computer ? 'It was asked too often there. Try again later.' : 'Type the number from your computer this time.');
     asks.push(now());
-    return wait(name, from);
+    return wait(name, from, more);
   }
   function request(code, name = 'Phone', from) {
     if (!invite || invite.until <= now()) fail(403, 'This code has run out. Use the new one.');
@@ -67,12 +68,12 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
   function approve(id, role) {
     active();
     if (!pending || pending.id !== id || !(role === 'view' || (role === 'control' && control))) return false;
-    const { name, from, key } = pending;
+    const { name, from, key, computer } = pending;
     // The browser and the icon of one phone: the same address at the same time. An address goes on to another phone later, and
     // that one must not share the rights of the first.
-    const same = from && devices.find(d => d.from === from && d.name === name && d.control === (role === 'control') && now() - d.seen < 600000);
+    const same = from && devices.find(d => d.from === from && d.name === name && Boolean(d.computer) === Boolean(computer) && d.control === (role === 'control') && now() - d.seen < 600000);
     if (same) Object.assign(same, { until: now() + life * 1000, seen: now(), keys: [...same.keys, hash(key)].slice(-4) });
-    else devices.push({ id, name, from, control: role === 'control', until: now() + life * 1000, seen: now(), keys: [hash(key)] });
+    else devices.push({ id, name, computer, from, control: role === 'control', until: now() + life * 1000, seen: now(), keys: [hash(key)] });
     pending = null;
     asks = [];
     keep();
@@ -152,10 +153,11 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     keep();
   }
   return { issue, ask, subscribe, unsubscribe, listeners: () => active().filter(d => d.push).map(({ push, seen }) => ({ push, seen })), request, approve, access, revoke, remove, auth, renew, home, resume, lifetime: life,
-    rename, devices: () => active().map(({ id, name, nickname, control, until, seen }) => ({ id, name: nickname || name, control, until, seen })),
+    rename, devices: () => active().map(({ id, name, nickname, computer, control, until, seen }) => ({ id, name: nickname || name, computer: computer === true, control, until, seen })),
     open: () => Boolean(invite && invite.until > now()),
     pending() { active(); return pending ? pending.id : null; },
     pendingName() { active(); return pending ? pending.name : null; },
+    question() { active(); return pending && { id: pending.id, name: pending.name, number: pending.number || pending.id, computer: pending.computer === true }; },
     waiting(key) { active(); return key && key === pending?.key ? pending.id : null; } };
 }
 module.exports = { pairing, fail, lifetime, nicknameProblem };

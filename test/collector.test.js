@@ -1169,6 +1169,16 @@ test('systems: quoting, notifications and starting programs', () => {
   assert.strictEqual(platform.quote("it's $HOME", 'win32'), "'it''s $HOME'");
   assert.strictEqual(platform.quote("it's $HOME", 'linux'), "'it'\\''s $HOME'");
   const evil = '"; rm -rf ~ $(x)';
+  const shared = require('../shared-terminals.js');
+  assert.strictEqual(shared.attach('C:\\my apps\\psmux.exe', "it's", 'win32'), "& 'C:\\my apps\\psmux.exe' -L quotaboo attach-session -t 'it''s'");
+  assert.strictEqual(shared.command('C:\\my apps\\psmux.exe', 'win32'), "& 'C:\\my apps\\psmux.exe' -L quotaboo new-session");
+  assert.strictEqual(platform.programName('"C:\\Program Files\\nodejs\\node.exe" x.js'), 'node');
+  const PATH = process.env.PATH;
+  try { // what an installer added after QuotaBoo started
+    Object.assign(process.env, { PATH: 'C:\\Windows;C:\\a', QB_HOME: 'C:\\Users\\me' });
+    platform.newFolders(key => { if (key.startsWith('HKLM')) throw new Error('no'); return `\r\n${key}\r\n    Path    REG_EXPAND_SZ    c:\\windows;%QB_HOME%\\tools;%QB_NONE%\\x;\r\n\r\n`; });
+    assert.deepStrictEqual(process.env.PATH.split(';').slice(0, 4), ['C:\\Windows', 'C:\\a', 'C:\\Users\\me\\tools', '%QB_NONE%\\x']);
+  } finally { process.env.PATH = PATH; delete process.env.QB_HOME; }
   const mac = platform.notifyCommand('T', evil, { system: 'darwin' });
   assert.ok(mac[0] === 'osascript' && mac[1].at(-1) === evil && !mac[1].slice(0, -2).join().includes('rm'));
   const win = platform.notifyCommand('T', evil, { system: 'win32' });

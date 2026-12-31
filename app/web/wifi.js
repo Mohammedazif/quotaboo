@@ -18,6 +18,19 @@ function addresses() {
     entries.filter(i => !i.internal && isPrivate(i.address)).map(i => ({ name, ip: i.address, usual: /^(wl|en|eth|wi-?fi)/i.test(name) })));
 }
 
+// This computer in the user's private Tailscale network, or null. Its addresses are 100.64.0.0/10, but other networks give out
+// such addresses too. So it has to be Tailscale's own card, which has no name of its own on macOS, only its IPv6 range there.
+function tailscale() {
+  let interfaces;
+  try { interfaces = os.networkInterfaces(); } catch { return null; }
+  for (const [name, entries] of Object.entries(interfaces)) {
+    const own = /^tailscale/i.test(name) || (/^utun\d+$/.test(name) && entries.some(i => /^fd7a:115c:a1e0:/i.test(i.address)));
+    const card = own && entries.find(i => !i.internal && isIPv4(i.address) && /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(i.address));
+    if (card) return { name, ip: card.address };
+  }
+  return null;
+}
+
 function address(requested) {
   const local = addresses();
   if (requested !== undefined) {
@@ -83,7 +96,10 @@ function fair(server, { all, each }) {
 function paths(home = os.homedir()) {
   const dir = path.join(home, '.config', 'quotaboo', 'wifi');
   return { cert: path.join(dir, 'server.pem'), key: path.join(dir, 'server-key.pem'),
-    check: { cert: path.join(dir, 'check.pem'), key: path.join(dir, 'check-key.pem') } };
+    check: { cert: path.join(dir, 'check.pem'), key: path.join(dir, 'check-key.pem') },
+    // For Tailscale. Others on the home network don't have to see that address in the certificate.
+    away: { cert: path.join(dir, 'away.pem'), key: path.join(dir, 'away-key.pem'),
+      check: { cert: path.join(dir, 'away-check.pem'), key: path.join(dir, 'away-check-key.pem') } } };
 }
 
 // The certificate from last time, if it still fits. A phone that knows it would be warned about another one.
@@ -98,14 +114,14 @@ function kept({ host, cert, key }, ca) {
 
 // Keep this CA separate from any existing developer CA. No system trust changes.
 // fresh: always a new certificate, which no phone has accepted by hand before.
-function prepare({ host, cert, key, fresh = false }, run = execFileSync) {
+function prepare({ host, cert, key, fresh = false, bin = 'mkcert' }, run = execFileSync) {
   const dir = path.dirname(cert);
   const ca = path.join(dir, 'authority');
   const phone = path.join(dir, 'phone');
   for (const folder of [dir, ca, phone]) fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   if (fresh || !kept({ host, cert, key }, ca)) try {
-    run('mkcert', ['-cert-file', cert, '-key-file', key, host], {
-      env: { ...process.env, CAROOT: ca }, stdio: 'pipe',
+    run(bin, ['-cert-file', cert, '-key-file', key, host], {
+      env: { ...process.env, CAROOT: ca }, stdio: 'pipe', windowsHide: true,
     });
   } catch (e) {
     if (e.code === 'ENOENT') throw Object.assign(Error('Install mkcert first. On Linux Mint run sudo apt install mkcert tmux'), { missing: 'mkcert' });
@@ -119,4 +135,4 @@ function prepare({ host, cert, key, fresh = false }, run = execFileSync) {
   return { file, bytes: root.raw, fingerprint: root.fingerprint256, name: /^CN=(.*)$/m.exec(root.subject)?.[1] || 'mkcert' };
 }
 
-module.exports = { isPrivate, addresses, address, network, routerIn, cardIn, fair, paths, prepare };
+module.exports = { isPrivate, addresses, tailscale, address, network, routerIn, cardIn, fair, paths, prepare };

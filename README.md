@@ -307,9 +307,11 @@ If you sync the AIs' own folders, such as `~/.claude`, the same chats count once
 
 ## Phone access
 
-See your limits and chats on your iPhone or Android phone, and type in shared terminals, while the phone and the computer are on the same network, by Wi-Fi or cable. This is part of the [desktop app](#desktop-app), and off until you turn it on.
+See your limits and chats on your iPhone or Android phone, and type in shared terminals, while the phone and the computer are on the same network, by Wi-Fi or cable, or from anywhere [with Tailscale](#away-from-home). This is part of the [desktop app](#desktop-app), and off until you turn it on.
 
-**Once:** install two programs, on Linux with `sudo apt install mkcert tmux`. `mkcert` makes the certificate for a safe connection, and `tmux` is for terminals on the phone.
+**What it needs comes with the app:** [mkcert](https://github.com/FiloSottile/mkcert) makes the certificate for a safe connection. For terminals on the phone, the Windows installer has [psmux](https://github.com/psmux/psmux), and the `.deb` installs `tmux` along with it. Only on macOS and with the AppImage you install `tmux` yourself, for example with `brew install tmux`. Everything else works without it.
+
+If Windows asks whether QuotaBoo may use your private networks, allow it.
 
 1. In the app, choose **Phone** at the top of the dashboard, or **Use on your phone…** in the tray menu. Then **Turn on**.
 2. Scan the code with the phone's camera, and follow the steps it shows. They install a certificate, only once. The phone then opens QuotaBoo by itself.
@@ -329,16 +331,47 @@ See your limits and chats on your iPhone or Android phone, and type in shared te
 - **Send a photo or file:** tap **+** next to the message, then **Photo or file** or **Paste a picture**. The computer keeps a copy for 30 days in `~/.local/share/quotaboo/from-phone`, and its place is typed into the terminal, where the AI can open it. Up to 25 MB each. Photos are made smaller and lose the place where they were taken.
   - In VS Code, the same terminal tab then shows the shared terminal, if the QuotaBoo extension is installed there. Any other terminal shows the command to open it.
   - Codex stays open on the computer too. A chat in a side panel is continued in a copy.
-- **Terminals:** start one on the phone, with **New shared terminal…** on the Phone page, or with `tmux -L quotaboo new-session`. Close it on the phone or on the Phone page. While you look at one on the phone, it has the phone's width, so lines aren't cut in the middle. It gets the computer's width back when you type there, or when you leave it on the phone. Swipe down to read earlier lines in Claude, Codex, Grok or Antigravity. Swipe up to return to the latest output.
+  - On Windows and macOS it's always a copy, with everything that was said, and the chat on the computer stays open. Antigravity can't make a copy, so close its chat on the computer first.
+- **Terminals:** start one on the phone, with **New shared terminal…** on the Phone page, or with `tmux -L quotaboo new-session` (on Windows with `psmux`, if you installed that yourself). Close it on the phone or on the Phone page. While you look at one on the phone, it has the phone's width, so lines aren't cut in the middle. It gets the computer's width back when you type there, or when you leave it on the phone. Swipe down to read earlier lines in Claude, Codex, Grok or Antigravity. Swipe up to return to the latest output.
 - **AIs:** tap the computer's name on the phone to turn an AI on or off. It's the same setting as on the computer.
 - **On your phone's home screen:** in Safari, choose **Share > Add to Home Screen**. In Chrome, open the menu **⋮** and choose **Add to Home screen**. The icon is connected already if you add it within a week after opening QuotaBoo in the browser. If it isn't, tap **Connect** in it and allow the phone on the computer. **Scan code** in it reads the code of the Phone page: the iPhone's own camera always opens Safari, not the icon.
-- **Alerts on the phone:** turn them on under **Alerts** on the phone, on an iPhone in the app from the home screen. Then a finished reply or a question also reaches a phone that doesn't have QuotaBoo open. Phones only take these through the service of their maker, such as Apple, so they need the internet. Their text is encrypted for your phone. Everything else stays on your Wi-Fi.
+- **Alerts on the phone:** turn them on under **Alerts** on the phone, on an iPhone in the app from the home screen. Then a finished reply or a question also reaches a phone that doesn't have QuotaBoo open. Phones only take these through the service of their maker, such as Apple, so they need the internet. Their text is encrypted for your phone. Everything else goes only between the phone and the computer.
 - **Closing QuotaBoo's window** doesn't end it. The tray menu says when it's on. If you leave it on, it's on again when QuotaBoo starts. With **Start with the computer** in Settings, QuotaBoo starts in the tray when you sign in.
-- **Privacy mode** pauses it.
-- **Another network:** Phone is paused there until you turn it on there too. So it never goes on by itself in a café.
+- **Another network:** Phone is paused there until you turn it on there too. So it never goes on by itself in a café. Phones connected to Tailscale can still use it.
 - **Privacy mode** pauses the phone, and its alerts.
 - **It can't connect?** Keep the computer awake, and use the same network, not a guest network. A firewall must allow ports 4390 to 4392.
 - **The certificate** lets the phone trust whatever this computer signs. Its key stays in `~/.config/quotaboo/wifi/authority`. Never share that folder, and remove the certificate from the phone when you stop using this.
+
+### Several computers
+
+One icon on the phone can show all your computers. Your phone stays connected to one of them, the main computer, and that one passes everything on to the others.
+
+1. Install the app on the other computer too, open **Phone** there and turn it on.
+2. On the main computer, open **Phone** and choose **Add a computer**. If the other one isn't found, type its address. It's at the bottom of the Phone page there.
+3. Both show a number. If it's the same, confirm it on the main computer and allow it on the other.
+4. On the phone, tap the computer's name at the top and choose one.
+
+- **Limits, chats, terminals, usage and files** then come from the computer you chose. Its name is at the top, also above a terminal.
+- **Alerts** come from all of them, with the computer's name.
+- **The main computer has to be on and awake,** so choose the one that runs most. If another one is off, the phone says so and gets it back by itself.
+- **Access:** a phone that may only see the dashboard gets no terminal on any computer. A phone with full access can use the others as far as they allow the main computer. You can change or remove that on the other computer under **Phone**.
+- **Linux, Windows and macOS** can be mixed.
+- **On another network?** Turn on **Away from home** there, see below, and type its Tailscale IP address. The main computer needs Tailscale too.
+
+### Away from home
+
+With [Tailscale](https://tailscale.com/download), your computer and your phone are in one private network, called a tailnet, wherever they are, also when the phone is on mobile data. QuotaBoo doesn't include it, and isn't made by or connected with Tailscale Inc. Tailscale's free plan is for personal use only.
+
+1. Install Tailscale on the computer and on the phone, and log in to the same Tailscale account on both.
+2. In the app, open **Phone** and turn on **Away from home**.
+3. Connect the phone in the Tailscale app, scan the code, and allow the phone like at home. The certificate from before still counts.
+4. Add this page to the home screen too. It has another address, so it's a second icon. It also works at home, so you can delete the first one, and remove its entry under **Phone**.
+
+- **It's off until you turn it on,** also when this computer is connected to Tailscale. If its Tailscale IP address changes, like with another account, you turn it on again.
+- **Who can connect:** everybody in your tailnet can ask, and only phones you allow get in. Nothing is opened to the rest of the internet.
+- **Several computers:** only the main one needs this, and those on another network.
+- **What Tailscale sees:** it connects the two devices, and passes the data on if they can't reach each other directly. It can't read it.
+- **It stopped working?** Look whether Tailscale is connected on both. It asks you to log in again from time to time, after 180 days unless you change that. The computer has to be awake.
 
 The phone's pages in `app/web` are a copy from the `quotaboo-web` repository, which can also run without the app. Change them there, then run `npm run app` in it.
 
@@ -368,6 +401,7 @@ npm run dist
 - **Chats** open in your system's terminal, and projects in VS Code if you have it, otherwise in the file manager.
 - **Focus** shows the project you used last.
 - **Add-ons** still need Node.js.
+- **Other programs in it:** mkcert, and psmux on Windows. `app/get-tools.js` fetches them when the installers are made and only takes the exact files that were checked. Their licenses are in `app/LICENSES.txt`.
 
 The packages aren't signed by a known developer. Windows warns you the first time: choose **More info > Run anyway**. macOS blocks a downloaded app until you allow it under **System Settings > Privacy & Security > Open Anyway**. It also asks once whether QuotaBoo may open Terminal. On Ubuntu 24.04 and later, use the `.deb`: the system can stop the AppImage from starting.
 
@@ -458,7 +492,7 @@ For chat efficiency and edit conflicts, QuotaBoo keeps counts and the names of f
 
 **What leaves your computer**
 
-- When you turn on phone access and allow a phone, what you chose to share goes to that phone, directly over your own network. See [Phone access](#phone-access).
+- When you turn on phone access and allow a phone, what you chose to share goes to that phone, over your own network or your own tailnet with Tailscale. See [Phone access](#phone-access).
 
 - Limits are checked through Claude Code, Codex and Antigravity, with your existing sign-in.
 - Service status comes from the public status pages of Claude, OpenAI, xAI and Google Cloud. Nothing about you is sent. Google has no page for Antigravity itself, so its status is a hint.

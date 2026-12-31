@@ -29,6 +29,8 @@ select { font: inherit; padding: 6px 8px; border-radius: 8px; color: var(--vscod
 .hero { text-align: center; display: grid; justify-items: center; gap: 14px; padding: 34px 10px 10px; } .hero p { max-width: 430px; } .hero .art { color: var(--blue); }
 .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; } .three .card { padding: 15px 16px; gap: 5px; }
 
+.ways { justify-self: center; align-self: center; display: flex; gap: 3px; padding: 3px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); } .ways button { background: none; color: inherit; padding: 6px 16px; }
+.ways button[aria-pressed=true] { background: var(--blue); color: var(--vscode-button-foreground); } .center { text-align: center; } a { color: var(--vscode-textLink-foreground); text-decoration: none; } a:hover { text-decoration: underline; }
 .pair { display: grid; grid-template-columns: auto 1fr; gap: 30px; align-items: center; padding: 24px; }
 .qr { background: #fff; border-radius: 16px; padding: 22px; border: 1px solid var(--line); display: grid; } .qr svg { width: 224px; height: 224px; display: block; } .qr path { fill: #000; }
 .side { display: grid; gap: 14px; align-content: center; min-width: 0; } .side > .link { justify-self: start; } .side ol { padding-left: 1.25em; display: grid; gap: 8px; }
@@ -43,6 +45,7 @@ details summary { cursor: pointer; color: var(--vscode-textLink-foreground); } d
 
 .ask { justify-items: center; text-align: center; padding: 26px 22px; gap: 16px; border-color: var(--blue); }
 .number { font-size: 3em; line-height: 1; font-weight: 680; letter-spacing: .16em; margin-right: -.16em; font-variant-numeric: tabular-nums; }
+.six { font-size: 2.3em; letter-spacing: .1em; margin-right: -.1em; } .match { display: grid; justify-items: center; text-align: center; gap: 12px; padding: 8px 0; }
 .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; width: 100%; } .choices button { text-align: left; padding: 15px 17px; border-radius: 12px; border: 1px solid var(--line); background: var(--vscode-editor-background); color: inherit; display: grid; gap: 4px; align-content: start; } .choices button:hover { border-color: var(--blue); } .choices b { font-size: 1.05em; }
 
 .phone { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; } .phone + .phone { border-top: 1px solid var(--line); padding-top: 14px; } .phone .grow { flex: 1; min-width: 130px; } .phone .art { color: var(--soft); }

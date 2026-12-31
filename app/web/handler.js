@@ -64,7 +64,8 @@ async function read(req) {
 
 // check: an address that only answers a phone that trusts this computer's certificate. setup: starts the steps for that.
 // alerts: { key }, when phones can get alerts while they aren't looking.
-function handler({ origin, remote, pair, demo = false, check = null, setup = null, alerts = null }) {
+// self, computers: what this one says to another computer, and the ones it passes on to. Both from computers.js.
+function handler({ origin, remote, pair, demo = false, check = null, setup = null, alerts = null, self = null, computers = null }) {
   const site = new URL(origin);
   const secure = site.protocol === 'https:';
   const name = secure ? '__Host-quota' : 'qb-local';
@@ -104,14 +105,16 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
       }
       if (req.method !== 'POST' || !/^\/api\/[a-z]+$/.test(req.url)) fail(404, 'Not found.');
       if (req.headers.origin !== origin || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) fail(403, 'Unexpected origin.');
+      const place = !demo && req.headers['x-computer']; // another computer than this one
+      if (place && !computers) fail(410, 'This computer was removed.'); // never done here instead
       if (!demo && req.url === '/api/file') {
-        const allowed = () => { pair.auth(key, true); if (remote.locked()) fail(423, 'Paused. Privacy mode is on.'); };
+        const allowed = () => { if (pair.auth(key, true).computer && place) fail(403, 'Not from another computer.'); if (!place && remote.locked()) fail(423, 'Paused. Privacy mode is on.'); };
         allowed(); // before anything is read
         let called = 'file';
         try { called = decodeURIComponent(req.headers['x-name'] || called); } catch { /* another name is fine */ }
         const bytes = await bytesOf(req);
         allowed();
-        return send(200, { place: await remote.receive(called, bytes) });
+        return send(200, { place: place ? String((await computers.pass(place, 'file', bytes, called)).place || '') : await remote.receive(called, bytes) });
       }
       const body = await read(req);
       const route = req.url.slice(5);
@@ -121,6 +124,13 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         pair.remove(key);
         cookie(pending.key);
         return send(200, { waiting: pending.id });
+      }
+      if (!demo && self && route === 'hello') return send(200, self.hello());
+      if (!demo && self && route === 'link') {
+        const r = self.link(body, from);
+        if (!r.number) return send(200, r);
+        cookie(pair.ask(r.name, from, { computer: true, number: r.number }).key);
+        return send(200, {});
       }
       if (route === 'logout') {
         if (!demo) { pair.remove(key); cookie(''); }
@@ -132,13 +142,36 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
       }
       if (!demo && route === 'state' && pair.waiting(key)) return send(200, { waiting: pair.waiting(key) });
       const auth = control => demo ? { control: true } : pair.auth(key, control, from);
+      const one = demo ? {} : auth(false);
+      if (one.computer && (place || ['home', 'alerts', 'setup'].includes(route))) fail(403, 'Not from another computer.');
+      if (one.computer && self && route === 'about') return send(200, self.about());
+      // Every computer, this one first. The phone names the one it means with each request.
+      const list = async (control, mine) => {
+        if (!computers?.list().length) return {};
+        const now = mine || await remote.state(false);
+        const latest = (now.alerts || []).filter(a => !a.muted).sort((a, b) => b.at - a.at)[0];
+        return { computers: [{ id: '', name: remote.name || now.host || 'This computer', on: true, control, needs: Boolean(now.sessions?.some(s => s.waiting)), latest: latest ? { at: latest.at, title: latest.title, body: latest.body } : null },
+          ...computers.list().map(c => ({ ...c, control: c.control && control }))] };
+      };
+      if (place && route !== 'home' && route !== 'alerts' && route !== 'setup') {
+        if (route !== 'state') auth(true);
+        const { control } = one;
+        if (route === 'state' && pair.renew(key)) cookie(key);
+        // It leaves out the chats and terminals itself, for a phone that may only see the dashboard.
+        const r = await computers.pass(place, route, route === 'state' ? { view: !control } : body);
+        if (auth(route !== 'state').control !== control) fail(409, 'Try again.'); // it changed meanwhile
+        if (route !== 'state') return send(200, r);
+        const { waiting: _, full: _f, check: _c, alertKey: _k, computers: _l, demo: _d, ...state } = r;
+        return send(200, { ...state, control: control && r.control === true, demo: false, computer: place, ...await list(control), ...(check ? { check } : {}), ...(alerts ? { alertKey: alerts.key } : {}) });
+      }
       if (route === 'state') {
-        const { control } = auth(false);
+        const full = auth(false).control, control = full && body.view !== true;
+        const said = one.computer ? { full } : {};
         if (!demo && pair.renew(key)) cookie(key);
         const state = await remote.state(control);
         auth(false);
-        if (!state.locked && remote.locked()) return send(200, { locked: true, control, demo });
-        return send(200, { ...state, control, demo, ...(check ? { check } : {}), ...(alerts ? { alertKey: alerts.key } : {}) });
+        if (!state.locked && remote.locked()) return send(200, { locked: true, control, demo, ...said, ...(one.computer ? {} : await list(control, { locked: true })) });
+        return send(200, { ...state, control, demo, ...said, ...(demo || one.computer ? {} : await list(control, state)), ...(check ? { check } : {}), ...(alerts ? { alertKey: alerts.key } : {}) });
       }
       if (!demo && route === 'alerts' && alerts) {
         auth(false);

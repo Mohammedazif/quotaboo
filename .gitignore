@@ -2,3 +2,4 @@
 node_modules/
 .edit.py
 app/dist/
+app/tools/

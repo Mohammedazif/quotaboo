@@ -6,7 +6,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const WIN = process.platform === 'win32';
 const dist = path.join(__dirname, '..', 'dist');
@@ -17,6 +17,12 @@ const freePort = () => new Promise(ok => { const s = net.createServer().listen(0
 test('the packaged app shows the dashboard, and starts only once', { timeout: 100e3 }, async () => {
   const bin = places.map(p => path.join(dist, p)).find(p => fs.existsSync(p));
   assert.ok(bin, `Not built: ${fs.existsSync(dist) ? fs.readdirSync(dist).join(', ') : 'no dist folder'}`);
+  // The programs that come with it are there, and run.
+  const tools = path.join(path.dirname(bin), ...(process.platform === 'darwin' ? ['..', 'Resources'] : ['resources']), 'tools');
+  assert.match(execFileSync(path.join(tools, WIN ? 'mkcert.exe' : 'mkcert'), ['-version'], { encoding: 'utf8' }), /1\.4\.4/);
+  if (WIN) assert.match(execFileSync(path.join(tools, 'psmux.exe'), ['-V'], { encoding: 'utf8' }), /3\.4\.0/);
+  assert.match(fs.readFileSync(path.join(tools, 'LICENSES.txt'), 'utf8'), /mkcert[^]*psmux/);
+  assert.ok(!fs.readdirSync(tools).some(f => f.endsWith('.sha256')));
   const at = new Date().toISOString();
   const project = path.join(root, 'boat');
   put(path.join(project, 'readme.txt'), 'A blue boat');

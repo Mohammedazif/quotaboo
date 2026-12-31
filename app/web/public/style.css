@@ -219,6 +219,10 @@ nav [aria-current] svg { fill: var(--selected) }
 .chats .segments { margin-bottom: 6px }
 .excerpt { font-size: 13px; margin-top: 6px; line-height: 1.5 }
 .terminal-row .status { font-size: 12px }
+.computer-row:disabled { opacity: .6 }
+.computer-row.attention::after { top: 11px; left: 47px }
+.host { position: relative }
+.host.attention::after { top: calc(50% - 15px); left: auto; right: -3px; width: 9px; height: 9px }
 .alert { --tone: var(--accent); align-items: flex-start }
 .alert.success { --tone: var(--good) }
 .alert.warning { --tone: var(--amber) }

@@ -23,7 +23,7 @@ function wifi(more = {}) {
   return { here: true, addresses() { return this.here ? [{ ip: HOST, name: 'wlan0', usual: true }] : [{ ip: '10.9.9.9', name: 'wlan0', usual: true }]; }, address: ip => ip || HOST, paths: () => ({ cert, key }),
     prepare() {
       if (!fs.existsSync(cert)) {
-        put(path.join(root, 'openssl.cnf'), '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=Test laptop\n[ext]\nsubjectAltName=IP:127.0.0.1\n');
+        put(path.join(root, 'openssl.cnf'), '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=Test laptop\n[ext]\nsubjectAltName=IP:127.0.0.1,IP:127.0.0.2\n');
         execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-config', path.join(root, 'openssl.cnf'), '-keyout', key, '-out', cert], { stdio: 'pipe' });
       }
       const x = new crypto.X509Certificate(fs.readFileSync(cert));
@@ -38,8 +38,8 @@ async function begin(more = {}) {
   const port = more.port || await freePort();
   const phone = create({ port, wifi: wifi(), findBin: () => '/usr/bin/tmux', projects: () => ['/boat'], createRemote: o => { seen.projects = o.projects; return remote; }, asked: () => { seen.asked++; }, show: s => seen.shown.push(s),
     store: { get: k => seen.kept[k] && JSON.parse(seen.kept[k]), set: (k, v) => { seen.kept[k] = JSON.stringify(v); } }, ...more });
-  const call = (route, body = {}, cookie = '') => new Promise((ok, no) => {
-    const origin = `https://${HOST}:${port}`;
+  const call = (route, body = {}, cookie = '', host = HOST) => new Promise((ok, no) => {
+    const origin = `https://${host}:${port}`;
     const req = https.request(`${origin}/api/${route}`, { method: 'POST', ca: fs.readFileSync(cert), agent: false, headers: { origin, cookie, 'content-type': 'application/json', 'x-quotaboo': '1' } }, res => {
       let text = '';
       res.on('data', d => { text += d; }).on('end', () => ok({ status: res.statusCode, body: JSON.parse(text), cookie: (res.headers['set-cookie'] || [''])[0].split(';')[0] }));
@@ -350,6 +350,141 @@ test('phone: on another network it is paused, until you turn it on there', { ski
   assert.strictEqual(next.phone.state().on, false);
 });
 
+// Tailscale as a second address of this computer. macOS only has the first one.
+const AWAY = '127.0.0.2', noSecond = noOpenssl || (process.platform === 'darwin' ? 'no second address' : false);
+const withTailscale = more => { const card = wifi({ ts: { name: 'tailscale0', ip: AWAY }, tailscale() { return this.ts; }, ...more }); card.paths = () => ({ cert, key, away: { cert, key } }); return card; };
+
+test('phone: with Tailscale it can be reached from anywhere, once you turn that on', { skip: noSecond }, async t => {
+  const card = withTailscale();
+  const { phone, seen, call, port } = await begin({ kept: { phoneTrusted: 'true' }, wifi: card });
+  t.after(() => { phone.watch(false); phone.stop(); });
+  phone.watch(true);
+  phone.act({ do: 'start' });
+  await until(() => phone.state().invite);
+  assert.deepStrictEqual(phone.state().away, { found: true, on: false, wanted: false, moved: false, problem: null });
+  await assert.rejects(call('state', {}, '', AWAY)); // not by itself
+
+  const home = await call('pair', { code: phone.state().invite.pin.replace(' ', '') });
+  phone.act({ do: 'view', id: home.body.waiting });
+  phone.act({ do: 'away', on: true });
+  await until(() => phone.state().both);
+  assert.deepStrictEqual([phone.state().step, phone.state().way, phone.state().origin], ['connect', 'away', `https://${AWAY}:${port}`]); // a phone comes next
+  const first = phone.state().invite.pin;
+  phone.act({ do: 'way', to: 'home' });
+  assert.strictEqual(phone.state().origin, `https://${HOST}:${port}`);
+  phone.act({ do: 'way', to: 'constructor' });
+  phone.act({ do: 'way', to: 'away' });
+  assert.strictEqual((await call('pair', { code: first.replace(' ', '') }, '', AWAY)).status, 403); // the code of before
+  const away = await call('pair', { code: phone.state().invite.pin.replace(' ', '') }, '', AWAY);
+  phone.act({ do: 'control', id: away.body.waiting });
+
+  // Both reach the same computer, each with its own rights and at any of the two addresses.
+  assert.deepStrictEqual(phone.state().phones.map(p => p.control), [false, true]);
+  for (const host of [HOST, AWAY]) assert.deepStrictEqual([(await call('screen', {}, home.cookie, host)).status, (await call('screen', {}, away.cookie, host)).status], [403, 200]);
+  const foreign = await new Promise((ok, no) => https.get({ host: AWAY, port, path: '/', ca: fs.readFileSync(cert), agent: false, headers: { host: `${HOST}:${port}` } }, res => { res.resume(); ok(res.statusCode); }).on('error', no));
+  assert.strictEqual(foreign, 403); // each one answers only for its own address
+
+  // After a new start it is on again. Tailscale off and on again on this computer is a pause.
+  phone.stop();
+  const next = await begin({ kept: seen.kept, port, wifi: card });
+  t.after(() => next.phone.stop());
+  next.phone.restore();
+  await until(() => next.phone.state().both);
+  assert.deepStrictEqual([next.phone.state().step, next.phone.state().way], ['done', 'home']);
+  card.ts = null;
+  next.phone.look();
+  assert.deepStrictEqual([next.phone.state().both, next.phone.state().on, next.phone.state().away], [false, true, { found: false, on: false, wanted: true, moved: false, problem: null }]);
+  await assert.rejects(call('state', {}, away.cookie, AWAY));
+  card.ts = { name: 'tailscale0', ip: '127.0.0.3' }; // another account
+  next.phone.restore();
+  assert.deepStrictEqual(next.phone.state().away, { found: true, on: false, wanted: false, moved: true, problem: null });
+  card.ts = { name: 'tailscale0', ip: AWAY };
+  next.phone.restore(); // or five seconds later by itself
+  await until(() => next.phone.state().both);
+  assert.strictEqual((await call('state', {}, away.cookie, AWAY)).status, 200);
+
+  next.phone.act({ do: 'away', on: false });
+  assert.deepStrictEqual([next.phone.state().away.wanted, next.phone.state().on, next.phone.state().step], [false, true, 'done']);
+  await assert.rejects(call('state', {}, away.cookie, AWAY));
+  assert.strictEqual((await call('state', {}, home.cookie)).status, 200);
+});
+
+test('phone: with Tailscale it stays on in another network, and only that way', { skip: noSecond }, async t => {
+  let place = 'cafe', late = 0;
+  const real = Date.now;
+  t.after(() => { Date.now = real; });
+  Date.now = () => real() + late;
+  const card = withTailscale({ network: async () => place });
+  const { phone, seen, call } = await begin({ kept: { phoneTrusted: 'true', phoneNetworks: '["home"]', phoneAway: `"${AWAY}"`, phoneOn: 'true' }, wifi: card });
+  t.after(() => phone.stop());
+  phone.restore();
+  await until(() => phone.state().on && phone.state().problem);
+  assert.deepStrictEqual([phone.on(), phone.state().both, phone.state().way, phone.state().problem.elsewhere], [true, false, 'away', true]);
+  assert.match(phone.state().problem.text, /phones can only connect with Tailscale/);
+  await assert.rejects(call('ask'));
+  const { body: { waiting }, cookie } = await call('ask', {}, '', AWAY);
+  phone.act({ do: 'control', id: waiting });
+  assert.strictEqual((await call('state', {}, cookie, AWAY)).status, 200);
+  place = 'home'; // both again, and the phone notices nothing
+  phone.restore();
+  await until(() => phone.state().both);
+  assert.deepStrictEqual([phone.state().problem, phone.state().step], [null, 'done']);
+  late += 60e3;
+  place = 'cafe';
+  phone.recheck();
+  await until(() => phone.state().problem?.elsewhere);
+  assert.deepStrictEqual([phone.state().on, (await call('state', {}, cookie, AWAY)).status], [true, 200]);
+  phone.act({ do: 'start' }); // "Turn on here"
+  await until(() => phone.state().both);
+  assert.deepStrictEqual(JSON.parse(seen.kept.phoneNetworks), ['home', 'cafe']);
+  Object.assign(card, { addresses: () => [], address() { throw new Error('none'); } }); // only a mobile network
+  phone.look();
+  assert.deepStrictEqual([phone.state().on, phone.state().problem.waiting], [true, true]);
+  assert.strictEqual((await call('state', {}, cookie, AWAY)).status, 200);
+});
+
+test('phone: a problem with one way leaves the other one on', { skip: noSecond }, async t => {
+  const port = await freePort();
+  const taken = net.createServer().listen(port, AWAY);
+  await new Promise(ok => taken.on('listening', ok));
+  t.after(() => taken.close());
+  const kept = { phoneTrusted: 'true', phoneAway: `"${AWAY}"` };
+  const one = await begin({ kept, port, wifi: withTailscale() });
+  t.after(() => one.phone.stop());
+  one.phone.act({ do: 'start' });
+  await until(() => one.phone.state().on && one.phone.state().away.problem);
+  assert.deepStrictEqual([one.phone.state().way, one.phone.state().problem], ['home', null]);
+  assert.match(one.phone.state().away.problem, /already in use/);
+
+  const both = [{ ip: '192.168.1.5', name: 'wlan0' }, { ip: '10.0.0.2', name: 'eth0' }];
+  const two = await begin({ kept, wifi: withTailscale({ addresses: () => both, address(ip) { if (!ip) throw new Error('several'); return ip; } }) });
+  t.after(() => two.phone.stop());
+  two.phone.act({ do: 'start' });
+  await until(() => two.phone.state().on);
+  assert.deepStrictEqual([two.phone.state().way, two.phone.state().problem.choose], ['away', both]);
+
+  const none = await begin({ kept, wifi: withTailscale({ prepare() { throw Object.assign(new Error('no'), { missing: 'mkcert' }); } }) });
+  none.phone.act({ do: 'start' });
+  assert.deepStrictEqual([none.phone.on(), Boolean(none.phone.state().problem.command)], [false, true]);
+});
+
+test('phone: the setup of a new phone goes over the way you choose', { skip: noSecond }, async t => {
+  const { phone } = await begin({ wifi: withTailscale() });
+  t.after(() => { phone.watch(false); phone.stop(); });
+  phone.watch(true);
+  phone.act({ do: 'start' });
+  const at = () => phone.state().setup?.url && new URL(phone.state().setup.url).hostname;
+  await until(() => at() === HOST);
+  phone.act({ do: 'away', on: true });
+  await until(() => at() === AWAY);
+  const { url } = phone.state().setup;
+  assert.match(await (await fetch(url)).text(), new RegExp(`fetch\\("https://${AWAY}:`)); // checked over the same way
+  phone.act({ do: 'way', to: 'home' });
+  await until(() => at() === HOST);
+  await assert.rejects(fetch(url));
+  assert.strictEqual(phone.state().step, 'prepare');
+});
+
 test('phone: one device can\'t take all the connections', { skip: noOpenssl || process.platform !== 'linux' }, async t => {
   const { phone, port } = await begin();
   t.after(() => phone.stop());
@@ -407,4 +542,61 @@ test('phone: an alert goes to the phones that want it and aren\'t looking, once'
   phone.pass();
   assert.deepStrictEqual(sent.map(s => s[1]), ['Again']);
   assert.strictEqual(JSON.parse(seen.kept.phoneSender).public, alertKey); // the same one at the next start
+});
+
+test('phone: another computer is added with the same number on both, and its alerts reach the phone', { skip: noOpenssl }, async t => {
+  const sent = [];
+  let there = [];
+  const named = (host, get = () => []) => ({ locked: () => false, state: async () => ({ host, tools: [], sessions: [], alerts: get() }), action: async route => ({ route, host }) });
+  const office = await begin({ createRemote: () => named('office', () => there) });
+  const main = await begin({ createRemote: () => named('main'), send: async (to, a) => { sent.push(a.title); } });
+  t.after(() => { main.phone.stop(); office.phone.stop(); });
+  const both = [main, office];
+  for (const { phone } of both) phone.act({ do: 'start' });
+  await until(() => both.every(b => b.phone.state().on));
+  const at = `${HOST}:${office.port}`;
+  assert.deepStrictEqual(office.phone.state().addresses, [{ at, away: false }]);
+  main.phone.act({ do: 'join', at });
+  const { question, waiting } = await until(() => office.phone.state().waiting && office.phone.state());
+  const joining = await until(() => main.phone.state().others.joining?.number && main.phone.state().others.joining);
+  assert.deepStrictEqual([question.number, question.computer, office.seen.asked], [joining.number, true, 1]);
+  main.phone.act({ do: 'agree' });
+  office.phone.act({ do: 'control', id: waiting });
+  const [one] = await until(() => { const { list } = main.phone.state().others; return list[0]?.name === 'office' && list; }); // what it calls itself
+  assert.deepStrictEqual([one.on, one.gone, one.control], [true, false, true]);
+  // There it is in the list, but not counted as a phone.
+  assert.deepStrictEqual([office.phone.phones(), office.phone.state().step, office.phone.state().phones.map(d => d.computer)], [0, 'done', [true]]);
+  assert.ok(!JSON.stringify(main.phone.state()).includes(JSON.parse(main.seen.kept.computers)[0].key)); // never in the window
+
+  // A phone that isn't looking gets the alerts of both, with the name of the other computer.
+  main.phone.act({ do: 'connect' });
+  main.phone.watch(true);
+  const { invite } = await until(() => main.phone.state().invite && main.phone.state());
+  main.phone.watch(false);
+  const { cookie, body } = await main.call('pair', { code: invite.pin.replace(' ', '') });
+  main.phone.act({ do: 'control', id: body.waiting });
+  const ecdh = crypto.createECDH('prime256v1');
+  ecdh.generateKeys();
+  assert.strictEqual((await main.call('alerts', { push: { endpoint: 'https://web.push.apple.com/x', keys: { p256dh: ecdh.getPublicKey('base64url'), auth: crypto.randomBytes(16).toString('base64url') } } }, cookie)).status, 200);
+  const real = Date.now;
+  t.after(() => { Date.now = real; });
+  there = [{ at: real() + 5, title: 'Codex is done', body: 'Boat' }];
+  let ahead = 0;
+  Date.now = () => real() + ahead;
+  ahead = 25000; // the phone looked long ago, and it is time to ask the other one again
+  main.phone.pass();
+  await until(() => sent.length);
+  assert.deepStrictEqual(sent, ['office: Codex is done']);
+
+  // Known again after a restart, and gone on both sides once it is removed.
+  const { kept } = main.seen;
+  main.phone.stop();
+  const next = await begin({ port: main.port, kept, createRemote: () => named('main') });
+  t.after(() => next.phone.stop());
+  next.phone.restore();
+  await until(() => next.phone.state().on);
+  assert.deepStrictEqual(next.phone.state().others.list.map(c => c.id), [one.id]);
+  next.phone.act({ do: 'drop', id: one.id });
+  await until(() => !office.phone.state().phones.length);
+  assert.deepStrictEqual(next.phone.state().others.list, []);
 });

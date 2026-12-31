@@ -10,7 +10,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node test/startup.test.js && node test/phone.test.js && node test/start.test.js",
+    "test": "node test/startup.test.js && node test/tools.test.js && node test/phone.test.js && node test/start.test.js",
     "dist": "electron-builder --publish never",
     "test:package": "node test/packaged.test.js"
   },
@@ -50,6 +50,18 @@
           "media/**",
           "claude-code/**"
         ]
+      },
+      {
+        "from": "tools/${os}-${arch}",
+        "to": "tools",
+        "filter": [
+          "**",
+          "!*.sha256"
+        ]
+      },
+      {
+        "from": "LICENSES.txt",
+        "to": "tools/LICENSES.txt"
       }
     ],
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
@@ -64,6 +76,20 @@
       "executableName": "quotaboo-app",
       "synopsis": "What is left of your AI limits",
       "maintainer": "Mohammedazif <Mohammedazif@users.noreply.github.com>"
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "tmux"
+      ]
     },
     "win": {
       "target": [
@@ -93,7 +119,8 @@
       "extendInfo": {
         "NSAppleEventsUsageDescription": "QuotaBoo opens your chats in Terminal."
       }
-    }
+    },
+    "beforePack": "./get-tools.js"
   },
   "desktopName": "quotaboo-app.desktop"
 }

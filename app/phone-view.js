@@ -18,16 +18,21 @@ function drawing(paths, size, box = 24, props = {}) {
 }
 const PHONE = 'M8 2.5H16Q18 2.5 18 4.5V19.5Q18 21.5 16 21.5H8Q6 21.5 6 19.5V4.5Q6 2.5 8 2.5ZM10.8 18.8H13.2';
 const LINKED = 'M4 14V6Q4 4.5 5.5 4.5H14M2 17H11M16 8H20.5Q22 8 22 9.5V18.5Q22 20 20.5 20H16Q14.5 20 14.5 18.5V9.5Q14.5 8 16 8ZM17.6 17.6H18.9';
+const COMPUTER = 'M4.5 4.5H19.5Q21 4.5 21 6V15Q21 16.5 19.5 16.5H4.5Q3 16.5 3 15V6Q3 4.5 4.5 4.5ZM8.5 20H15.5M12 16.5V20';
+const AWAY = 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M3 12H21M12 3Q16.5 7 16.5 12T12 21Q7.5 17 7.5 12T12 3';
 const code = ({ size, shape }, label) => el('div', { className: 'qr' }, drawing(shape, 224, size, { class: '', role: 'img', 'aria-hidden': 'false', 'aria-label': label, 'shape-rendering': 'crispEdges' }));
 const command = text => el('div', { className: 'row' }, el('code', { className: 'print grow', textContent: text }), button('Copy', send('copy', { text })));
 
+function toggle(name, on, onclick) {
+  const flip = button('', onclick, 'switch');
+  for (const [k, v] of Object.entries({ role: 'switch', 'aria-checked': String(on), 'aria-label': name })) flip.setAttribute(k, v);
+  return flip;
+}
+
 function header(s) {
-  const n = s.phones.length;
+  const n = s.phones.filter(d => !d.computer).length;
   const [dot, text] = !s.wanted ? ['', 'Off'] : !s.on ? ['wait', s.starting ? 'Starting…' : s.problem?.elsewhere ? 'Paused, another network' : 'Waiting for your network'] : ['on', n ? `On, ${n} phone${n === 1 ? '' : 's'} allowed` : 'On, ready to connect'];
-  const flip = button('', send(s.wanted ? 'stop' : 'start'), 'switch');
-  flip.setAttribute('role', 'switch');
-  flip.setAttribute('aria-checked', String(s.wanted));
-  flip.setAttribute('aria-label', 'Phone access');
+  const flip = toggle('Phone access', s.wanted, send(s.wanted ? 'stop' : 'start'));
   const back = button('‹', send('back'), 'back');
   back.setAttribute('aria-label', 'Back to the dashboard');
   back.title = 'Back to the dashboard';
@@ -36,13 +41,14 @@ function header(s) {
 }
 
 const trouble = s => s.problem && el('section', { className: `card ${s.problem.waiting ? '' : 'warn'}` }, p(s.problem.text), s.problem.command && command(s.problem.command),
-  s.problem.choose && el('div', { className: 'row' }, s.problem.choose.map(a => button(`${a.ip} (${a.name})`, send('start', { ip: a.ip })))));
+  s.problem.choose && el('div', { className: 'row' }, s.problem.choose.map(a => button(`${a.ip} (${a.name})`, send('start', { ip: a.ip })))),
+  s.on && !s.problem.choose && (s.problem.elsewhere || s.problem.again) && el('div', { className: 'row' }, button(s.problem.elsewhere ? 'Turn on here' : 'Try again', send('start'))));
 
 function off(s) {
   const about = (title, text) => el('div', { className: 'card' }, h(title, 'h3'), p(text, 'soft small'));
   return [
     el('section', { className: 'hero' }, drawing(LINKED, 74), h('Use QuotaBoo on your phone'), p('For iPhone and Android, on the same network as this computer.', 'soft'),
-      (!s.wanted && !s.problem?.choose || s.problem?.elsewhere) && button(s.problem?.elsewhere ? 'Turn on here' : s.problem ? 'Try again' : 'Turn on', send('start'), 'first big')),
+      (!s.wanted && !s.problem?.choose || s.problem?.elsewhere || s.problem?.again && !s.problem.choose) && button(s.problem?.elsewhere ? 'Turn on here' : s.problem ? 'Try again' : 'Turn on', send('start'), 'first big')),
     trouble(s),
     !s.problem && el('section', { className: 'three' }, about('Limits', 'What is left, and when it resets.'), about('Chats', 'Who is working, and who waits for you.'), about('Terminals', 'Type to your AIs from the phone.')),
     p('Your phone connects straight to this computer. Only phones you allow can connect.', 'soft small'),
@@ -61,10 +67,24 @@ function steps(s) {
 
 function question(s) {
   const choice = (title, text, role) => el('button', { type: 'button', onclick: send(role, { id: s.waiting }) }, el('b', { textContent: title }), el('span', { className: 'soft small', textContent: text }));
+  if (s.question?.computer) {
+    return el('section', { className: 'card ask' }, drawing(COMPUTER, 46), h(`${s.question.name} wants to add this computer`), el('div', { className: 'number six', textContent: `${s.question.number.slice(0, 3)} ${s.question.number.slice(3)}` }),
+      p('Does the other computer show this same number? Its phones can then use this computer too.', 'soft'),
+      el('div', { className: 'choices' }, choice('Allow full access', 'Its phones with full access can read chats and run commands on this computer as you.', 'control'), choice('Allow only the dashboard', 'Its phones see limits, usage, and the names of chats and projects.', 'view')),
+      button('Not my computer', send('remove', { id: s.waiting }), 'link'));
+  }
   return el('section', { className: 'card ask' }, drawing(PHONE, 46), h(`${s.waitingName || 'A phone'} wants to connect`), el('div', { className: 'number', textContent: s.waiting }),
     p('Does your phone show this same number? Then choose what it can do.', 'soft'),
     el('div', { className: 'choices' }, choice('Allow full access', 'See everything, read chats, and run commands on this computer as you.', 'control'), choice('Allow only the dashboard', 'See limits, usage, and the names of chats and projects.', 'view')),
     button('Not my phone', send('remove', { id: s.waiting }), 'link'));
+}
+
+// Which address the code is for. Tailscale has to be on already on the phone, or its address leads nowhere.
+function ways(s) {
+  if (!s.both && s.way !== 'away') return null;
+  const choice = (to, text) => { const b = button(text, send('way', { to })); b.setAttribute('aria-pressed', String(s.way === to)); return b; };
+  return [s.both && el('div', { className: 'ways', role: 'group', ariaLabel: 'Where the phone can connect' }, choice('home', 'On this network'), choice('away', 'With Tailscale')),
+    s.way === 'away' && p('First connect the phone in the Tailscale app.', 'soft center')];
 }
 
 // What is left to do, for the kind of phone that scanned the code. Whether the certificate is installed can't be seen from
@@ -82,23 +102,28 @@ function prepare(s) {
   const more = seen && el('details', {}, el('summary', { textContent: 'Details' }), p('To be sure the certificate is yours, compare this SHA-256 fingerprint with the one the phone shows:', 'soft small'), el('code', { className: 'print', textContent: s.setup.fingerprint }),
     refused && p(`The phone's last answer: ${refused}.`, 'soft small'));
   return [
+    ways(s),
     el('section', { className: 'card pair' }, code(s.setup.qr, 'Code that opens the setup page'),
       el('div', { className: 'side' }, h('Connect your phone'), el('ol', { className: 'todo' }, list),
         refused && el('p', { className: 'miss', textContent: `Your phone doesn't trust this computer yet. ${kind === 'android' ? 'The last step is' : 'One of the last two steps is'} missing.` }),
         more, seen && el('div', { className: 'wait', textContent: 'Goes on by itself when the phone is ready.' }))),
     el('section', { className: 'card other' }, el('div', {}, h('Set up before, or no certificate?', 'h3'), p('It also works without. The browser then warns you first.', 'soft small')), button('Skip this step', send('connect'))),
+    s.phones.length > 0 && el('div', { className: 'row' }, button('Cancel', send('done'), 'link')),
   ];
 }
 
+function timeLeft(s) {
+  const left = Math.max(0, Math.ceil((s.invite.until - Date.now()) / 1000));
+  return `New number in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+}
 function connect(s) {
   if (!s.invite) return el('section', { className: 'card' }, el('div', { className: 'wait', textContent: 'Getting a code…' }));
-  const left = Math.max(0, Math.ceil((s.invite.until - Date.now()) / 1000));
   const warns = !s.trusted && el('div', { className: 'miss' }, p('“Not private”? The certificate is missing. On your own network you can go on:'),
     el('ul', {}, el('li', { textContent: 'iPhone: Show Details, then visit this website' }), el('li', { textContent: 'Android: Advanced, then Proceed' })));
-  return el('section', { className: 'card pair' }, code(s.invite.qr, 'Code that connects the phone'),
+  return [ways(s), el('section', { className: 'card pair' }, code(s.invite.qr, 'Code that connects the phone'),
     el('div', { className: 'side' }, h('Scan to connect'), s.opening ? el('div', { className: 'wait', textContent: 'Your phone is opening QuotaBoo. If it doesn\'t, scan this code.' }) : p('Point the phone\'s camera at the code and tap the link.', 'soft'),
-      el('div', {}, p('Or type this number in QuotaBoo on the phone:', 'soft small'), el('div', { className: 'pin', textContent: s.invite.pin }), p(`New number in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`, 'soft small count')),
-      warns, el('div', { className: 'row' }, button(s.trusted ? 'Browser says “not private”?' : 'Set up the certificate', send('prepare'), 'link'), s.phones.length > 0 && button('Cancel', send('done'), 'link'))));
+      el('div', {}, p('Or type this number in QuotaBoo on the phone:', 'soft small'), el('div', { className: 'pin', textContent: s.invite.pin }), p(timeLeft(s), 'soft small count')),
+      warns, el('div', { className: 'row' }, button(s.trusted ? 'Browser says “not private”?' : 'Set up the certificate', send('prepare'), 'link'), s.phones.length > 0 && button('Cancel', send('done'), 'link'))))];
 }
 
 function phones(s) {
@@ -110,11 +135,52 @@ function phones(s) {
     const rename = button('Rename', send('rename', { id: d.id }), 'link small');
     rename.setAttribute('aria-label', `Rename ${d.name}`);
     rename.id = 'rename-' + d.id;
-    return el('div', { className: 'phone' }, drawing(PHONE, 32), el('div', { className: 'grow' },
+    return el('div', { className: 'phone' }, drawing(d.computer ? COMPUTER : PHONE, 32), el('div', { className: 'grow' },
       el('div', { className: 'row device-name' }, h(d.name, 'h3'), rename),
       el('div', { className: 'state soft small' }, el('i', { className: `dot ${d.active ? 'on' : ''}` }), d.active ? 'Connected' : ago(d.seen))),
     role, button('Remove', send('remove', { id: d.id })));
-  }), s.step === 'done' && el('div', { className: 'row' }, button('Add another phone', send('connect'), 'link')));
+  }), s.step === 'done' && el('div', { className: 'row' }, button('Add another phone', send('connect', { to: 'home' }), 'link')));
+}
+
+// Other computers for the same app on the phone. This one passes on what the phone wants from them.
+function others({ others: o }) {
+  const row = c => {
+    const rename = button('Rename', send('call', { id: c.id }), 'link small');
+    rename.setAttribute('aria-label', `Rename ${c.name}`);
+    const remove = button('Remove', send('drop', { id: c.id }));
+    remove.setAttribute('aria-label', `Remove ${c.name}`);
+    return el('div', { className: 'phone' }, drawing(COMPUTER, 32), el('div', { className: 'grow' }, el('div', { className: 'row device-name' }, h(c.name, 'h3'), rename),
+      el('div', { className: 'state soft small' }, el('i', { className: `dot ${c.on && !c.gone ? 'on' : ''}` }), c.gone ? 'Doesn\'t allow this computer any more. Add it again.' : !c.on ? 'Not reachable' : c.control ? 'Connected, full access' : 'Connected, only the dashboard')), remove);
+  };
+  const found = f => {
+    const add = !f.old && button('Add', send('join', { at: f.at }));
+    if (add) add.setAttribute('aria-label', `Add ${f.name}`);
+    return el('div', { className: 'phone' }, drawing(COMPUTER, 28), el('div', { className: 'grow' }, h(f.name || f.at, 'h3'), p(f.old ? 'Update QuotaBoo there first.' : f.at, 'soft small')), add);
+  };
+  const { joining: j, looking: l } = o;
+  const type = button('Type an address', send('address'), 'link'), cancel = button('Cancel', send('leave'), 'link');
+  const adding = j ? j.problem ? [p(j.problem, 'miss'), el('div', { className: 'row' }, button('Try again', send('join', { at: j.at })), cancel)]
+    : !j.number ? [el('div', { className: 'wait', textContent: `Asking ${j.name || j.at}…` }), el('div', { className: 'row' }, cancel)]
+      : [el('div', { className: 'match' }, p(`Does ${j.name} show this same number?`), el('div', { className: 'number six', textContent: `${j.number.slice(0, 3)} ${j.number.slice(3)}` }),
+        j.agreed ? el('div', { className: 'wait', textContent: `Now allow it on ${j.name}.` }) : button('Yes, the same', send('agree'), 'first'), cancel)]
+    : l ? [...l.found.map(found), l.busy ? el('div', { className: 'wait', textContent: 'Looking on your network…' }) : !l.found.length && p('None found. Open QuotaBoo on the other computer and turn on Phone there.', 'soft'),
+      el('div', { className: 'row' }, !l.busy && button('Look again', send('find'), 'link'), type, cancel)]
+      : [el('div', { className: 'row' }, button('Add a computer', send('find'), 'link'))];
+  return el('section', { className: 'card' }, h('Other computers', 'h3'), !o.list.length && !j && !l && p('Use several computers in the same app on your phone.', 'soft small'), o.list.map(row), adding);
+}
+
+// Tailscale puts the computer and the phone into one private network, a tailnet, wherever they are. You turn it on here yourself.
+function away({ away: a }) {
+  const on = a.on || a.wanted;
+  const text = a.on ? 'On. Phones connected to Tailscale can use this computer from anywhere, also on mobile data.' : a.problem ? a.problem
+    : a.moved ? 'This computer has a new Tailscale IP address, so this is off. Turn it on again to use the new one.'
+      : a.wanted ? a.found ? 'Starting…' : 'Tailscale isn\'t connected on this computer. This goes on by itself once it is.'
+        : a.found ? 'Use this computer from anywhere with Tailscale, also on mobile data. Only phones you allow can connect.'
+          : 'To use this computer from anywhere, install Tailscale here and on your phone, and log in to the same Tailscale account on both.';
+  return el('section', { className: 'card' }, el('div', { className: 'phone' }, drawing(AWAY, 28), el('div', { className: 'grow' }, h('Away from home', 'h3'), p(text, 'soft small')),
+    (a.found || on) && toggle('Away from home', on, send('away', { on: !on }))),
+  a.on ? el('div', { className: 'row' }, button('Connect a phone', send('connect', { to: 'away' }), 'link'))
+    : !a.found && !on && el('div', { className: 'row' }, el('a', { href: 'https://tailscale.com/download', target: '_blank', rel: 'noreferrer', textContent: 'Get Tailscale' })));
 }
 
 const terminal = t => el('div', { className: 'phone' }, drawing('M3 5H21V19H3ZM7 10 10 12.5 7 15M12.5 15H16', 26), el('div', { className: 'grow' }, h(t.folder || 'Terminal', 'h3'), el('div', { className: 'soft small', textContent: t.program })),
@@ -127,10 +193,13 @@ function on(s) {
     calm ? null : steps(s),
     s.waiting ? question(s) : s.step === 'prepare' ? prepare(s) : s.step === 'connect' ? connect(s) : null,
     calm && phones(s),
+    calm && others(s),
+    calm && away(s),
     calm && el('section', { className: 'card' }, h('Terminals on your phone', 'h3'),
       s.terminals.no ? [p(s.terminals.no, 'soft'), s.terminals.command && command(s.terminals.command)]
         : [p('Open a chat on the phone and tap Continue here. It moves to a shared terminal, for both.', 'soft'), ...s.terminals.open.map(terminal), el('div', { className: 'row' }, button('New shared terminal…', send('terminal'), 'link'))]),
     calm && p('You can close this window. Phones stay connected while this computer is awake.', 'soft small'),
+    !s.waiting && s.addresses.length > 0 && p(`This computer's address: ${s.addresses.map(a => (a.away ? `${a.at} (Tailscale)` : a.at)).join(', ')}`, 'soft small'),
   ];
 }
 
@@ -141,16 +210,16 @@ function draw(s) {
   if (same === drawn) {
     // The time left changes every second. Drawing everything again would take the focus from a button.
     const count = main.querySelector('.count');
-    if (count && s.invite) count.textContent = connect(s).querySelector('.count').textContent;
+    if (count && s.invite) count.textContent = timeLeft(s);
     return;
   }
   drawn = same;
-  const place = () => [...document.querySelectorAll('button, select, summary')];
+  const place = () => [...document.querySelectorAll('button, select, summary, a')];
   const nameOf = e => e.id || e.getAttribute('aria-label') || e.textContent;
   const focused = document.activeElement && document.activeElement !== document.body ? nameOf(document.activeElement) : null;
   const open = main.querySelector('details')?.open;
   head.replaceChildren(...header(s));
-  main.replaceChildren(...(s.on ? on(s) : off(s)).flat().filter(Boolean));
+  main.replaceChildren(...(s.on ? on(s) : off(s)).flat(2).filter(Boolean));
   if (open && main.querySelector('details')) main.querySelector('details').open = true;
   if (focused) place().find(e => nameOf(e) === focused)?.focus();
 }

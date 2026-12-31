@@ -18,4 +18,8 @@ jobs:
       # For the test that opens the real desktop monitor in a virtual display. Without these it is skipped.
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends xvfb x11-utils python3-gi gir1.2-gtk-3.0
+      # For the test with real terminals on Windows. Without psmux it is skipped.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: node app/get-tools.js win32 x64 >> "$GITHUB_PATH"
       - run: npm test

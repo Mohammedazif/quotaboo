@@ -12,7 +12,7 @@ const path = require('path');
 const { create, ORIGIN } = require('./vscode.js');
 
 const CORE = app.isPackaged ? path.join(process.resourcesPath, 'quotaboo') : path.join(__dirname, '..');
-const { WIN, MAC, findBin, openTerminal } = require(path.join(CORE, 'platform.js'));
+const { WIN, MAC, findBin, newFolders, openTerminal } = require(path.join(CORE, 'platform.js'));
 const { reading } = require(path.join(CORE, 'desktop.js'));
 const card = require('./card.js');
 const gauge = require('./gauge.js');
@@ -260,6 +260,9 @@ function togglePopup() {
 
 let phonePage = null;
 const sharedTerminals = require(path.join(CORE, 'shared-terminals.js'));
+// Programs that come with the app. One that is started from its source has none, and uses the installed ones.
+const own = name => { const f = path.join(process.resourcesPath, 'tools', WIN ? `${name}.exe` : name); return fs.existsSync(f) ? f : undefined; };
+if (WIN && own('psmux')) sharedTerminals.bringPsmux(own('psmux')).catch(e => console.error(e));
 const phone = phoneAccess.create({
   ask,
   createRemote: options => require(path.join(CORE, 'remote.js')).createRemote({ ...options,
@@ -271,7 +274,9 @@ const phone = phoneAccess.create({
   },
   ...(process.env.QUOTABOO_PHONE_PORT ? { port: Number(process.env.QUOTABOO_PHONE_PORT) } : {}), // for tests
   shared: sharedTerminals.terminals({ projects: [] }),
-  show: session => openTerminal(os.homedir(), sharedTerminals.attach(findBin('tmux'), session), e => vscode.window.showErrorMessage(`QuotaBoo: ${e.message}`)),
+  refresh: () => { if (WIN) newFolders(); },
+  mkcert: () => own('mkcert') || findBin('mkcert'),
+  show: session => openTerminal(os.homedir(), sharedTerminals.attach(sharedTerminals.findTmux(), session), e => vscode.window.showErrorMessage(`QuotaBoo: ${e.message}`)),
   findBin, store: { get: k => state[k], set: remember },
   changed() { if (phonePage) phonePage.send(phone.state()); status(); },
   alerts: at => {
@@ -373,7 +378,7 @@ function makeMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'QuotaBoo', submenu: [item('Refresh', 'refresh', 'CmdOrCtrl+R'), item('Search Chats', 'searchChats'), item('Continue a Chat…', 'continueChat'), { type: 'separator' },
       item('Export Chats or Project…', 'export'), item('Import…', 'import'), item('Export CSV…', 'exportCsv'), item('Back Up Now', 'backup'), { type: 'separator' },
-      ...(!WIN ? [item('Open Shared Terminal', 'sharedTerminal')] : []),
+      item('Open Shared Terminal', 'sharedTerminal'),
       { label: 'Use on Your Phone…', click: phoneWindow }, { label: 'Small Monitor', click: monitor }, item('Toggle Privacy Mode', 'privacy'), item('Set Up', 'setup'), item('Settings', 'settings', 'CmdOrCtrl+,'), { type: 'separator' },
       ...(MAC ? [{ role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }] : []),
       { label: 'Close Window', accelerator: 'CmdOrCtrl+W', role: 'close' }, { label: 'Quit', accelerator: 'CmdOrCtrl+Q', click: quit }] },

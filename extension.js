@@ -1009,8 +1009,8 @@ function activate(context) {
     saveConfig(() => {});
   }
   async function openSharedTerminal() {
-    const bin = !WIN && findBin('tmux');
-    if (!bin) return vscode.window.showWarningMessage('Shared terminals require tmux on Linux or macOS.');
+    const bin = require('./shared-terminals.js').findTmux();
+    if (!bin) return vscode.window.showWarningMessage(WIN ? 'Shared terminals need a program that comes with the QuotaBoo desktop app. Open that app once, or run: winget install marlocarlo.psmux' : 'Shared terminals need tmux. Install it first.');
     if (isPrivate()) return vscode.window.showWarningMessage('Turn off Privacy mode to share a terminal.');
     const editor = vscode.window.activeTextEditor?.document?.uri;
     const folder = ((editor && vscode.workspace.getWorkspaceFolder(editor)) || (vscode.workspace.workspaceFolders || [])[0])?.uri?.fsPath || await pickFolder('Share a terminal here');

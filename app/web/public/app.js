@@ -103,7 +103,7 @@ function programProvider(program) {
 const label = (a, b) => div('grow', el('h3', 'cut', a), b && el('small', 'cut', b));
 const grouped = (items, hint) => items.length ? div('panel group', ...items) : empty(hint);
 let data, page = given.get('view') === 'alerts' ? 'Alerts' : 'Home', chat, pane, results, query = '', selectedProject = 0, epoch = 0;
-let timer, toastTimer, polling = false, previous = '', sending = false;
+let timer, toastTimer, polling = null, previous = '', sending = false;
 let dialScroll = 0, selectedDay;
 let filter = 'All', period = 7, restore, sheet, returnScroll = 0;
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
@@ -197,6 +197,10 @@ function aiSwitches() {
   return [row(el('h3', '', 'AIs'), small(data.control ? 'Same as on your computer' : 'Change these on your computer')), div('ais', ...rows)];
 }
 function settings() {
+  if (all.length > 1) {
+    return showSheet('Computers', grouped(all.map(computerRow)), ...aiSwitches(), el('h3', '', 'Appearance'), themes(),
+      button('Disconnect this phone', logout, 'danger leave wide'));
+  }
   showSheet('Connection',
     div('line panel equipment', div('badge online', icon('computer', 25)),
       label(data.host, data.demo ? 'Demo · Simulated activity' : (data.control ? 'Full access' : 'Only the dashboard') + (data.generatedAt ? ' · ' + age(data.generatedAt) : '')),
@@ -209,15 +213,48 @@ function toast(message) {
   notice.hidden = false;
   toastTimer = setTimeout(() => { notice.hidden = true; }, 4500);
 }
-async function api(route, body = {}) {
+// Connected through Tailscale, from anywhere. Those are its addresses.
+const away = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(location.hostname);
+// Which computer is on the screen, when the one this phone is connected to has others. Every request names it, so what is
+// typed can't reach another one. Pairing and alerts are always about the main one.
+let place = '', all = [];
+try { place = localStorage.getItem('quotaboo-computer') || ''; } catch { /* session only */ }
+const always = ['pair', 'ask', 'resume', 'logout', 'home', 'setup', 'alerts'];
+const toPlace = (at, route) => at && !always.includes(route) ? { 'X-Computer': at } : {};
+const nameOf = id => all.find(c => c.id === id)?.name;
+async function api(route, body = {}, at = place) {
   const response = await fetch('/api/' + route, {
     method: 'POST', cache: 'no-store', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'X-QuotaBoo': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-QuotaBoo': '1', ...toPlace(at, route) },
     body: JSON.stringify(body), signal: AbortSignal.timeout(route === 'search' ? 35000 : route === 'continue' ? 25000 : 12000),
   });
   const value = await response.json();
   if (!response.ok) throw Object.assign(Error(value.error), { status: response.status });
   return value;
+}
+// Another computer in the same app. What was on the screen goes away first.
+function change(id, view) {
+  const from = nameOf(id) || 'your main computer';
+  forget();
+  place = id;
+  try { if (id) localStorage.setItem('quotaboo-computer', id); else localStorage.removeItem('quotaboo-computer'); } catch { /* session only */ }
+  heard = undefined;
+  known = Infinity;
+  if (view) page = view;
+  loading(title('Opening ' + from + '…'));
+  schedule(0);
+}
+// Every computer, for a page that has nothing else to show.
+const ways = () => all.length ? all.filter(c => c.id !== place).map(c => button('Go to ' + c.name, () => change(c.id), 'second')) : place ? [button('Go to your main computer', () => change(''), 'second')] : [];
+function computerRow(c) {
+  const here = c.id === place;
+  const state = c.gone ? 'Add it again on ' + all[0].name : !c.on ? 'Not reachable' : c.needs ? 'A chat needs you' : c.control ? 'Full access' : 'Only the dashboard';
+  const b = button(null, () => { if (here) dismiss(); else change(c.id); }, 'row terminal-row computer-row');
+  b.append(div('badge ' + (c.gone || !c.on ? 'away' : 'online'), icon('computer', 24)), label(c.name, state), here ? icon('check', 19) : chev());
+  if (here) b.setAttribute('aria-current', 'true');
+  if (c.needs && !here) b.classList.add('attention');
+  b.disabled = c.gone && !here;
+  return b;
 }
 function forget() {
   clearTimeout(timer);
@@ -402,10 +439,29 @@ async function fixTrust() {
 let heard, known = Infinity, listening, asked = false; // listening: undefined until the phone has said it
 const canListen = () => 'PushManager' in window && 'Notification' in window && 'serviceWorker' in navigator;
 const keyOf = sub => { const k = sub?.options?.applicationServerKey; return k ? btoa(String.fromCharCode(...new Uint8Array(k))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : null; };
-let lastSeen = 0;
-try { lastSeen = Number(localStorage.getItem('quotaboo-alerts')) || 0; } catch { /* Browser storage is optional. */ }
+// The last alert that was looked at, on each computer.
+let lastSeen = 0, seenOn;
+const seenKey = () => 'quotaboo-alerts' + (place && '-' + place);
+function recall() {
+  if (seenOn === place) return;
+  seenOn = place;
+  try { lastSeen = Number(localStorage.getItem(seenKey())) || 0; } catch { lastSeen = 0; }
+}
+// What the other computers say meanwhile: a new alert there shows here too.
+const told = new Map();
+function others(r) {
+  all = Array.isArray(r.computers) ? r.computers : [];
+  for (const c of all) {
+    const at = c.latest?.at || 0, before = told.get(c.id);
+    told.set(c.id, Math.max(at, before || 0));
+    if (c.id === (r.computer || '') || before === undefined || at <= before) continue;
+    toast(c.name + ': ' + c.latest.title + (c.latest.body ? '. ' + c.latest.body : ''));
+    notice.append(button('Open ' + c.name, () => { notice.hidden = true; change(c.id, 'Alerts'); }));
+  }
+}
 const newest = () => Math.max(0, ...data.alerts.filter(a => !a.muted).map(a => a.at));
 function hear() {
+  recall();
   const loud = data.alerts.filter(a => !a.muted);
   const at = newest();
   if (heard !== undefined && at > heard) {
@@ -422,7 +478,7 @@ function hear() {
   tidy();
   if (at <= lastSeen) return;
   lastSeen = at;
-  try { localStorage.setItem('quotaboo-alerts', String(at)); } catch { /* session only */ }
+  try { localStorage.setItem(seenKey(), String(at)); } catch { /* session only */ }
 }
 // Whoever looks at the alerts here doesn't need them in the phone's notification panel any more.
 async function tidy() {
@@ -478,20 +534,21 @@ let pressed = false;
 addEventListener('pointerdown', () => { pressed = true; }, true);
 for (const end of ['pointerup', 'pointercancel']) addEventListener(end, () => setTimeout(() => { pressed = false; }), true);
 async function refresh() {
-  if (polling) return schedule(500);
+  if (polling === place) return schedule(500); // another computer doesn't have to wait for this one's answer
   if (document.hidden) return;
-  const stamp = epoch;
-  polling = true;
+  const stamp = epoch, at = place;
+  polling = at;
   try {
     const r = await api('state');
     if (stamp !== epoch) return;
     if (r.waiting) return waiting(r.waiting);
+    others(r);
     once = null;
     homeKey();
     trust(r.check);
     if (r.locked) {
       forget();
-      center(title('Privacy mode'), text('Turn it off on your computer to go on.'), link('Disconnect', logout));
+      center(title('Privacy mode'), text('Turn it off on ' + (nameOf(place) || 'your computer') + ' to go on.'), ...ways(), link('Disconnect', logout));
       return schedule(3000);
     }
     const signature = Math.floor(Date.now() / 60000) + JSON.stringify(r);
@@ -515,6 +572,7 @@ async function refresh() {
     schedule(5000);
   } catch (e) {
     if (stamp !== epoch) return;
+    if (e.status === 410 && place) { toast(e.message); return change(''); }
     if (e.status === 401) {
       if (!once) return signIn();
       const key = once;
@@ -524,10 +582,11 @@ async function refresh() {
     const route = restore || (data && { page, pane: pane?.id, chat: chat?.id, tool: chat?.tool });
     forget();
     restore = route;
-    loading(title('Waiting for your computer'), el('p', '', 'Is QuotaBoo open there, with Phone on? Are both on the same network?'));
+    if (e.status === 503 && place) loading(title('Waiting for ' + (nameOf(place) || 'the other computer')), el('p', '', 'Is it on, with QuotaBoo open and Phone turned on?'), ...ways());
+    else loading(title('Waiting for your computer'), el('p', '', 'Is QuotaBoo open there, with Phone on? ' + (away ? 'Is Tailscale connected on both?' : 'Are both on the same network?')));
     schedule(3000);
   } finally {
-    polling = false;
+    if (polling === at) polling = null;
     if (epoch !== stamp && data) schedule(1000);
   }
 }
@@ -816,7 +875,7 @@ function conversation() {
   const reply = p ? button('Reply in terminal', () => openPane(p), 'primary') : button('Continue here', () => continueSheet(chat), 'primary');
   reply.prepend(icon('Terminals', 19));
   return [heading, div('messages', (stats.length || chat.last) ? div('conversation-stats', chat.last && status(chat), small(stats.join(' · '))) : null, ...turns),
-    div('reply', p || go ? reply : text(data.terminal?.available ? 'Close this chat on your computer to continue it here.' : 'To reply here, install tmux on your computer.'))];
+    div('reply', p || go ? reply : text(data.terminal?.available ? 'Close this chat on your computer to continue it here.' : 'To reply here, open Phone on your computer. It says what to install for terminals.'))];
 }
 // How this chat can go on in a shared terminal. One that is closed on the computer just opens again.
 function wayOf(c) {
@@ -906,7 +965,7 @@ function terminals() {
   const add = button('New terminal', newTerminal, 'primary compact');
   add.prepend(icon('plus', 18));
   return [row(title('Terminals'), t.available && add),
-    !t.available && empty('Terminals need tmux. Install it on your computer, then turn Phone off and on.'),
+    !t.available && empty('Terminals need one more program. Open Phone on your computer to see which.'),
     t.available && div('block', heading('Shared terminals', small(t.shared.length + ' open')),
       grouped(t.shared.map(p => div('chat-row', terminalRow(p, false), iconButton('close', 'Close ' + (p.folder || p.program) + ', ' + paneLabel(p), () => closeSheet(p), 'term-shortcut'))), t.error || 'None open yet.')),
     t.available && elsewhere().length > 0 && div('block', heading('Open on your computer'), grouped(elsewhere().map(elsewhereRow)),
@@ -1024,6 +1083,7 @@ async function lighter(file) {
   return file;
 }
 async function bring(files, id, program) {
+  const at = place; // both steps are for the same computer, even if you switch meanwhile
   dismiss();
   if (data?.demo) return toast('This is only a demo.');
   try {
@@ -1033,11 +1093,11 @@ async function bring(files, id, program) {
       if (file.size > MOST) throw Error(original.name + ' is over 25 MB.');
       const response = await fetch('/api/file', {
         method: 'POST', cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(90000),
-        headers: { 'Content-Type': 'application/octet-stream', 'X-QuotaBoo': '1', 'X-Name': encodeURIComponent(file.name) }, body: file,
+        headers: { 'Content-Type': 'application/octet-stream', 'X-QuotaBoo': '1', 'X-Name': encodeURIComponent(file.name), ...toPlace(at, 'file') }, body: file,
       });
       const r = await response.json();
       if (!response.ok) throw Error(r.error);
-      await api('input', { id, program, text: r.place + ' ', submit: false });
+      await api('input', { id, program, text: r.place + ' ', submit: false }, at);
     }
     toast('Added. Write your message and send it.');
   } catch (e) { toast(e.name === 'TimeoutError' || e.name === 'TypeError' ? 'That didn’t arrive. Try again.' : e.message); }
@@ -1061,7 +1121,7 @@ function addSheet(id, program) {
   showSheet('Add from this phone', choose, navigator.clipboard?.read && paste, text('Your computer keeps a copy for 30 days.'));
 }
 function consoleView() {
-  const current = pane;
+  const current = pane, at = place;
   const stamp = epoch;
   const screen = el('pre', '', 'Reading terminal…');
   screen.tabIndex = 0;
@@ -1095,7 +1155,7 @@ function consoleView() {
     owed -= lines;
     moving = true;
     try {
-      await api('scroll', { id: current.id, program, lines, mode });
+      await api('scroll', { id: current.id, program, lines, mode }, at);
       if (epoch === stamp && !reading) { clearTimeout(nextScreen); await read(); }
     } catch (e) {
       owed = 0;
@@ -1159,7 +1219,7 @@ function consoleView() {
       const opened = fresh.cols !== size?.cols;
       size = opened ? fresh : { cols: size.cols, rows: Math.max(size.rows, fresh.rows) };
       const history = depth;
-      const r = await api('screen', { id: current.id, ...size, opened, history });
+      const r = await api('screen', { id: current.id, ...size, opened, history }, at);
       if (epoch !== stamp) return;
       const scroll = r.scroll || (r.own ? 'wheel' : 'local');
       const changed = program !== r.program || mode !== scroll;
@@ -1208,7 +1268,7 @@ function consoleView() {
     enable(false);
     live.textContent = 'Sending';
     try {
-      await api('input', { ...body, id: current.id, program });
+      await api('input', { ...body, id: current.id, program }, at);
       if (epoch === stamp) {
         screen.scrollTop = screen.scrollHeight;
         if (body.text && typed() === body.text) clear();
@@ -1260,7 +1320,7 @@ function consoleView() {
     openChat(s);
   });
   const live = el('span', 'live', 'Syncing');
-  const pick = button(div('detail-title', div('line', name, icon('down', 15)), el('small', 'line', live, el('span', 'cut', current.folder || paneLabel(current)))), switchTerminal, 'pick-terminal');
+  const pick = button(div('detail-title', div('line', name, icon('down', 15)), el('small', 'line', live, el('span', 'cut', [all.length > 1 && nameOf(at), current.folder || paneLabel(current)].filter(Boolean).join(' · ')))), switchTerminal, 'pick-terminal');
   asText.hidden = true;
   enable(false);
   queueMicrotask(read); // once it is on the page, so that it can be measured
@@ -1375,7 +1435,7 @@ function render() {
   if (root.querySelector('.center')) began.home = Date.now(); // just connected
   began.wait = 0;
   cheer();
-  const host = button(el('span', 'cut', data.host), settings, 'host');
+  const host = button(el('span', 'cut', nameOf(place) || data.host), settings, 'host' + (all.some(c => c.needs && c.id !== place) ? ' attention' : ''));
   host.title = 'Connection and settings';
   host.prepend(el('i', 'dot'));
   host.append(icon('down', 15));

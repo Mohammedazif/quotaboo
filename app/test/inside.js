@@ -140,7 +140,7 @@ async function run() {
   // Phone access, from the button to a phone that is connected. The network and the certificate are made up.
   const wifi = require('../web/wifi.js');
   const pem = [path.join(home, 'phone.pem'), path.join(home, 'phone-key.pem')];
-  Object.assign(wifi, { addresses: () => [{ ip: '127.0.0.1', name: 'wlan0', usual: true }], address: () => '127.0.0.1', paths: () => ({ cert: pem[0], key: pem[1] }), prepare() { throw Object.assign(new Error('missing'), { missing: 'mkcert' }); } });
+  Object.assign(wifi, { addresses: () => [{ ip: '127.0.0.1', name: 'wlan0', usual: true }], address: () => '127.0.0.1', tailscale: () => null, paths: () => ({ cert: pem[0], key: pem[1], away: { cert: pem[0], key: pem[1] } }), prepare() { throw Object.assign(new Error('missing'), { missing: 'mkcert' }); } });
   await until('the Phone button', () => inPage(w, "(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent === 'Phone'); if (b) b.click(); return Boolean(b); })()"));
   // It lies over the dashboard, in the same window.
   const over = () => w.contentView.children.find(v => v.webContents && v.webContents !== w.webContents);
@@ -168,8 +168,10 @@ async function run() {
   await phoneShot('phone-missing');
   const { execFileSync } = require('child_process');
   wifi.prepare = () => {
-    fs.writeFileSync(path.join(home, 'phone.cnf'), '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=Test\n[ext]\nsubjectAltName=IP:127.0.0.1\n');
-    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-config', path.join(home, 'phone.cnf'), '-keyout', pem[1], '-out', pem[0]], { stdio: 'pipe' });
+    if (!fs.existsSync(pem[0])) {
+      fs.writeFileSync(path.join(home, 'phone.cnf'), '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=Test\n[ext]\nsubjectAltName=IP:127.0.0.1\n');
+      execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-config', path.join(home, 'phone.cnf'), '-keyout', pem[1], '-out', pem[0]], { stdio: 'pipe' });
+    }
     const x = new (require('crypto').X509Certificate)(fs.readFileSync(pem[0]));
     return { bytes: x.raw, fingerprint: x.fingerprint256, name: 'Test' };
   };
@@ -180,6 +182,8 @@ async function run() {
   await tap('Skip this step');
   await phoneText('Scan to connect');
   await phoneShot('phone-code');
+  const time = () => inPage(phone, "document.querySelector('.count').textContent"), before = await time();
+  await until('the time left to go on', async () => await time() !== before);
   const pin = (await inPage(phone, "document.querySelector('.pin').textContent")).replace(' ', '');
   let cookie = '';
   const call = (route, body = {}) => new Promise((ok, no) => {
@@ -197,6 +201,43 @@ async function run() {
   await phoneShot('phone-connected');
   const seenThere = await call('state');
   const chat = await call('chat', { tool: 'claude', id: '0f5c1a52-7d11-4c3e-9b7a-5a1d3c9e2b10' }); // read by a helper, which must not be a second app
+  // From anywhere, with a made-up Tailscale as this computer's second address. macOS has only one.
+  await phoneText('install Tailscale here and on your phone');
+  if (process.platform !== 'darwin') {
+    wifi.tailscale = () => ({ name: 'tailscale0', ip: '127.0.0.2' });
+    const flip = () => until('the switch', () => inPage(phone, "(() => { const b = document.querySelector('main .switch'); if (b) b.click(); return Boolean(b); })()"));
+    await flip();
+    await phoneText('First connect the phone in the Tailscale app');
+    await phoneShot('phone-anywhere');
+    await tap('On this network');
+    await until('the code for this network', () => inPage(phone, "!document.querySelector('main').innerText.includes('First connect the phone')"));
+    await tap('Cancel');
+    await phoneText('On. Phones connected to Tailscale');
+    await phoneShot('phone-away');
+    await flip();
+    await phoneText('Use this computer from anywhere');
+  }
+  // A second computer for the same phone, here in the same program on another port. It isn't found, so its address is typed.
+  await tap('Add a computer');
+  await phoneText('None found');
+  const there = Number(process.env.QUOTABOO_PHONE_PORT) + 7, saved = {};
+  const second = require('../phone.js').create({ port: there, wifi: { ...wifi, tailscale: () => null }, findBin: () => null, projects: () => [], store: { get: k => saved[k], set: (k, v) => { saved[k] = v; } },
+    createRemote: () => ({ locked: () => false, state: async () => ({ host: 'Office', tools: [], sessions: [], alerts: [] }), action: async () => ({}) }) });
+  second.act({ do: 'start' });
+  await until('the second computer', () => second.state().on);
+  await tap('Type an address');
+  await until('the field for the address', () => inDialogs(phone, `const i = root.querySelector('dialog[open] input'); if (i) { i.value = '127.0.0.1:${there}'; i.dispatchEvent(new Event('input', { bubbles: true })); } return Boolean(i);`));
+  await press(phone, 'OK');
+  const number = await until('the question there', () => second.state().question?.number);
+  await phoneText(`${number.slice(0, 3)} ${number.slice(3)}`);
+  await phoneShot('phone-computer');
+  await tap('Yes, the same');
+  await phoneText('Now allow it on');
+  second.act({ do: 'view', id: second.state().waiting });
+  await phoneText('Connected, only the dashboard');
+  await phoneShot('phone-computers');
+  const passed = (await call('state')).computers.map(c => c.on);
+  second.stop();
   // A question shows on the page in front. Escape there takes it away in both places.
   const asks = x => inDialogs(x, "return root.querySelectorAll('dialog[open]').length;");
   post('exportChats');
@@ -217,7 +258,7 @@ async function run() {
   await phoneText('Use QuotaBoo on your phone');
   await tap('‹');
   await until('the dashboard again', () => !over());
-  say('phone', { left: seenThere.tools?.find(t => t.id === 'claude')?.limits[0].percent, control: seenThere.control, chat: chat.turns?.[0], alive, stayed, next: nextShown, windows, fits, gone: Boolean(gone), wide, errors: phoneErrors });
+  say('phone', { left: seenThere.tools?.find(t => t.id === 'claude')?.limits[0].percent, control: seenThere.control, chat: chat.turns?.[0], alive, stayed, next: nextShown, passed, windows, fits, gone: Boolean(gone), wide, errors: phoneErrors });
 
   // A chat that carries on in another one: the notes are shown first, and then a terminal opens.
   if (process.platform === 'linux') {

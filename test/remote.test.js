@@ -241,6 +241,108 @@ test('real tmux can create, read and type in an isolated server', { skip: !linux
   assert.fail('Expected output from the isolated shared terminal');
 });
 
+// ---- Windows, where psmux takes the place of tmux
+const winLine = ({ server = 50, session = '0', pane = 1, pid = 700, chat = '', program = 'pwsh', folder = 'C:\\work\\my project' }) =>
+  [server, '@1', '%' + pane, pid, '/dev/pty1', chat, program, folder, session].join('|') + '\r\n';
+
+test('windows: terminals of several psmux servers have the same numbers and stay apart', async () => {
+  const calls = [];
+  const out = winLine({}) + winLine({ server: 51, session: 'my work', pid: 800, folder: 'D:\\' }) + 'psmux: something else\r\n';
+  const terminal = terminals({ projects: [project], bin: 'psmux', system: 'win32', read: async () => new Map(), runs: () => true,
+    execute: async (bin, args, input) => { calls.push({ args: args.slice(2), input }); return args[2] === 'list-panes' ? out : ''; } });
+  const [a, b, ...more] = await terminal.list();
+  assert.equal(more.length, 0);
+  assert.notEqual(a.id, b.id);
+  assert.deepEqual([a.target, b.target, a.folder, a.program, a.chat], ['0:@1.%1', 'my work:@1.%1', 'my project', 'pwsh', undefined]);
+  await terminal.input({ id: b.id, program: 'pwsh', text: 'dir', submit: true }, noCheck);
+  await terminal.close({ id: b.id, program: 'pwsh' }, noCheck);
+  const own = calls.filter(c => c.args[0] !== 'list-panes');
+  assert.deepEqual(own.map(c => c.args[0]), ['load-buffer', 'paste-buffer', 'send-keys', 'kill-pane']);
+  assert.ok(own.every(c => c.args[c.args.indexOf('-t') + 1] === 'my work:@1.%1' && !c.args.includes(';')));
+  assert.equal(own[0].input, 'dir');
+  await assert.rejects(terminal.input({ id: a.id, program: 'pwsh', text: 'one\ntwo' }, noCheck), /one line at a time/); // PowerShell runs each
+  const none = terminals({ projects: [project], bin: null, system: 'win32' });
+  assert.equal(none.available, false);
+  await assert.rejects(none.open(project, noCheck), /Install psmux/);
+});
+
+test('windows: an AI stays the terminal\'s program while it runs its tools, and is looked up only once', async () => {
+  let program = 'pwsh', reads = 0, now = new Map([[700, { parent: 1, command: 'pwsh.exe -NoLogo' }]]), running = new Set();
+  const terminal = terminals({ projects: [project], bin: 'psmux', system: 'win32', read: async () => { reads++; return now; }, runs: pid => running.has(pid),
+    execute: async (bin, args) => (args[2] === 'list-panes' ? winLine({ program }) : args[2] === 'display-message' ? args.at(-1).replace(/#.*/, '') + '1 1 1 80 30 0 0\r\n' : '') });
+  const seen = async () => { const [p] = await terminal.list(); return [p.program, p.pids]; };
+  assert.deepEqual(await seen(), ['pwsh', undefined]);
+  assert.deepEqual([await seen(), reads], [['pwsh', undefined], 1]);
+  // Codex from npm: a script that Node runs, and the program itself. Its tools have tools of their own.
+  now = new Map([...now, [710, { parent: 700, command: '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\a b\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js"' }],
+    [720, { parent: 710, command: 'C:\\x\\codex.exe' }], [730, { parent: 720, command: 'cmd.exe /c claude' }], [740, { parent: 730, command: 'C:\\y\\claude.exe' }]]);
+  running = new Set([710, 720, 730, 740]);
+  program = 'claude';
+  const real = Date.now;
+  Date.now = () => real() + 5000;
+  try {
+    assert.deepEqual([await seen(), reads], [['codex', [710, 720]], 2]);
+    for (program of ['git', 'node', 'pwsh']) assert.deepEqual([await seen(), reads], [['codex', [710, 720]], 2]);
+    const [{ id }] = await terminal.list();
+    assert.equal((await terminal.screen(id)).scroll, 'page'); // the wheel doesn't arrive on every Windows
+    now = new Map([[700, now.get(700)]]);
+    running.clear();
+    assert.deepEqual([await seen(), reads], [['pwsh', undefined], 3]);
+  } finally { Date.now = real; }
+  // A folder that is only named like an AI is none.
+  now = new Map([[700, { parent: 1, command: 'pwsh.exe' }], [710, { parent: 700, command: 'node.exe C:\\work\\codex\\server.js' }], [711, { parent: 710, command: 'node.exe C:\\work\\claude-code\\x.js' }]]);
+  const other = terminals({ projects: [project], bin: 'psmux', system: 'win32', read: async () => now, runs: () => true, execute: async () => winLine({ program: 'node' }) });
+  assert.deepEqual((await other.list()).map(p => [p.program, p.pids]), [['node', undefined]]);
+});
+
+test('windows: a chat is linked to its shared terminal by the AI\'s own number', async () => {
+  put(latest, JSON.stringify({ ...reading, sessions: [{ id: logId, tool: 'claude', name: 'New chat', pid: 710, path: project }, { id: logId.replace('f', 'a'), tool: 'claude', name: 'Other', pid: 711, path: project }] }));
+  const terminal = terminals({ projects: [project], bin: 'psmux', system: 'win32', runs: () => true, execute: async () => winLine({ session: '4', program: 'git' }),
+    read: async () => new Map([[700, { parent: 1, command: 'pwsh.exe' }], [710, { parent: 700, command: 'claude.exe' }]]) });
+  const { sessions, terminal: { shared } } = await createRemote({ terminal }).state(true);
+  assert.deepEqual([shared[0].target, shared[0].program], ['%4', 'claude']);
+  assert.deepEqual(sessions.map(s => s.terminal), [shared[0].id, undefined]);
+  assert.doesNotMatch(JSON.stringify(shared), /"pids"|"tty"/);
+  put(latest, JSON.stringify(reading));
+});
+
+test('windows: every step also works for real, with a tmux that takes only what psmux takes', { skip: !linux || !require('../platform.js').findBin('tmux') }, async t => {
+  const { execFile } = require('child_process');
+  const bin = require('../platform.js').findBin('tmux'), socket = root + '/psmux-test.sock';
+  const asked = new Set();
+  const execute = (_, args, input) => new Promise((resolve, reject) => {
+    assert.deepEqual(args.slice(0, 2), ['-L', 'quotaboo']);
+    const [cmd, ...rest] = args.slice(2);
+    asked.add(cmd);
+    assert.ok(!rest.includes(';') && cmd !== 'list-clients', args.join(' '));
+    const at = rest.indexOf('-t');
+    // Its numbers are only clear together with the name of the session.
+    if (!['list-panes', 'new-session'].includes(cmd)) assert.match(rest[at + 1], cmd === 'resize-window' || cmd === 'set-option' && !rest.includes('-p') ? /^\d+:@\d+$/ : /^\d+:@\d+\.%\d+$/);
+    if (['load-buffer', 'delete-buffer'].includes(cmd)) rest.splice(at, 2); // here a text is there for all
+    const child = execFile(bin, ['-S', socket, '-f', '/dev/null', cmd, ...rest], { timeout: 4000, env: { ...process.env, TMUX: '', SHELL: '/bin/bash', PS1: '$ ' } },
+      (err, out, stderr) => (err ? reject(Object.assign(err, { stderr })) : resolve(out.replace(/\n/g, '\r\n'))));
+    child.stdin.on('error', () => {}).end(input);
+  });
+  t.after(() => new Promise(done => execFile(bin, ['-S', socket, 'kill-server'], done)));
+  const terminal = terminals({ projects: [root], execute, bin, system: 'win32' });
+  assert.deepEqual(await terminal.list(), []);
+  const pane = await terminal.open(root, noCheck), other = await terminal.open(root, noCheck);
+  const { id } = pane;
+  assert.notEqual(id, other.id);
+  const until = async f => { for (let i = 0; i < 60; i++) { const now = await f(); if (now) return now; await new Promise(r => setTimeout(r, 100)); } assert.fail('It did not happen: ' + f); };
+  await terminal.start(pane, 'echo "$((40+2)) it\'s; here"', `claude:${logId}`);
+  await until(async () => /^42 it's; here$/m.test((await terminal.screen(id)).text));
+  assert.equal((await terminal.list()).find(p => p.id === id).chat, `claude:${logId}`);
+  const { program, fits } = await terminal.screen(id, { cols: 47, rows: 32, opened: true });
+  assert.deepEqual([program, fits], ['bash', true]);
+  await terminal.input({ id, program, text: 'echo $COLUMNS-$LINES', submit: true }, noCheck);
+  await until(async () => /^47-3\d$/m.test((await terminal.screen(id, { cols: 47, rows: 32 })).text));
+  assert.deepEqual(await terminal.seenIn([pane.pid]), { session: pane.session, viewers: [] });
+  await terminal.close({ id: other.id, program }, noCheck);
+  await until(async () => (await terminal.list()).length === 1);
+  assert.deepEqual([...asked].sort(), ['capture-pane', 'display-message', 'kill-pane', 'list-panes', 'load-buffer', 'new-session', 'paste-buffer', 'resize-window', 'send-keys', 'set-option']);
+});
+
 test('the moment after the last shared terminal has closed is no error', async () => {
   const ends = ['server exited unexpectedly', 'no current target'];
   const fail = stderr => Promise.reject(Object.assign(Error('tmux'), { stderr }));
@@ -444,7 +546,7 @@ test('a file from the phone gets a safe name of its own, for its owner only, and
   const fs = require('node:fs'), inbox = (root + '/data/from-phone').replace(/\\/g, '/');
   const own = createRemote({ terminal: stub().terminal });
   // Windows writes a place with other strokes, and so in quotes.
-  const remote = { receive: async (...file) => (await own.receive(...file)).replace(/^'(.*)'$/, '$1').replace(/\\/g, '/') };
+  const remote = { receive: async (...file) => (await own.receive(...file)).replace(/^(["'])(.*)\1$/, '$2').replace(/\\/g, '/') };
   const place = await remote.receive('../../.ssh/My photo (1).PNG', Buffer.from('one'));
   assert.equal(place, inbox + '/My-photo-1.PNG');
   assert.equal(fs.readFileSync(place, 'utf8'), 'one');

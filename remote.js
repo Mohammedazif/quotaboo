@@ -61,6 +61,12 @@ function dashboard(d, settings = {}) {
   };
 }
 
+// A file's place as it is typed for an AI. Programs on Windows expect " around one with a space.
+const typed = (file, system = process.platform) => {
+  if (system === 'win32') return /^[\p{L}\p{M}\p{N}\\/:._-]+$/u.test(file) ? file : `"${file}"`;
+  return /^[\p{L}\p{M}\p{N}/._-]+$/u.test(file) ? file : quote(file);
+};
+
 // Keep log parsing off the server's event loop. Neither queries nor excerpts are process arguments.
 function logs(request) {
   return new Promise((resolve, reject) => {
@@ -121,7 +127,7 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
   // A photo or file from the phone. It gets a name of its own here, and the answer is what to type for it in a terminal.
   const inbox = path.join(DIRS.data, 'from-phone');
   async function receive(called, bytes) {
-    if (!terminal.available) throw problem('Install tmux on the computer first.');
+    if (!terminal.available) throw problem(`Install ${terminal.name || 'tmux'} on the computer first.`);
     const all = String(called).normalize('NFC').split(/[\\/]/).pop();
     const ext = (/\.[A-Za-z0-9]{1,8}$/.exec(all) || [''])[0];
     const stem = all.slice(0, all.length - ext.length).replace(/[^\p{L}\p{M}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'file';
@@ -135,7 +141,7 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
       const file = path.join(inbox, stem + (n > 1 ? '-' + n : '') + ext);
       try { await fs.promises.writeFile(file, bytes, { flag: 'wx', mode: 0o600 }); }
       catch (e) { if (e.code === 'EEXIST' && n < 9999) continue; throw problem('This file can\'t be saved on the computer.'); }
-      return /^[\p{L}\p{M}\p{N}/._-]+$/u.test(file) ? file : quote(file);
+      return typed(file);
     }
   }
   function check() {
@@ -163,12 +169,13 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
           const matching = panes.filter(p => chain.includes(p.pid));
           if (matching.length === 1) row.terminal = matching[0].id;
         }
-        row.terminal ??= paneWith(panes, s)?.id;
+        // On Windows the terminals know the AI's own programs.
+        row.terminal ??= (s.pid && panes.find(p => p.pids?.includes(s.pid)) || paneWith(panes, s))?.id;
         if (!row.terminal && terminal.available) row.go = way(s);
       }
       return row;
     });
-    const shared = panes.map(p => pick(p, ['id', 'program', 'folder', 'session', 'window', 'target']));
+    const shared = panes.map(p => ({ ...pick(p, ['id', 'program', 'folder', 'session', 'window']), target: p.label || p.target }));
     // The reading is up to a minute old. Alerts are shown at once.
     const last = summary.alerts.reduce((n, a) => Math.max(n, a.at), 0);
     const alerts = [...since(last).reverse(), ...(d?.notifications || [])].map(n => {
@@ -183,7 +190,7 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
     } : {}) };
   }
   // The shared terminal that a chat was opened in from here. When its AI has ended, only a shell is left.
-  const paneWith = (panes, { tool, id }) => panes.find(p => p.chat === `${tool}:${id}` && !/^-?(?:ba|z|da|fi|k)?sh$/.test(p.program));
+  const paneWith = (panes, { tool, id }) => panes.find(p => p.chat === `${tool}:${id}` && !/^-?(?:(?:ba|z|da|fi|k|pw)?sh|powershell|cmd)$/.test(p.program));
   async function carryOn({ tool, id }, verify) {
     if (moving) throw problem('Another chat is opening. Try again.');
     moving = true;

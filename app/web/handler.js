@@ -184,6 +184,12 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
       const one = demo ? {} : auth(false);
       if (one.computer && (place || ['home', 'alerts', 'setup', 'computers', 'way', 'direct'].includes(route))) fail(403, 'Not from another computer.');
       if (one.computer && self && route === 'about') return send(200, self.about());
+      // It lets the phones of this computer use it too, so both directions need only one question.
+      if (one.computer && computers && route === 'back') {
+        auth(true);
+        if (remote.locked()) fail(423, 'Paused. Privacy mode is on.');
+        return send(200, await computers.given(one.id, body));
+      }
       if (one.computer && guests && route === 'guests') return send(200, guests(one.id, body));
       // Every computer, this one first. The phone names the one it means with each request.
       const list = async (control, mine) => {
@@ -192,7 +198,7 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         const now = mine || await remote.state(false);
         const latest = (now.alerts || []).filter(a => !a.muted).sort((a, b) => b.at - a.at)[0];
         return { ...add, computers: [{ id: '', name: remote.name || now.host || 'This computer', on: true, control, needs: Boolean(now.sessions?.some(s => s.waiting)), latest: latest ? { at: latest.at, title: latest.title, body: latest.body } : null },
-          ...computers.list().map(({ own, hosts, direct, ...c }) => ({ ...c, control: c.control && control, ...(direct?.length ? { direct, pass: pair.passed(key, c.id) } : {}) }))] };
+          ...computers.list().map(({ own, hosts, direct, mate, giving, note, ...c }) => ({ ...c, control: c.control && control, ...(direct?.length ? { direct, pass: pair.passed(key, c.id) } : {}) }))] };
       };
       // Its other addresses, and whether the app has a key for them already.
       const roads = demo || one.computer || !ways().length ? {} : { ways: ways().filter(w => w !== app), way: pair.fits(shown, app) };
@@ -202,10 +208,10 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         if (remote.locked()) fail(423, 'Paused. Privacy mode is on.');
         if (body.do === 'find') { computers.leave(); computers.search(); } // goes on while the phone asks again
         else if (body.do === 'join') computers.join(String(body.at || '').slice(0, 40));
-        else if (body.do === 'agree') computers.agree();
+        else if (body.do === 'agree') computers.agree(body.both === true);
         else if (body.do === 'leave') computers.leave();
         else if (body.do === 'remove') drop(String(body.id || ''));
-        return send(200, { joining: computers.joining(), looking: computers.looking(), there: computers.list().filter(c => !c.gone).map(({ id, name }) => ({ id, name })) });
+        return send(200, { joining: computers.joining(), looking: computers.looking(), there: computers.list().filter(c => !c.gone && !c.giving).map(({ id, name, note }) => ({ id, name, ...(note ? { note } : {}) })) });
       }
       if (place && route !== 'home' && route !== 'alerts' && route !== 'setup') {
         if (route !== 'state') auth(true);

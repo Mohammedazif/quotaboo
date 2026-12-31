@@ -234,10 +234,12 @@ async function run() {
   const number = await until('the question there', () => second.state().question?.number);
   await phoneText(`${number.slice(0, 3)} ${number.slice(3)}`);
   await phoneShot('phone-computer');
-  await tap('Yes, the same');
+  await phoneText('Both ways: phones connected to');
+  await tap('Yes, both ways');
   await phoneText('Now allow it on');
   second.act({ do: 'view', id: second.state().waiting });
-  await phoneText('Connected, only the dashboard');
+  await phoneText('Connected, you only see its dashboard');
+  await phoneText('has to allow this one full access first');
   await phoneShot('phone-computers');
   const passed = (await call('state')).computers.map(c => c.on);
   second.stop();
@@ -255,6 +257,12 @@ async function run() {
   w.show();
   await phoneText('Connected');
   await tap('Remove');
+  await phoneText('Scan to connect');
+  await tap('Cancel'); // also without any phone
+  await phoneText('No phone is connected yet');
+  await phoneText('Other computers');
+  await phoneShot('phone-none');
+  await tap('Connect a phone');
   await phoneText('Scan to connect');
   const gone = (await call('state')).error;
   await inPage(phone, "document.querySelector('header .switch').click()");

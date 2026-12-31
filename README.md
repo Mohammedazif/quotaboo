@@ -352,13 +352,14 @@ One icon on the phone can show all your computers. Your phone stays connected to
 
 1. Install the app on the other computer too, open **Phone** there and turn it on.
 2. On the phone, tap the computer's name at the top and choose **Add a computer**. You can also do it on the main computer, under **Phone**. If the other one isn't found, type its address. It's at the bottom of the Phone page there.
-3. Both show a number. If it's the same, confirm it where you started and allow it on the other computer.
+3. Both show a number. If it's the same, choose **Yes, both ways** or **Yes, one way** where you started, and allow it on the other computer.
 4. On the phone, tap the computer's name at the top and choose one.
 
 - **Limits, chats, terminals, usage and files** then come from the computer you chose. Its name is at the top, also above a terminal.
 - **Alerts** come from all of them, with the computer's name.
 - **If the main computer is off,** the phone goes straight to the others by itself, with the same icon. Open the app once while both are on, so it learns the way. This needs the [certificate](#phone-access) on the phone. The others then send their alerts themselves, for up to 30 days after the main computer was last on. If you're away from home, **Away from home** has to be on on the other computer as well.
 - **If another one is off,** the phone says so and gets it back by itself.
+- **One way or both ways:** one way, your phones use the other computer. Both ways, phones connected to the other computer can use this one too, with full access. For that, the other one has to allow full access as well. You can give or take this later under **Phone**, with **Its phones here**, without adding the computer again. Both computers need the same version of QuotaBoo.
 - **Access:** a phone that may only see the dashboard gets no terminal on any computer. A phone with full access can use the others as far as they allow the main computer. You can change or remove that on the other computer under **Phone**.
 - **Adding or removing one from the phone** needs full access. To remove one, tap the computer's name at the top and choose **Remove a computer**. Nothing on it is deleted.
 - **Linux, Windows and macOS** can be mixed.

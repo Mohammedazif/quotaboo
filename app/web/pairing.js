@@ -50,14 +50,17 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     invite = { qr: token(), pin: digits(6), until: now() + 120000, attempts: 5 };
     return { qr: invite.qr, pin: invite.pin, until: invite.until };
   }
+  function unused() {
+    const ids = new Set(active().map(d => d.id));
+    let id;
+    do { id = digits(4); } while (ids.has(id));
+    return id;
+  }
   // from: the address on the network. The same phone can come twice, with its browser and with the icon on its home screen.
   // computer: another computer that passes on what its phones want, with the number that both screens show, see computers.js.
   function wait(name, from, { computer, number } = {}) {
     invite = null;
-    const ids = new Set(active().map(d => d.id));
-    let id;
-    do { id = digits(4); } while (ids.has(id));
-    pending = { key: token(), id, name, from, computer, number, until: now() + 120000 };
+    pending = { key: token(), id: unused(), name, from, computer, number, until: now() + 120000 };
     notify(pending.id);
     return pending;
   }
@@ -92,6 +95,15 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     else devices.push({ id, name, computer, from, control: role === 'control', until: now() + life * 1000, seen: now(), keys: [hash(key)] });
     answered();
     return true;
+  }
+  // Another computer gets a key without asking here, because you chose that yourself, see give() in computers.js. old: its entry,
+  // if it has one. What that one can do stays as it is.
+  function grant(name, from, control, old) {
+    const key = token(), device = active().find(d => d.computer && d.id === old);
+    if (device) device.keys = [...device.keys, hash(key)].slice(-KEYS);
+    else devices.push({ id: unused(), name, computer: true, from, control: control === true, until: now() + life * 1000, seen: now(), keys: [hash(key)] });
+    keep();
+    return { id: device?.id || devices.at(-1).id, key };
   }
   const admit = device => Object.assign(device, { until: now() + life * 1000, seen: now(), keys: [...device.keys, hash(pending.key)].slice(-KEYS) });
   function answered() {
@@ -260,7 +272,7 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     for (const d of devices) if (d.push?.endpoint === endpoint) d.push = undefined;
     keep();
   }
-  return { issue, ask, subscribe, unsubscribe, listeners: () => active().filter(d => d.push).map(({ push, seen }) => ({ push, seen })), request, approve, same, combine, access, revoke, remove, auth, renew, home, resume, way, fits, pass, passed, passes, listening, host, hosted, ringing, heard, rang, hush, silence, visitors, comesFrom, knows: key => Boolean(find(key)), lifetime: life,
+  return { issue, ask, subscribe, unsubscribe, listeners: () => active().filter(d => d.push).map(({ push, seen }) => ({ push, seen })), request, approve, grant, same, combine, access, revoke, remove, auth, renew, home, resume, way, fits, pass, passed, passes, listening, host, hosted, ringing, heard, rang, hush, silence, visitors, comesFrom, knows: key => Boolean(find(key)), lifetime: life,
     rename, devices: () => active().map(({ id, name, nickname, computer, control, until, seen, visited, from }) => ({ id, name: nickname || name, own: name, computer: computer === true, control, until, seen, visited, from })),
     // The first two entries that can be one phone, without the ones you said no to.
     twins(apart = []) {

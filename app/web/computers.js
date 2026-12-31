@@ -119,16 +119,18 @@ async function each(list, look, atOnce = 48) {
 // vouch: { phones(id), rings(id), sender(rings), root(), make(hosts) }, so phones can go straight to the others while this one is
 // off, and get their alerts, see guests.js. nearby(): addresses to look at on the home network. own(): the addresses of this
 // computer. alert(name, a, straight): a new alert there. straight: the phones in rings(a.of) got it from there already.
-function computers({ name, saved = [], save = () => {}, changed = () => {}, nearby = () => [], own = () => [], alert = () => {}, vouch = null, now = () => Date.now() }) {
+// back: { of(name, host, mate), make(name, host, control, old), access(id, control), undo(key), root() }, for the other direction:
+// the phones of that computer here. It is a permission of its own, and only given by whoever sits here.
+function computers({ name, saved = [], save = () => {}, changed = () => {}, nearby = () => [], own = () => [], alert = () => {}, vouch = null, back = null, now = () => Date.now() }) {
   const fits = c => c && typeof c.id === 'string' && typeof c.key === 'string' && typeof c.root === 'string' && Array.isArray(c.hosts) && c.hosts.length && c.hosts.every(split);
   // on: undefined until the first answer.
   const live = c => ({ id: c.id, name: clean(c.name) || 'Computer', nickname: clean(c.nickname) || undefined, hosts: c.hosts.slice(0, 5), root: c.root, key: c.key, control: c.control === true,
-    direct: (Array.isArray(c.direct) ? c.direct : []).filter(isOrigin).slice(0, 4), sent: null, shared: 0, sharing: false,
+    direct: (Array.isArray(c.direct) ? c.direct : []).filter(isOrigin).slice(0, 4), mate: typeof c.mate === 'string' ? c.mate : undefined, giving: null, note: '', sent: null, shared: 0, sharing: false,
     on: undefined, gone: c.gone === true, needs: false, latest: null, heard: undefined, last: 0, asked: 0, sought: 0, wait: 30000, busy: false,
     agent: new https.Agent({ keepAlive: true, maxSockets: 8, minVersion: 'TLSv1.2', ca: `-----BEGIN CERTIFICATE-----\n${c.root.match(/.{1,64}/g).join('\n')}\n-----END CERTIFICATE-----\n` }) });
   let all = (Array.isArray(saved) ? saved : []).filter(fits).slice(0, LIMIT).map(live);
   let joining = null, looking = null;
-  const keep = () => save(all.map(({ id, name, nickname, hosts, root, key, control, gone, direct }) => ({ id, name, nickname, hosts, root, key, control, gone, direct })));
+  const keep = () => save(all.map(({ id, name, nickname, hosts, root, key, control, gone, direct, mate }) => ({ id, name, nickname, hosts, root, key, control, gone, direct, mate })));
   // Two with the same name get their address.
   const title = c => { const own = c.nickname || c.name; return all.some(o => o !== c && (o.nickname || o.name) === own) ? `${own} (${split(c.hosts[0]).host})` : own; };
   const find = id => all.find(c => c.id === id);
@@ -298,16 +300,63 @@ function computers({ name, saved = [], save = () => {}, changed = () => {}, near
   // Both have to agree: the other computer by allowing this one, and you here that the numbers are the same.
   function finish(mine) {
     if (joining !== mine || !mine.allowed || !mine.agreed) { changed(); return; }
-    joining = null;
-    const earlier = all.find(c => c.root === mine.root);
-    const c = live({ id: earlier?.id || randomBytes(6).toString('hex'), nickname: earlier?.nickname, name: mine.name, hosts: mine.hosts, root: mine.root, key: mine.key, control: mine.control });
+    const c = put(mine);
+    mine.key = ''; // it belongs to that computer now
+    look(c);
+    const done = () => { if (joining === mine) { joining = null; changed(); } };
+    if (mine.both && back) give(c.id, 'control').then(done); else done();
+  }
+  // Each computer is there once, also when it is added again.
+  function put({ name, hosts, root, key, control, mate }) {
+    const earlier = all.find(c => c.root === root);
+    const c = live({ id: earlier?.id || randomBytes(6).toString('hex'), nickname: earlier?.nickname, mate: mate || earlier?.mate, name, hosts, root, key, control });
     if (earlier) earlier.agent.destroy();
     all = earlier ? all.map(x => (x === earlier ? c : x)) : [...all, c];
     keep();
     changed();
-    look(c);
+    return c;
   }
-  const agree = () => { if (joining?.number && !joining.problem) { joining.agreed = true; finish(joining); } };
+  // both: its phones can use this computer too.
+  const agree = both => { if (joining?.number && !joining.problem) { Object.assign(joining, { agreed: true, both: both === true }); finish(joining); } };
+
+  // ---- The other direction
+  // That computer gets a key for this one. It goes over the connection that you compared the number for, so nobody else sees it.
+  async function give(id, role) {
+    const c = find(id);
+    if (!c || c.gone || c.giving || !back || !['control', 'view'].includes(role)) return;
+    const { host } = split(c.hosts[0]), old = back.of(c.name, host, c.mate), made = back.make(c.name, host, role === 'control', old);
+    Object.assign(c, { giving: role, note: '' });
+    changed();
+    const r = await reach(c, 'back', { key: made.key, name, root: back.root(), hosts: own() }, { ms: 15000 }).catch(() => null);
+    if (r?.status === 200) { c.mate = made.id; back.access(made.id, role); } else {
+      back.undo(made.key);
+      c.note = r?.status === 404 ? `Its phones can't use this computer yet. Update QuotaBoo on ${title(c)} first.`
+        : r?.status === 403 ? `Its phones can't use this computer yet. ${title(c)} has to allow this one full access first.`
+          : r?.status === 423 ? `Its phones can't use this computer yet. Privacy mode is on there.`
+            : `Its phones can't use this computer yet. ${title(c)} doesn't reach it. Is QuotaBoo allowed in this computer's firewall?`;
+    }
+    c.giving = null;
+    keep();
+    changed();
+  }
+  // And there: a computer that may do everything here gives this one a key. It has to work before it counts. mate: its entry here.
+  async function given(mate, b) {
+    const wrong = () => fail(400, 'That didn\'t work. Try again.');
+    const hosts = (Array.isArray(b.hosts) ? b.hosts : []).filter(h => typeof h === 'string' && split(h) && !own().includes(h)).slice(0, 5);
+    if (!isRandom(b.key) || typeof b.root !== 'string' || !hosts.length || b.root === back?.root()) wrong();
+    const root = Buffer.from(b.root, 'base64').toString('base64');
+    try { new X509Certificate(Buffer.from(root, 'base64')); } catch { wrong(); }
+    if (all.length >= LIMIT && !all.some(c => c.root === root)) fail(409, `Up to ${LIMIT} computers fit.`);
+    const its = { name: clean(b.name) || 'Computer', hosts, root, key: b.key, control: false, mate }, test = live({ id: 'new', ...its });
+    try {
+      let r = null;
+      for (const at of hosts) if ((r = await send({ at, key: test.key, agent: test.agent }, 'state', { view: true }, { ms: 4000 }).catch(() => null))) { its.hosts = [at, ...hosts.filter(h => h !== at)]; break; }
+      if (r?.status !== 200 || r.body.waiting) fail(409, 'No answer from that computer.');
+      its.control = r.body.full === true;
+    } finally { test.agent.destroy(); }
+    look(put(its));
+    return {};
+  }
   // Takes the question away there too.
   function leave() {
     const mine = joining;
@@ -354,13 +403,13 @@ function computers({ name, saved = [], save = () => {}, changed = () => {}, near
     return r.body;
   }
 
-  return { pass, check, search, join, agree, leave, remove, rename, share: shareAll,
+  return { pass, check, search, join, agree, give, given, leave, remove, rename, share: shareAll,
     direct: () => all.flatMap(c => (c.gone ? [] : c.direct)),
     has: id => Boolean(find(id)),
     // For the phone, and for the window.
-    list: () => all.map(c => ({ id: c.id, name: title(c), own: c.name, hosts: c.hosts, direct: c.gone ? [] : c.direct, on: c.on !== false, gone: c.gone, control: c.control, needs: c.needs && c.on !== false, latest: c.latest })),
-    joining: () => joining && { at: joining.at, name: joining.name, number: joining.number, agreed: joining.agreed, problem: joining.problem },
-    looking: () => looking && { busy: looking.busy, found: looking.found.filter(f => !own().includes(f.at)) },
+    list: () => all.map(c => ({ id: c.id, name: title(c), own: c.name, hosts: c.hosts, direct: c.gone ? [] : c.direct, on: c.on !== false, gone: c.gone, control: c.control, needs: c.needs && c.on !== false, latest: c.latest, mate: c.mate, giving: c.giving, note: c.note })),
+    joining: () => joining && { at: joining.at, name: joining.name, number: joining.number, agreed: joining.agreed, problem: joining.problem, known: Boolean(joining.name && split(joining.at) && back?.of(joining.name, split(joining.at).host)) },
+    looking: () => looking && { busy: looking.busy, found: looking.found.filter(f => !own().includes(f.at)).map(f => ({ ...f, known: Boolean(back?.of(f.name, split(f.at).host)) })) },
     stop() { leave(); for (const c of all) { c.agent.destroy(); c.on = undefined; } } };
 }
 

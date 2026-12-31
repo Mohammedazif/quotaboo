@@ -224,7 +224,7 @@ async function addComputer() {
     if (sheet !== mine) return;
     now = r;
     const fresh = r.there.find(c => !before.has(c.id));
-    if (fresh) { now = {}; dismiss(); toast(fresh.name + ' was added. Tap ' + (nameOf(place) || data?.host || 'the name') + ' at the top to switch.'); schedule(0); return; }
+    if (fresh) { now = {}; dismiss(); toast(fresh.name + ' was added. ' + (fresh.note || 'Tap ' + (nameOf(place) || data?.host || 'the name') + ' at the top to switch.')); schedule(0); return; }
     const { joining: j, looking: l } = r;
     if (j) typing = false;
     const same = typing ? 'typing' : JSON.stringify([j, l]);
@@ -242,7 +242,8 @@ async function addComputer() {
     } else if (j?.problem) box.replaceChildren(el('p', 'warn', j.problem), button('Try again', () => ask('join', { at: j.at }), 'primary'), link('Cancel', () => ask('find')));
     else if (j && !j.number) box.replaceChildren(wait('Asking ' + (j.name || j.at) + '…'), link('Cancel', () => ask('find')));
     else if (j) box.replaceChildren(el('p', '', j.agreed ? 'Now allow it on ' + j.name + '.' : 'Does ' + j.name + ' show this same number?'), div('panel code', j.number.slice(0, 3) + ' ' + j.number.slice(3)),
-      ...(j.agreed ? [wait('Waiting for ' + j.name + '…')] : [button('Yes, the same', () => ask('agree'), 'primary')]), link('Cancel', () => ask('find')));
+      ...(j.agreed ? [wait('Waiting for ' + j.name + '…')] : j.known ? [button('Yes, the same', () => ask('agree'), 'primary')]
+        : [button('Yes, both ways', () => ask('agree', { both: true }), 'primary'), button('Yes, one way', () => ask('agree')), el('p', 'muted', 'Both ways: phones connected to ' + j.name + ' can use ' + (all.find(c => !c.id)?.name || data?.host || 'your main computer') + ' too, with full access.')]), link('Cancel', () => ask('find')));
     else {
       const found = (l?.found || []).map(f => {
         const b = button(null, () => ask('join', { at: f.at }), 'row terminal-row computer-row');

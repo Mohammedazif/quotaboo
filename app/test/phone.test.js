@@ -590,6 +590,12 @@ test('phone: another computer is added with the same number on both, and its ale
   // There it is among the computers, not the phones.
   const computers = b => b.phone.state().others.list.map(c => [c.name, Boolean(c.id), c.here?.control]);
   assert.deepStrictEqual([office.phone.phones(), office.phone.state().step, office.phone.state().phones, computers(office).map(c => c.slice(1))], [0, 'done', [], [[false, true]]]);
+  // You can look at the code there and go back, although no phone is connected to it.
+  office.phone.act({ do: 'connect' });
+  assert.strictEqual(office.phone.state().step, 'connect');
+  office.phone.act({ do: 'done' });
+  office.phone.look();
+  assert.deepStrictEqual([office.phone.state().step, office.phone.state().invite], ['done', null]);
   assert.deepStrictEqual(computers(main), [['office', true, undefined]]);
   assert.ok(!JSON.stringify(main.phone.state()).includes(JSON.parse(main.seen.kept.computers)[0].key)); // never in the window
 
@@ -624,6 +630,33 @@ test('phone: another computer is added with the same number on both, and its ale
   next.phone.act({ do: 'drop', id: one.id });
   await until(() => !office.phone.state().others.list.length);
   assert.deepStrictEqual(next.phone.state().others.list, []);
+});
+
+test('phone: two computers can use each other with one question, and each is one row', { skip: noOpenssl }, async t => {
+  const named = host => ({ locked: () => false, state: async () => ({ host, tools: [], sessions: [], alerts: [] }), action: async () => ({}) });
+  // Each with a certificate of its own, or they would be the same computer.
+  const [office, main] = await Promise.all(['two', 'one'].map(n => begin({ wifi: authority(n).wifi(HOST), createRemote: () => named({ two: 'office', one: 'main' }[n]) })));
+  t.after(() => { main.phone.stop(); office.phone.stop(); });
+  for (const { phone } of [main, office]) phone.act({ do: 'start' });
+  await until(() => [main, office].every(b => b.phone.state().on));
+  main.phone.act({ do: 'join', at: `${HOST}:${office.port}` });
+  const waiting = await until(() => main.phone.state().others.joining?.number && office.phone.state().waiting);
+  main.phone.act({ do: 'agree', both: true });
+  office.phone.act({ do: 'control', id: waiting });
+  const rows = b => b.phone.state().others.list.map(c => [c.name, Boolean(c.id), c.on, c.control, c.here?.control, c.note]);
+  await until(() => !main.phone.state().others.joining && rows(main)[0]?.[4] && rows(office)[0]?.[1]);
+  assert.deepStrictEqual([rows(main), rows(office)], [[['office', true, true, true, true, '']], [['main', true, true, true, true, '']]]);
+  // One direction ends, the other stays. Then it is given again from the list.
+  const [row] = main.phone.state().others.list;
+  main.phone.act({ do: 'give', id: row.id, device: row.here.id, role: 'none' });
+  assert.deepStrictEqual(rows(main), [['office', true, true, true, undefined, '']]);
+  main.phone.act({ do: 'give', id: row.id, role: 'view' });
+  await until(() => main.phone.state().others.list[0].here && !main.phone.state().others.list[0].giving);
+  assert.deepStrictEqual([rows(main), rows(office).length], [[['office', true, true, true, false, '']], 1]);
+  // Removed there: nothing is left on either side.
+  main.phone.act({ do: 'drop', id: row.id, device: main.phone.state().others.list[0].here.id });
+  assert.deepStrictEqual(main.phone.state().others.list, []);
+  await until(() => !office.phone.state().others.list[0]?.here);
 });
 
 test('phone: one that comes another way is the same phone, when you say so', { skip: noOpenssl }, async t => {

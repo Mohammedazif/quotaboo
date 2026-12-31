@@ -87,6 +87,7 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
   let pair = null, remote = null, problem = null, awayProblem = null;
   let agreed = false, checking = false, checked = 0, misses = 0; // whether this is a network you turned it on in
   let step = 'connect'; // or 'prepare' for a phone that doesn't trust this computer yet, or 'done'
+  let calm = false; // you cancelled, so the page stays with the list although nothing is connected yet
   let invite = null, setup = null;
   let choice = store.get('phoneAddress') || null; // the address you picked, if there are several
   let watcher = null, guard = null;
@@ -133,6 +134,9 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     own: () => opened().map(d => named(d.host)),
     // Only on a network you turned Phone on in.
     nearby: () => { const host = doors.home?.ready && doors.home.host; return host ? near(host, port) : []; },
+    // The other direction: the phones of that computer here. Its entry is found by its id, or by its name and address.
+    back: { of: (own, host, mate) => pair?.devices().find(d => d.computer && (d.id === mate || d.own === own && (!d.from || d.from === host)))?.id,
+      make: (...it) => pair.grant(...it), access: (id, role) => pair?.access(id, role), undo: key => pair?.remove(key), root: () => door()?.certificate.bytes.toString('base64') },
     alert: (from, a, straight) => tell([{ ...a, title: `${from}: ${a.title}` }], straight ? rings(a.of).map(l => l.push.endpoint) : []),
     // Phones go straight to the others while this one is off. They trust what this one signs.
     vouch: wifi.certify && { phones: id => (pair ? pair.passes(id) : []), rings, sender: list => push.slips(list.map(l => l.push.endpoint), sender()), root: () => door()?.certificate.bytes.toString('base64') || null, make: hosts => wifi.certify({ hosts, bin: mkcert(), dir: path.dirname(wifi.paths().cert) }) } });
@@ -260,7 +264,7 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     if (doors.home?.ready && !here(doors.home)) { shut('home'); startHome(); }
     const to = door();
     if (!to) return;
-    if (step === 'done' && !pair.devices().length) step = 'connect';
+    if (step === 'done' && !calm && !pair.devices().length) step = 'connect';
     if (step === 'prepare' && !setup?.back && setup?.door !== to) openSetup(null, to);
     if (step === 'connect' && !pair.pending() && watcher && !(invite?.door === to && pair.open())) newInvite(to);
   }
@@ -389,13 +393,14 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
   // Each computer once. This one can use it, or it can use this one, or both. here: what it may do here. They are two
   // permissions, and only shown together when its address and its name both fit.
   function list(devices) {
-    const left = devices.filter(d => d.computer);
-    return [...others.list().map(({ id, name, own, hosts, on: there, gone, control }) => {
-      const at = left.findIndex(d => d.own === own && (!d.from || hosts.some(h => split(h).host === d.from)));
-      return { id, name, on: there, gone, control, here: at < 0 ? null : entry(left.splice(at, 1)[0]) };
+    const left = devices.filter(d => d.computer), all = others.list(), mates = all.map(c => c.mate);
+    return [...all.map(({ id, name, own, hosts, on: there, gone, control, mate, giving, note }) => {
+      const known = left.findIndex(d => d.id === mate);
+      const at = known >= 0 ? known : left.findIndex(d => !mates.includes(d.id) && d.own === own && (!d.from || hosts.some(h => split(h).host === d.from)));
+      return { id, name, on: there, gone, control, giving, note, here: at < 0 ? null : entry(left.splice(at, 1)[0]) };
     }), ...left.map(d => ({ id: null, name: d.name, here: entry(d) }))];
   }
-  const allow = (id, role) => { if (pair?.approve(String(id), role)) { step = 'done'; invite = null; } };
+  const allow = (id, role) => { if (pair?.approve(String(id), role)) { step = 'done'; calm = false; invite = null; } };
   const actions = {
     start: ({ ip }) => { if (typeof ip === 'string') { choice = ip; store.set('phoneAddress', ip); if (doors.home && doors.home.host !== ip) shut('home'); } store.set('phoneOn', true); agreed = true; begin(); },
     stop: () => { wanted = false; store.set('phoneOn', false); stop(); problem = awayProblem = null; },
@@ -414,7 +419,7 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
       if (on === true) startAway();
       if (!greet && step !== 'done' && pair?.devices().length && !pair.pending()) { closeSetup(); step = 'done'; }
     },
-    done: () => { if (pair?.devices().length) { closeSetup(); step = 'done'; invite = null; } },
+    done: () => { if (running()) { closeSetup(); step = 'done'; calm = !pair.devices().length; invite = null; } },
     control: ({ id }) => allow(id, 'control'),
     view: ({ id }) => allow(id, 'view'),
     same: ({ id, as }) => { if (pair?.same(String(id), String(as))) { step = 'done'; invite = null; } }, // the phone that asks was allowed before
@@ -438,7 +443,9 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
       const at = await ask({ kind: 'input', title: 'Address of the other computer', hint: '192.168.1.20', text: 'Open Phone there. Its address is at the bottom of that page.' }, v => (split(v.trim()) ? null : 'It looks like 192.168.1.20.'));
       if (at !== undefined && running()) others.join(at.trim());
     },
-    agree: () => others.agree(),
+    agree: ({ both }) => others.agree(both === true),
+    // What the phones of a computer in the list can do here, without adding it again from there.
+    give: ({ id, device, role }) => { if (role === 'none') pair?.revoke(String(device)); else others.give(String(id), role); },
     leave: () => others.leave(),
     drop: ({ id, device }) => { if (id) others.remove(String(id)); if (device) pair?.revoke(String(device)); }, // in both directions
     call: async ({ id }) => {

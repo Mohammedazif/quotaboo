@@ -29,9 +29,12 @@ function toggle(name, on, onclick) {
   return flip;
 }
 
+// Another computer whose phones can use this one. They need no code here.
+const linked = s => s.others.list.find(c => c.here);
+
 function header(s) {
   const n = s.phones.length;
-  const [dot, text] = !s.wanted ? ['', 'Off'] : !s.on ? ['wait', s.starting ? 'Starting…' : s.problem?.elsewhere ? 'Paused, another network' : 'Waiting for your network'] : ['on', n ? `On, ${n} phone${n === 1 ? '' : 's'} allowed` : 'On, ready to connect'];
+  const [dot, text] = !s.wanted ? ['', 'Off'] : !s.on ? ['wait', s.starting ? 'Starting…' : s.problem?.elsewhere ? 'Paused, another network' : 'Waiting for your network'] : ['on', n ? `On, ${n} phone${n === 1 ? '' : 's'} allowed` : linked(s)?.on || linked(s)?.here.active ? `On, connected to ${linked(s).name}` : 'On, ready to connect'];
   const flip = toggle('Phone access', s.wanted, send(s.wanted ? 'stop' : 'start'));
   const back = button('‹', send('back'), 'back');
   back.setAttribute('aria-label', 'Back to the dashboard');
@@ -112,7 +115,7 @@ function prepare(s) {
         refused && el('p', { className: 'miss', textContent: `Your phone doesn't trust this computer yet. ${kind === 'android' ? 'The last step is' : 'One of the last two steps is'} missing.` }),
         more, seen && el('div', { className: 'wait', textContent: 'Goes on by itself when the phone is ready.' }))),
     el('section', { className: 'card other' }, el('div', {}, h('Set up before, or no certificate?', 'h3'), p('It also works without. The browser then warns you first.', 'soft small')), button('Skip this step', send('connect'))),
-    s.phones.length > 0 && el('div', { className: 'row' }, button('Cancel', send('done'), 'link')),
+    el('div', { className: 'row' }, button('Cancel', send('done'), 'link')),
   ];
 }
 
@@ -127,7 +130,7 @@ function connect(s) {
   return [ways(s), el('section', { className: 'card pair' }, code(s.invite.qr, 'Code that connects the phone'),
     el('div', { className: 'side' }, h('Scan to connect'), s.opening ? el('div', { className: 'wait', textContent: 'Your phone is opening QuotaBoo. If it doesn\'t, scan this code.' }) : p('Point the phone\'s camera at the code and tap the link.', 'soft'),
       el('div', {}, p('Or type this number in QuotaBoo on the phone:', 'soft small'), el('div', { className: 'pin', textContent: s.invite.pin }), p(timeLeft(s), 'soft small count')),
-      warns, el('div', { className: 'row' }, button(s.trusted ? 'Browser says “not private”?' : 'Set up the certificate', send('prepare'), 'link'), s.phones.length > 0 && button('Cancel', send('done'), 'link'))))];
+      warns, el('div', { className: 'row' }, button(s.trusted ? 'Browser says “not private”?' : 'Set up the certificate', send('prepare'), 'link'), button('Cancel', send('done'), 'link'))))];
 }
 
 function access(d, label) {
@@ -136,8 +139,23 @@ function access(d, label) {
   role.onchange = () => send('access', { id: d.id, role: role.value })();
   return role;
 }
+// What the phones of another computer can do here. You can give it without adding this one over there.
+function itsPhones(c) {
+  const label = `What the phones of ${c.name} can do here`;
+  if (!c.id) return access(c.here, label);
+  const role = access(c.here || {}, label);
+  role.append(el('option', { value: 'none', textContent: 'No access' }));
+  role.value = c.giving || (c.here ? c.here.control ? 'control' : 'view' : 'none');
+  role.disabled = Boolean(c.giving) || !c.here && !c.on;
+  role.onchange = () => send(c.here && role.value !== 'none' ? 'access' : 'give', { id: c.here && role.value !== 'none' ? c.here.id : c.id, device: c.here?.id, role: role.value })();
+  return role;
+}
 function phones(s) {
-  if (!s.phones.length) return el('section', { className: 'card' }, p('No phone is connected yet.', 'soft'), el('div', { className: 'row' }, button('Connect a phone', send('connect', { to: 'home' }), 'first')));
+  if (!s.phones.length) {
+    const main = linked(s);
+    return el('section', { className: 'card' }, p(main ? `Phones connected to ${main.name} can already use this computer. You don't need to connect them here.` : 'No phone is connected yet.', 'soft'),
+      el('div', { className: 'row' }, button('Connect a phone', send('connect', { to: 'home' }), main ? 'link' : 'first')));
+  }
   const two = s.twins && s.twins.map(id => s.phones.find(d => d.id === id));
   const names = two?.every(Boolean) && two.map(d => d.name);
   return el('section', { className: 'card' }, s.phones.map(d => {
@@ -163,22 +181,24 @@ function others({ others: o }) {
     const remove = button('Remove', send('drop', { id: c.id, device: here?.id }));
     remove.setAttribute('aria-label', `Remove ${c.name}`);
     const [on, text] = here?.visited && !(c.id ? c.on : here.active) ? [true, 'It\'s off. Its phone is connected here directly.'] : !c.id ? [here.active, here.active ? 'Connected. Its phones can use this computer.' : ago(here.seen)] : c.gone ? [false, 'Doesn\'t allow this computer any more. Add it again.']
-      : !c.on ? [false, 'Not reachable'] : [true, c.control ? 'Connected, full access' : 'Connected, only the dashboard'];
+      : !c.on ? [false, 'Not reachable'] : [true, c.control ? 'Connected, you have full access there' : 'Connected, you only see its dashboard'];
     return el('div', { className: 'phone' }, drawing(COMPUTER, 32), el('div', { className: 'grow' }, el('div', { className: 'row device-name' }, h(c.name, 'h3'), rename),
       el('div', { className: 'state soft small' }, el('i', { className: `dot ${on ? 'on' : ''}` }), text),
-      here && el('label', { className: 'row soft small its' }, 'Its phones here:', access(here, `What the phones of ${c.name} can do here`))), remove);
+      (here || !c.gone) && el('label', { className: 'row soft small its' }, 'Its phones here:', itsPhones(c)), c.note && p(c.note, 'miss small')), remove);
   };
   const found = f => {
     const add = !f.old && button('Add', send('join', { at: f.at }));
     if (add) add.setAttribute('aria-label', `Add ${f.name}`);
-    return el('div', { className: 'phone' }, drawing(COMPUTER, 28), el('div', { className: 'grow' }, h(f.name || f.at, 'h3'), p(f.old ? 'Update QuotaBoo there first.' : f.at, 'soft small')), add);
+    return el('div', { className: 'phone' }, drawing(COMPUTER, 28), el('div', { className: 'grow' }, h(f.name || f.at, 'h3'), p(f.old ? 'Update QuotaBoo there first.' : f.known ? 'Its phones can use this computer already. Add it to use it from phones here too.' : f.at, 'soft small')), add);
   };
   const { joining: j, looking: l } = o;
   const type = button('Type an address', send('address'), 'link'), cancel = button('Cancel', send('leave'), 'link');
   const adding = j ? j.problem ? [p(j.problem, 'miss'), el('div', { className: 'row' }, button('Try again', send('join', { at: j.at })), cancel)]
     : !j.number ? [el('div', { className: 'wait', textContent: `Asking ${j.name || j.at}…` }), el('div', { className: 'row' }, cancel)]
       : [el('div', { className: 'match' }, p(`Does ${j.name} show this same number?`), el('div', { className: 'number six', textContent: `${j.number.slice(0, 3)} ${j.number.slice(3)}` }),
-        j.agreed ? el('div', { className: 'wait', textContent: `Now allow it on ${j.name}.` }) : button('Yes, the same', send('agree'), 'first'), cancel)]
+        j.agreed ? el('div', { className: 'wait', textContent: `Now allow it on ${j.name}.` }) : j.known ? button('Yes, the same', send('agree'), 'first')
+          : [el('div', { className: 'row' }, button('Yes, both ways', send('agree', { both: true }), 'first'), button('Yes, one way', send('agree'))),
+            p(`Both ways: phones connected to ${j.name} can use this computer too, with full access.`, 'soft small')], cancel)]
     : l ? [...l.found.map(found), l.busy ? el('div', { className: 'wait', textContent: 'Looking on your network…' }) : !l.found.length && p('None found. Open QuotaBoo on the other computer and turn on Phone there.', 'soft'),
       el('div', { className: 'row' }, !l.busy && button('Look again', send('find'), 'link'), type, cancel)]
       : [el('div', { className: 'row' }, button('Add a computer', send('find'), 'link'))];

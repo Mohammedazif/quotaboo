@@ -7,6 +7,7 @@ const https = require('node:https');
 const net = require('node:net');
 const tls = require('node:tls');
 const { fail } = require('./pairing.js');
+const { isOrigin } = require('./guests.js');
 
 const PORT = 4390;
 const LIMIT = 8; // computers
@@ -115,16 +116,19 @@ async function each(list, look, atOnce = 48) {
 
 // ---- The computers that this one passes on to.
 // saved, save: what is kept for the next start. It has a key for each of them, so it belongs in a file only you can read.
-// nearby(): addresses to look at on the home network. own(): the addresses of this computer. alert(name, a): a new alert there.
-function computers({ name, saved = [], save = () => {}, changed = () => {}, nearby = () => [], own = () => [], alert = () => {}, now = () => Date.now() }) {
+// vouch: { phones(id), rings(id), sender(rings), root(), make(hosts) }, so phones can go straight to the others while this one is
+// off, and get their alerts, see guests.js. nearby(): addresses to look at on the home network. own(): the addresses of this
+// computer. alert(name, a, straight): a new alert there. straight: the phones in rings(a.of) got it from there already.
+function computers({ name, saved = [], save = () => {}, changed = () => {}, nearby = () => [], own = () => [], alert = () => {}, vouch = null, now = () => Date.now() }) {
   const fits = c => c && typeof c.id === 'string' && typeof c.key === 'string' && typeof c.root === 'string' && Array.isArray(c.hosts) && c.hosts.length && c.hosts.every(split);
   // on: undefined until the first answer.
   const live = c => ({ id: c.id, name: clean(c.name) || 'Computer', nickname: clean(c.nickname) || undefined, hosts: c.hosts.slice(0, 5), root: c.root, key: c.key, control: c.control === true,
+    direct: (Array.isArray(c.direct) ? c.direct : []).filter(isOrigin).slice(0, 4), sent: null, shared: 0, sharing: false,
     on: undefined, gone: c.gone === true, needs: false, latest: null, heard: undefined, last: 0, asked: 0, sought: 0, wait: 30000, busy: false,
     agent: new https.Agent({ keepAlive: true, maxSockets: 8, minVersion: 'TLSv1.2', ca: `-----BEGIN CERTIFICATE-----\n${c.root.match(/.{1,64}/g).join('\n')}\n-----END CERTIFICATE-----\n` }) });
   let all = (Array.isArray(saved) ? saved : []).filter(fits).slice(0, LIMIT).map(live);
   let joining = null, looking = null;
-  const keep = () => save(all.map(({ id, name, nickname, hosts, root, key, control, gone }) => ({ id, name, nickname, hosts, root, key, control, gone })));
+  const keep = () => save(all.map(({ id, name, nickname, hosts, root, key, control, gone, direct }) => ({ id, name, nickname, hosts, root, key, control, gone, direct })));
   // Two with the same name get their address.
   const title = c => { const own = c.nickname || c.name; return all.some(o => o !== c && (o.nickname || o.name) === own) ? `${own} (${split(c.hosts[0]).host})` : own; };
   const find = id => all.find(c => c.id === id);
@@ -162,7 +166,7 @@ function computers({ name, saved = [], save = () => {}, changed = () => {}, near
       const loud = (Array.isArray(b.alerts) ? b.alerts : []).filter(a => a && !a.muted && Number.isFinite(a.at) && a.title).sort((a, z) => a.at - z.at);
       const newest = loud.at(-1);
       // Its own clock says how old an alert is.
-      if (c.heard !== undefined) for (const a of loud.filter(a => a.at > c.heard && r.at - a.at < 600000).slice(-3)) alert(title(c), { title: clean(a.title, 120), body: clean(a.body, 400) });
+      if (c.heard !== undefined) for (const a of loud.filter(a => a.at > Math.max(c.heard, b.quiet || 0) && r.at - a.at < 600000).slice(-3)) alert(title(c), { title: clean(a.title, 120), body: clean(a.body, 400), of: c.id }, a.at <= b.rang);
       if (!b.locked) c.heard = Math.max(c.heard ?? 0, newest?.at || 0);
       c.latest = newest ? { at: newest.at, title: clean(newest.title, 120), body: clean(newest.body, 400) } : null;
     }
@@ -183,6 +187,30 @@ function computers({ name, saved = [], save = () => {}, changed = () => {}, near
     const hosts = [...new Set([c.hosts[0], ...r.body.hosts.filter(h => typeof h === 'string' && split(h)), ...c.hosts])].slice(0, 5);
     if (hosts.join() !== c.hosts.join()) { c.hosts = hosts; keep(); }
   }
+  // Tells it which phones may come by themselves, after each change and every ten minutes. The certificate is only made for
+  // addresses where it really answers, so it can't get one for somebody else's.
+  async function share(c) {
+    if (!vouch || c.gone || c.on === false || c.sharing) return;
+    const wishes = () => [vouch.phones(c.id), vouch.rings?.(c.id) || [], title(c)];
+    const [phones, listeners] = wishes(), want = JSON.stringify(wishes()), by = vouch.root();
+    if (!by || c.sent === want && now() - c.shared < 600000) return;
+    c.sharing = true;
+    try {
+      const said = { phones, by, ...(listeners.length ? { rings: { name: title(c), of: c.id, listeners, sender: vouch.sender(listeners) } } : {}) };
+      let r = await reach(c, 'guests', said);
+      const list = l => (Array.isArray(l) ? l : []).filter(h => typeof h === 'string' && net.isIPv4(h) && !own().some(o => split(o).host === h)).slice(0, 4);
+      if (r.status === 200 && list(r.body.need).length) {
+        const { port } = split(c.hosts[0]), there = [];
+        for (const h of list(r.body.all)) if (await send({ at: port === PORT ? h : `${h}:${port}`, key: c.key, agent: c.agent }, 'about', {}, { ms: 4000 }).then(a => a.status === 200, () => false)) there.push(h);
+        if (there.some(h => r.body.need.includes(h))) r = await reach(c, 'guests', { ...said, ...await vouch.make(there) });
+      }
+      const direct = (r.status === 200 && Array.isArray(r.body.at) ? r.body.at : []).filter(at => isOrigin(at) && list([new URL(at).hostname]).length).slice(0, 4);
+      Object.assign(c, { sent: want, shared: now() }); // an older version doesn't know this, and isn't asked again soon
+      if (direct.join() !== c.direct.join()) { c.direct = direct; keep(); changed(); }
+    } finally { c.sharing = false; }
+    if (JSON.stringify(wishes()) !== want) await share(c); // changed meanwhile
+  }
+  const shareAll = () => { for (const c of all) if (c.on) share(c).catch(() => {}); };
   // It can have a new address. Only the one with its certificate counts, and nothing is sent to any other.
   async function seek(c) {
     if (now() - c.sought < c.wait) return;
@@ -202,6 +230,7 @@ function computers({ name, saved = [], save = () => {}, changed = () => {}, near
     try {
       learn(c, await reach(c, 'state', { view: true }));
       if (!c.gone && now() - c.asked > 600000) await about(c);
+      await share(c).catch(() => {}); // the rest works without it
     } catch { off(c); await seek(c).catch(() => {}); } finally { c.busy = false; }
   }
   // Called every few seconds. soon: somebody is looking.
@@ -301,6 +330,7 @@ function computers({ name, saved = [], save = () => {}, changed = () => {}, near
     c.nickname = own && own !== c.name ? own : undefined;
     keep();
     changed();
+    shareAll();
   }
 
   // ---- What a phone wants from one of them
@@ -324,10 +354,11 @@ function computers({ name, saved = [], save = () => {}, changed = () => {}, near
     return r.body;
   }
 
-  return { pass, check, search, join, agree, leave, remove, rename,
+  return { pass, check, search, join, agree, leave, remove, rename, share: shareAll,
+    direct: () => all.flatMap(c => (c.gone ? [] : c.direct)),
     has: id => Boolean(find(id)),
     // For the phone, and for the window.
-    list: () => all.map(c => ({ id: c.id, name: title(c), own: c.name, hosts: c.hosts, on: c.on !== false, gone: c.gone, control: c.control, needs: c.needs && c.on !== false, latest: c.latest })),
+    list: () => all.map(c => ({ id: c.id, name: title(c), own: c.name, hosts: c.hosts, direct: c.gone ? [] : c.direct, on: c.on !== false, gone: c.gone, control: c.control, needs: c.needs && c.on !== false, latest: c.latest })),
     joining: () => joining && { at: joining.at, name: joining.name, number: joining.number, agreed: joining.agreed, problem: joining.problem },
     looking: () => looking && { busy: looking.busy, found: looking.found.filter(f => !own().includes(f.at)) },
     stop() { leave(); for (const c of all) { c.agent.destroy(); c.on = undefined; } } };

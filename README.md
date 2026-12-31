@@ -343,7 +343,7 @@ If Windows asks whether QuotaBoo may use your private networks, allow it.
 - **Privacy mode** pauses the phone, and its alerts.
 - **The same phone twice in the list?** Each icon, and each browser, has its own secret key, and that's how the computer knows it, not by its name. So two icons on one phone count as two. QuotaBoo asks whether they are the same phone, and then shows it once. **Remove** ends both.
 - **Several networks:** QuotaBoo takes the one with a router, not the ones of VirtualBox or VMware. If it's the wrong one, pick another at the bottom of the Phone page.
-- **It can't connect?** Keep the computer awake, and use the same network, not a guest network. A firewall must allow ports 4390 to 4392.
+- **It can't connect?** Keep the computer awake, and use the same network, not a guest network. A firewall must allow ports 4390 to 4396.
 - **The certificate** lets the phone trust whatever this computer signs. Its key stays in `~/.config/quotaboo/wifi/authority`. Never share that folder, and remove the certificate from the phone when you stop using this.
 
 ### Several computers
@@ -357,7 +357,8 @@ One icon on the phone can show all your computers. Your phone stays connected to
 
 - **Limits, chats, terminals, usage and files** then come from the computer you chose. Its name is at the top, also above a terminal.
 - **Alerts** come from all of them, with the computer's name.
-- **The main computer has to be on and awake,** so choose the one that runs most. If another one is off, the phone says so and gets it back by itself.
+- **If the main computer is off,** the phone goes straight to the others by itself, with the same icon. Open the app once while both are on, so it learns the way. This needs the [certificate](#phone-access) on the phone. The others then send their alerts themselves, for up to 30 days after the main computer was last on. If you're away from home, **Away from home** has to be on on the other computer as well.
+- **If another one is off,** the phone says so and gets it back by itself.
 - **Access:** a phone that may only see the dashboard gets no terminal on any computer. A phone with full access can use the others as far as they allow the main computer. You can change or remove that on the other computer under **Phone**.
 - **Adding or removing one from the phone** needs full access. To remove one, tap the computer's name at the top and choose **Remove a computer**. Nothing on it is deleted.
 - **Linux, Windows and macOS** can be mixed.
@@ -375,7 +376,7 @@ With [Tailscale](https://tailscale.com/download), your computer and your phone a
 - **One icon for both:** at home it uses your network, also without Tailscale, and away it uses Tailscale. Tap the computer's name on the phone to see which one. This needs the [certificate](#phone-access). If you have a second icon from before, you can delete it.
 - **It's off until you turn it on,** also when this computer is connected to Tailscale. If its Tailscale IP address changes, like with another account, you turn it on again.
 - **Who can connect:** everybody in your tailnet can ask, and only phones you allow get in. Nothing is opened to the rest of the internet.
-- **Several computers:** only the main one needs this, and those on another network.
+- **Several computers:** the main one needs this, and those on another network. Turn it on on the others too, if you want to reach them away from home while the main one is off.
 - **What Tailscale sees:** it connects the two devices, and passes the data on if they can't reach each other directly. It can't read it.
 - **It stopped working?** Look whether Tailscale is connected on both. It asks you to log in again from time to time, after 180 days unless you change that. The computer has to be awake.
 

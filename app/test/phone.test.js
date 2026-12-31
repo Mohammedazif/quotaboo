@@ -694,3 +694,174 @@ test('phone: two computers that use each other are one line each', { skip: noOpe
   assert.deepStrictEqual(a.phone.state().others.list, []);
   await until(() => !b.phone.state().others.list[0]?.here); // gone there as well
 });
+
+// A main computer with an authority of its own, and one more that its phones trust because of that.
+function authority(name) {
+  const file = f => path.join(root, `${name}${f}`), run = (...args) => execFileSync('openssl', args, { stdio: 'pipe' });
+  put(file('.cnf'), `[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=${name}\n[ext]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=keyCertSign\n`);
+  run('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '400', '-config', file('.cnf'), '-keyout', file('.key'), '-out', file('.pem'));
+  const sign = (hosts, to) => {
+    run('req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=x', '-keyout', `${to}.key`, '-out', `${to}.csr`);
+    put(`${to}.ext`, `subjectAltName=${hosts.map(h => `IP:${h}`).join()}\n`);
+    run('x509', '-req', '-in', `${to}.csr`, '-CA', file('.pem'), '-CAkey', file('.key'), '-CAcreateserial', '-days', '300', '-extfile', `${to}.ext`, '-out', `${to}.pem`);
+    return { cert: fs.readFileSync(`${to}.pem`, 'utf8'), key: fs.readFileSync(`${to}.key`, 'utf8') };
+  };
+  const x = new crypto.X509Certificate(fs.readFileSync(file('.pem'))), made = [];
+  return { ca: fs.readFileSync(file('.pem')), made, wifi: host => {
+    const dir = fs.mkdtempSync(path.join(root, `${name}-`)), own = sign([host], path.join(dir, 'own'));
+    put(path.join(dir, 'server.pem'), own.cert); put(path.join(dir, 'server-key.pem'), own.key);
+    return { dir, addresses: () => [{ ip: host, name: 'wlan0', usual: true }], pick: async () => ({ ip: host }), paths: () => ({ cert: path.join(dir, 'server.pem'), key: path.join(dir, 'server-key.pem') }),
+      prepare: () => ({ bytes: x.raw, fingerprint: x.fingerprint256, name }), certify: async ({ hosts }) => { made.push(hosts); return sign(hosts, path.join(dir, `for-${made.length}`)); } };
+  } };
+}
+
+test('phone: it goes straight to another computer while the main one is off', { skip: noSecond }, async t => {
+  const home = authority('home'), work = authority('work'), port = await freePort();
+  const news = [], sent = [], real = Date.now;
+  let late = 0, locked = false;
+  t.after(() => { Date.now = real; });
+  Date.now = () => real() + late;
+  const there = work.wifi(AWAY), named = (host, list = []) => ({ locked: () => host === 'work' && locked, state: async () => ({ host, tools: [], sessions: [], alerts: list }), action: async (route, body) => ({ route, text: body.text, on: host }) });
+  const sends = from => async (to, a, who) => { sent.push([from, a.title, a.of, to.endpoint, who]); };
+  const its = { port, wifi: there, createRemote: () => named('work', news), alerts: at => news.filter(a => a.at > at), send: sends('work') };
+  const main = await begin({ port, wifi: home.wifi(HOST), createRemote: () => named('home'), send: sends('home') }), office = await begin(its);
+  t.after(() => { main.phone.stop(); office.phone.stop(); });
+  for (const { phone } of [main, office]) phone.act({ do: 'start' });
+  await until(() => main.phone.state().on && office.phone.state().on);
+  const app = `https://${HOST}:${port}`;
+  const ask = (at, route, { key = '', cookie = '', origin = app, body = {}, method = 'POST', ca = home.ca } = {}) => new Promise((ok, no) => {
+    const url = new URL(at);
+    https.request({ host: url.hostname, port: url.port, path: route, method, ca, agent: false, headers: { origin, 'content-type': 'application/json', 'x-quotaboo': '1', ...(key ? { authorization: `Bearer ${key}` } : {}), ...(cookie ? { cookie } : {}) } }, res => {
+      let text = '';
+      res.on('data', d => { text += d; }).on('end', () => ok({ status: res.statusCode, body: text && JSON.parse(text), cookie: (res.headers['set-cookie'] || [''])[0].split(';')[0], allowed: res.headers['access-control-allow-origin'] }));
+    }).on('error', no).end(method === 'POST' ? JSON.stringify(body) : undefined);
+  });
+  const eventually = async look => { for (let n = 0; n < 400; n++) { const r = await look().catch(() => null); if (r) return r; await new Promise(ok => setTimeout(ok, 25)); } throw new Error('Waited too long'); };
+  main.phone.watch(true);
+  t.after(() => main.phone.watch(false));
+  main.phone.act({ do: 'connect' });
+  const first = await ask(app, '/api/pair', { body: { code: main.phone.state().invite.pin.replace(' ', '') } });
+  main.phone.act({ do: 'control', id: first.body.waiting });
+  const { cookie } = first, phoneId = main.phone.state().phones[0].id;
+
+  main.phone.act({ do: 'join', at: `${AWAY}:${port}` });
+  const id = await until(() => office.phone.state().waiting);
+  await until(() => main.phone.state().others.joining?.number);
+  main.phone.act({ do: 'agree' });
+  office.phone.act({ do: 'control', id });
+  // The main one gives it a certificate, only for the address where it answers. Nobody is let in yet.
+  const way = `https://${AWAY}:${port + 3}`;
+  const seen = await eventually(async () => { const c = (await ask(app, '/api/state', { cookie })).body.computers?.[1]; return c?.direct && c; });
+  assert.deepStrictEqual([seen.direct, seen.pass, home.made], [[way], false, [[AWAY]]]);
+  await assert.rejects(ask(way, '/api/here'));
+
+  // The phone gets a key for that computer only.
+  const { key } = (await ask(app, '/api/direct', { cookie, body: { id: seen.id } })).body;
+  const straight = await eventually(async () => { const r = await ask(way, '/api/state', { key }); return r.status === 200 && r; });
+  assert.deepStrictEqual([straight.body.host, straight.body.control, straight.body.computers, straight.allowed, straight.cookie], ['work', true, undefined, app, '']);
+  assert.deepStrictEqual((await ask(way, '/api/input', { key, body: { text: 'ls' } })).body, { route: 'input', text: 'ls', on: 'work' });
+  assert.strictEqual((await ask(app, '/api/state', { cookie })).body.computers[1].pass, true);
+  assert.strictEqual((await ask(app, '/api/state', { key })).status, 401); // not here
+  assert.ok(!JSON.stringify([main.seen.kept, office.seen.kept]).includes(key));
+  for (const [status, route, more] of [[401, '/api/state', {}], [401, '/api/state', { key: 'x'.repeat(43) }], [404, '/api/state', { key, origin: way }], [404, '/api/state', { key, origin: `https://${AWAY}:${port}` }], [404, '/', { key, method: 'GET' }],
+    [403, '/api/pair', { key }], [403, '/api/ask', { key }], [403, '/api/home', { key }], [403, '/api/alerts', { key }], [403, '/api/guests', { key }], [403, '/api/logout', { key }]]) assert.strictEqual((await ask(way, route, more)).status, status, route);
+  await assert.rejects(ask(way, '/api/state', { key, ca: work.ca })); // it is the main one's certificate
+
+  // What the phone may do is said there at once.
+  main.phone.act({ do: 'access', id: phoneId, role: 'view' });
+  await eventually(async () => (await ask(way, '/api/input', { key })).status === 403);
+  assert.strictEqual((await ask(way, '/api/state', { key })).body.control, false);
+  main.phone.act({ do: 'access', id: phoneId, role: 'control' });
+  await eventually(async () => (await ask(way, '/api/input', { key })).status === 200);
+
+  // Alerts: usually the main one fetches them and sends them on.
+  const endpoint = 'https://web.push.apple.com/abc', keys = { p256dh: Buffer.from([4, ...Array(64).fill(1)]).toString('base64url'), auth: Buffer.alloc(16).toString('base64url') };
+  assert.strictEqual((await ask(app, '/api/alerts', { cookie, body: { push: { endpoint, keys } } })).status, 200);
+  const { alertKey } = (await ask(app, '/api/state', { cookie })).body, secret = JSON.parse(main.seen.kept.phoneSender).private.d;
+  const rings = b => JSON.parse(b.seen.kept.phones)[0].rings;
+  await until(() => rings(office)?.listeners.length === 1);
+  assert.ok(!JSON.stringify(office.seen.kept).includes(secret)); // it can't make passes itself
+  const happens = (title, b = office) => { news.push({ at: Date.now(), title, body: 'x' }); b.phone.pass(); };
+  const all = () => sent.splice(0).map(s => s.slice(0, 3)), quiet = () => new Promise(ok => setTimeout(ok, 150));
+  late += 20e3; // the phone isn't looking any more
+  main.phone.pass();
+  await quiet();
+  happens('One');
+  late += 10e3;
+  main.phone.pass();
+  await until(() => sent.length);
+  late += 60e3;
+  office.phone.pass();
+  await quiet();
+  assert.deepStrictEqual(all(), [['home', 'work: One', seen.id]]);
+  // It is switched off right after it looked. The other one waits a moment, then sends the alert itself, and the next one at once.
+  main.phone.pass();
+  await quiet();
+  main.phone.act({ do: 'stop' });
+  happens('Two');
+  assert.deepStrictEqual(all(), []);
+  late += 50e3;
+  office.phone.pass();
+  office.phone.pass();
+  assert.deepStrictEqual(all(), [['work', 'work: Two', seen.id]]);
+  late += 60e3;
+  happens('Three');
+  const [[, , , to, who]] = sent;
+  assert.deepStrictEqual([to, who.public, Object.keys(who.slips)], [endpoint, alertKey, ['https://web.push.apple.com']]);
+  assert.match(require('../web/push.js').pass(to, who, Date.now()), /^vapid t=/);
+  assert.deepStrictEqual(all(), [['work', 'work: Three', seen.id]]);
+  // The app is open and shows it itself. And in Privacy mode nothing goes out, also not later.
+  await ask(way, '/api/state', { key });
+  happens('Seen');
+  late += 20e3;
+  locked = true;
+  happens('Secret');
+  locked = false;
+  office.phone.pass();
+  assert.deepStrictEqual(all(), []);
+  // The main one is back: it doesn't send the same ones again, and the next ones come from it.
+  main.phone.act({ do: 'start' });
+  await until(() => main.phone.state().on);
+  late += 30e3;
+  main.phone.pass();
+  await eventually(async () => (await ask(app, '/api/state', { cookie })).body.computers?.[1].on);
+  await quiet();
+  assert.deepStrictEqual(all(), []);
+  late += 20e3;
+  happens('Four');
+  main.phone.pass();
+  await until(() => sent.length);
+  late += 60e3;
+  office.phone.pass();
+  assert.deepStrictEqual(all(), [['home', 'work: Four', seen.id]]);
+
+  // The main one is off, and later the other one starts again.
+  main.phone.stop();
+  await assert.rejects(ask(app, '/api/here', { cookie }));
+  assert.strictEqual((await ask(way, '/api/input', { key })).status, 200);
+  office.phone.stop();
+  await assert.rejects(ask(way, '/api/here', { key }));
+  const again = await begin({ ...its, kept: office.seen.kept });
+  t.after(() => again.phone.stop());
+  // Something else has its port for a moment.
+  const taken = net.createServer().listen(port + 3, AWAY);
+  await new Promise(ok => taken.on('listening', ok));
+  again.phone.restore();
+  await until(() => again.phone.state().on);
+  await new Promise(ok => setTimeout(ok, 200));
+  await new Promise(ok => taken.close(ok));
+  await eventually(async () => (await ask(way, '/api/input', { key })).status === 200);
+  late += 60e3;
+  happens('Five', again);
+  assert.deepStrictEqual(all(), [['work', 'work: Five', seen.id]]); // it still has the passes
+  // Never more than the main computer itself.
+  again.phone.act({ do: 'access', id, role: 'view' });
+  assert.strictEqual((await ask(way, '/api/input', { key })).status, 403);
+
+  // The main computer is removed there: nobody comes in any more, and its certificate goes.
+  const files = () => fs.readdirSync(there.dir).filter(f => f.startsWith('main-'));
+  assert.strictEqual(files().length, 2);
+  again.phone.act({ do: 'remove', id });
+  await eventually(() => ask(way, '/api/here', { key }).then(() => false, () => true));
+  assert.deepStrictEqual(files(), []);
+});

@@ -162,7 +162,7 @@ function others({ others: o }) {
     rename.setAttribute('aria-label', `Rename ${c.name}`);
     const remove = button('Remove', send('drop', { id: c.id, device: here?.id }));
     remove.setAttribute('aria-label', `Remove ${c.name}`);
-    const [on, text] = !c.id ? [here.active, here.active ? 'Connected. Its phones can use this computer.' : ago(here.seen)] : c.gone ? [false, 'Doesn\'t allow this computer any more. Add it again.']
+    const [on, text] = here?.visited && !(c.id ? c.on : here.active) ? [true, 'It\'s off. Its phone is connected here directly.'] : !c.id ? [here.active, here.active ? 'Connected. Its phones can use this computer.' : ago(here.seen)] : c.gone ? [false, 'Doesn\'t allow this computer any more. Add it again.']
       : !c.on ? [false, 'Not reachable'] : [true, c.control ? 'Connected, full access' : 'Connected, only the dashboard'];
     return el('div', { className: 'phone' }, drawing(COMPUTER, 32), el('div', { className: 'grow' }, el('div', { className: 'row device-name' }, h(c.name, 'h3'), rename),
       el('div', { className: 'state soft small' }, el('i', { className: `dot ${on ? 'on' : ''}` }), text),

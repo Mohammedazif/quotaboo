@@ -152,4 +152,15 @@ function prepare({ host, cert, key, fresh = false, bin = 'mkcert' }, run = execF
   return { file, bytes: root.raw, fingerprint: root.fingerprint256, name: /^CN=(.*)$/m.exec(root.subject)?.[1] || 'mkcert' };
 }
 
-module.exports = { isPrivate, isTailscale, addresses, tailscale, address, pick, network, routerIn, cardIn, fair, paths, prepare };
+// A certificate for another computer, from the authority that this one's phones trust. Nothing of it stays here.
+async function certify({ hosts, bin = 'mkcert', dir = path.dirname(paths().cert) }) {
+  if (!hosts.length || !hosts.every(isIPv4)) throw Error('Invalid address.');
+  const to = fs.mkdtempSync(path.join(dir, 'for-'));
+  try {
+    const cert = path.join(to, 'cert.pem'), key = path.join(to, 'key.pem');
+    await new Promise((ok, no) => execFile(bin, ['-cert-file', cert, '-key-file', key, ...hosts], { env: { ...process.env, CAROOT: path.join(dir, 'authority') }, timeout: 20000, windowsHide: true }, e => (e ? no(e) : ok())));
+    return { cert: fs.readFileSync(cert, 'utf8'), key: fs.readFileSync(key, 'utf8') };
+  } finally { fs.rmSync(to, { recursive: true, force: true }); }
+}
+
+module.exports = { certify, isPrivate, isTailscale, addresses, tailscale, address, pick, network, routerIn, cardIn, fair, paths, prepare };

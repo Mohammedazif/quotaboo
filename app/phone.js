@@ -8,7 +8,9 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const os = require('os');
+const path = require('path');
 const { computers, welcome, split } = require('./web/computers.js');
+const { guests } = require('./web/guests.js');
 const { handler } = require('./web/handler.js');
 const { pairing, nicknameProblem } = require('./web/pairing.js');
 const push = require('./web/push.js');
@@ -109,18 +111,21 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     if (running()) others.check(Boolean(watcher) || pair.devices().some(d => !d.computer && Date.now() - d.seen < 20000)); // sooner while somebody looks
     let fresh = [];
     try { fresh = alerts(told).filter(a => a.at > told); } catch { /* next time */ }
-    if (!fresh.length) return;
-    told = Math.max(...fresh.map(a => a.at));
-    if (!remote || remote.locked()) return; // Privacy mode, and they don't come later either
-    tell(fresh.filter(a => !a.muted && Date.now() - a.at < 10 * 60e3).slice(-3));
+    if (fresh.length) told = Math.max(...fresh.map(a => a.at));
+    if (!remote || remote.locked()) { pair?.hush(Date.now()); visits?.ring(null); return; } // Privacy mode, and they don't come later either
+    const loud = fresh.filter(a => !a.muted && Date.now() - a.at < 10 * 60e3).slice(-3).map(({ title, body, at }) => ({ title, body, at }));
+    tell(loud.map(a => ({ ...a, of: '' })));
+    visits?.ring(loud);
   }
-  function tell(loud) { for (const { push: to, seen } of pair?.listeners() || []) if (Date.now() - seen > 12000) for (const a of loud) deliver(to, a); }
+  // had: the phones that got it already.
+  function tell(loud, had = []) { for (const { push: to, seen } of pair?.listeners() || []) if (Date.now() - seen > 12000 && !had.includes(to.endpoint)) for (const a of loud) deliver(to, a); }
 
   const opened = () => [doors.home, doors.away].filter(d => d?.ready);
   const running = () => opened().length > 0;
   const door = () => (doors[way]?.ready ? doors[way] : opened()[0] || null);
   const tailscale = () => wifi.tailscale?.() || null;
 
+  const rings = id => (pair ? pair.listening(id) : []); // the phones that get alerts straight from that computer
   // Other computers, for the same app on the phone, see web/computers.js. This one passes on what the phones want from them.
   const named = ip => (port === PORT ? ip : `${ip}:${port}`);
   const name = os.hostname();
@@ -128,7 +133,20 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     own: () => opened().map(d => named(d.host)),
     // Only on a network you turned Phone on in.
     nearby: () => { const host = doors.home?.ready && doors.home.host; return host ? near(host, port) : []; },
-    alert: (from, a) => tell([{ ...a, title: `${from}: ${a.title}` }]) });
+    alert: (from, a, straight) => tell([{ ...a, title: `${from}: ${a.title}` }], straight ? rings(a.of).map(l => l.push.endpoint) : []),
+    // Phones go straight to the others while this one is off. They trust what this one signs.
+    vouch: wifi.certify && { phones: id => (pair ? pair.passes(id) : []), rings, sender: list => push.slips(list.map(l => l.push.endpoint), sender()), root: () => door()?.certificate.bytes.toString('base64') || null, make: hosts => wifi.certify({ hosts, bin: mkcert(), dir: path.dirname(wifi.paths().cert) }) } });
+  // And the phones of a main computer here, see web/guests.js.
+  let visits = null;
+  const cardOf = id => { const dir = path.dirname(wifi.paths().cert); return { cert: path.join(dir, `main-${id}.pem`), key: path.join(dir, `main-${id}-key.pem`) }; };
+  let mains = new Set((store.get('phones') || []).filter(d => d?.computer).map(d => d.id));
+  function saved(list) {
+    store.set('phones', list);
+    const now = new Set(list.filter(d => d.computer).map(d => d.id));
+    visits?.clean([...mains].filter(id => !now.has(id)));
+    mains = now;
+    setImmediate(() => { visits?.sync(); others.share(); }); // after what is going on now
+  }
   // Every address a phone can use, for the app it has already, also the one at home while this computer is elsewhere.
   const homes = () => [...new Set([doors.home?.host, ...(store.get('phoneHomes') || [])])].filter(Boolean).slice(0, 3);
   const ways = () => [...homes(), store.get('phoneAway')].filter(Boolean).map(host => `https://${host}:${port}`);
@@ -315,12 +333,13 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     }
     if (which === 'home') problem = null;
     try {
-      pair ??= pairing({ control: true, lifetime: REMEMBER, saved: store.get('phones'), save: list => store.set('phones', list),
+      pair ??= pairing({ control: true, lifetime: REMEMBER, saved: store.get('phones'), save: saved,
         notify: () => { invite = null; if (step !== 'done') step = 'connect'; closeSetup(); asked(); changed(); } });
       remote ??= createRemote({ projects: projects() });
+      visits ??= guests({ pair, remote, port, files: cardOf, hosts: () => opened().map(d => d.host), options: { ...LIMITS, requestTimeout: 90000 }, guard: s => fair(s, { all: 40, each: 16 }), send });
       const setupFor = async () => { step = 'prepare'; const url = await openSetup(`${mine.origin}/`, mine); asked(); changed(); if (!url) throw new Error('No setup'); return url; };
       const self = welcome({ name, leaf: crypto.createHash('sha256').update(new crypto.X509Certificate(fs.readFileSync(files.cert)).raw).digest(), root: mine.certificate.bytes, hosts: () => opened().map(d => named(d.host)) });
-      const handle = handler({ origin: mine.origin, pair, remote, self, computers: others, ways, drop, check: files.check ? mine.checkAt : null, setup: setupFor, alerts: { key: sender().public } });
+      const handle = handler({ origin: mine.origin, pair, remote, self, computers: others, guests: (id, body) => visits.tell(id, body), ways, drop, check: files.check ? mine.checkAt : null, setup: setupFor, alerts: { key: sender().public } });
       mine.server = https.createServer({ ...LIMITS, requestTimeout: 90000, cert: fs.readFileSync(files.cert), key: fs.readFileSync(files.key), minVersion: 'TLSv1.2' }, handle);
     } catch (e) { forget(); failed({ text: `Phone access could not start: ${e.message}` }); return; }
     doors[which] = mine;
@@ -336,6 +355,7 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
       mine.ready = true;
       if (files.check) openChecker(mine, files.check);
       if (which === 'home') store.set('phoneHomes', homes());
+      visits.sync();
       if (which === 'away' && greet) { greet = false; closeSetup(); step = store.get('phoneTrusted') ? 'connect' : 'prepare'; }
       else if (alone) step = first();
       look();
@@ -343,7 +363,7 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     });
     changed();
   }
-  const forget = () => { if (!doors.home && !doors.away) pair = remote = invite = null; };
+  const forget = () => { if (!doors.home && !doors.away) { visits?.stop(); pair = remote = invite = visits = null; } else visits?.sync(); };
   function shut(which) {
     const mine = doors[which];
     if (!mine) return;
@@ -364,7 +384,7 @@ function create({ createRemote, projects, findBin, shared = null, refresh = () =
     start();
   }
 
-  const entry = d => ({ id: d.id, name: d.name, control: d.control, away: isTailscale(d.from), active: Date.now() - d.seen < 20000, seen: Math.floor(d.seen / 60000) * 60000 });
+  const entry = d => ({ id: d.id, name: d.name, control: d.control, away: isTailscale(d.from), active: Date.now() - d.seen < 20000, visited: Date.now() - (d.visited || 0) < 20000, seen: Math.floor(d.seen / 60000) * 60000 });
   const cards = () => { try { return wifi.addresses().map(({ ip, name }) => ({ ip, name })); } catch { return []; } };
   // Each computer once. This one can use it, or it can use this one, or both. here: what it may do here. They are two
   // permissions, and only shown together when its address and its name both fit.

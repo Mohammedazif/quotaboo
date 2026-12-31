@@ -13,13 +13,14 @@ addEventListener('activate', e => { e.waitUntil(caches.open(STORE).then(c => c.d
 addEventListener('push', e => {
   let alert = {};
   try { alert = e.data.json(); } catch { /* shown without its text */ }
-  e.waitUntil(registration.showNotification(String(alert.title || 'QuotaBoo'), { body: String(alert.body || ''), icon: '/icon-512.png' }));
+  e.waitUntil(registration.showNotification(String(alert.title || 'QuotaBoo'), { body: String(alert.body || ''), icon: '/icon-512.png', data: { of: alert.of } }));
 });
 addEventListener('notificationclick', e => {
   e.notification.close();
+  const of = e.notification.data?.of; // the computer it is about. '': the main one
   e.waitUntil(clients.matchAll({ type: 'window' }).then(all => {
-    if (!all[0]) return clients.openWindow('/#view=alerts');
-    all[0].postMessage('open-alerts');
+    if (!all[0]) return clients.openWindow('/#view=alerts' + (typeof of === 'string' ? '&computer=' + encodeURIComponent(of) : ''));
+    all[0].postMessage({ open: 'alerts', of });
     return all[0].focus();
   }));
 });

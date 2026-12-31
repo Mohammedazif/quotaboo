@@ -228,7 +228,7 @@ async function run() {
   second.act({ do: 'start' });
   await until('the second computer', () => second.state().on);
   await tap('Type an address');
-  await until('the field for the address', () => inDialogs(phone, `const i = root.querySelector('dialog[open] input'); if (i) { i.value = '127.0.0.1:${there}'; i.dispatchEvent(new Event('input', { bubbles: true })); } return Boolean(i);`));
+  await until('the empty field for the address', () => inDialogs(phone, `const i = root.querySelector('dialog[open] input'); if (!i || i.value !== '') return false; i.value = '127.0.0.1:${there}'; i.dispatchEvent(new Event('input', { bubbles: true })); return true;`));
   await press(phone, 'OK');
   const number = await until('the question there', () => second.state().question?.number);
   await phoneText(`${number.slice(0, 3)} ${number.slice(3)}`);

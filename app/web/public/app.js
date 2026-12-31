@@ -312,8 +312,8 @@ function toast(message) {
 // Which computer is on the screen, when the one this phone is connected to has others. Every request names it, so what is
 // typed can't reach another one. Pairing and alerts are always about the main one.
 let place = '', all = [];
-try { place = localStorage.getItem('quotaboo-computer') || ''; } catch { /* session only */ }
-const always = ['pair', 'ask', 'resume', 'logout', 'home', 'setup', 'alerts', 'computers', 'way', 'here'];
+try { place = given.get('computer') ?? (localStorage.getItem('quotaboo-computer') || ''); } catch { /* session only */ }
+const always = ['pair', 'ask', 'resume', 'logout', 'home', 'setup', 'alerts', 'computers', 'way', 'here', 'direct'];
 // ---- One app, every way to the computer: over the home network and with Tailscale. A browser sees two addresses there, and this
 // app belongs to the one it was opened from. So it knows the other ones, and has a key for them, see way() in pairing.js.
 const own = location.origin, onlyOwn = ['pair', 'ask', 'resume', 'home', 'setup', 'way'];
@@ -332,23 +332,61 @@ const post = (at, route, { headers, ...more } = {}) => fetch(at + '/api/' + rout
   headers: { 'Content-Type': 'application/json', 'X-QuotaBoo': '1', ...(roads.key ? { Authorization: 'Bearer ' + roads.key } : {}), ...headers },
 });
 // Asks at every address at once. The home network wins when it answers too: it is faster, and works without Tailscale.
-function findRoad() {
-  const all = [own, ...roads.others.filter(o => o !== own)], better = (a, b) => Number(tailnet(a)) < Number(tailnet(b));
-  return looking ||= new Promise(done => {
-    let best, refused, left = all.length, wait;
-    for (const at of all) {
-      post(at, 'here', { body: '{}', signal: AbortSignal.timeout(6000) }).then(r => {
-        if (r.ok) { if (!best || better(at, best)) best = at; }
-        else if (at === own) refused = own; // it is there, and says why itself
-      }, () => {}).then(() => {
-        if (!--left || (best && !tailnet(best))) done(best || refused);
-        else if (best) wait ??= setTimeout(() => done(best), 900);
-      });
-    }
-  }).then(best => { looking = null; looked = best ? Date.now() : 0; road = best || own; return Boolean(best); });
+const quickest = (all, headers) => new Promise(done => {
+  const better = (a, b) => Number(tailnet(a)) < Number(tailnet(b));
+  let best, refused, left = all.length, wait;
+  for (const at of all) {
+    post(at, 'here', { body: '{}', signal: AbortSignal.timeout(6000), headers }).then(r => {
+      if (r.ok) { if (!best || better(at, best)) best = at; }
+      else if (at === own) refused = own; // it is there, and says why itself
+    }, () => {}).then(() => {
+      if (!--left || (best && !tailnet(best))) done(best || refused);
+      else if (best) wait ??= setTimeout(() => done(best), 900);
+    });
+  }
+});
+const findRoad = () => looking ||= quickest([own, ...roads.others.filter(o => o !== own)])
+  .then(best => { looking = null; looked = best ? Date.now() : 0; road = best || own; if (best) bypass = null; return Boolean(best); });
+// ---- Straight to another computer, while the main one is off. That one gave this phone a key for it, see guests.js there.
+// lines: by computer. names: every computer, as the main one last said it. bypass: the line in use now.
+let lines = {}, names = [], bypass = null, seeking = null;
+try {
+  const kept = JSON.parse(localStorage.getItem('quotaboo-lines'));
+  if (kept && typeof kept.lines === 'object' && kept.lines && Array.isArray(kept.names)) ({ lines, names } = kept);
+} catch { /* only through the main one then */ }
+const keepLines = () => { try { localStorage.setItem('quotaboo-lines', JSON.stringify({ lines, names })); } catch { /* session only */ } };
+const straight = id => Boolean(id && lines[id]?.key && lines[id].at?.length);
+const offline = () => names.map(c => ({ ...c, on: straight(c.id), gone: false, needs: false, latest: null }));
+if (names.length) all = offline();
+// The main computer goes first when it answers as well: it knows all the others, and has their alerts.
+const seek = id => seeking ||= (async () => {
+  const main = findRoad(), there = quickest(lines[id].at, { Authorization: 'Bearer ' + lines[id].key });
+  const first = await Promise.race([main.then(ok => ok || there), there.then(async at => { if (at) await new Promise(ok => setTimeout(ok, 900)); return at && !looked ? at : main.then(ok => ok || at); })]);
+  if (first && first !== true) bypass = { id, at: first, since: Date.now() };
+  // This page was loaded before it could talk to that address. The copy on the phone may be newer.
+  else if (!first && outdated && !sessionStorage.getItem('quotaboo-again')) { sessionStorage.setItem('quotaboo-again', '1'); location.reload(); }
+  return Boolean(first);
+})().finally(() => { seeking = null; });
+async function along(id, route, { headers: { 'X-Computer': _, ...headers }, ...more }) {
+  if (Date.now() - bypass.since > 20000) { bypass.since = Date.now(); findRoad(); } // the main one can be back
+  let r;
+  try { r = await post(bypass.at, route, { ...more, headers: { ...headers, Authorization: 'Bearer ' + lines[id].key } }); } catch (e) { bypass = null; throw e; }
+  if (r.status === 401) { // not any more
+    lines[id] = { ...lines[id], key: '' };
+    keepLines();
+    bypass = null;
+    throw new TypeError('Not allowed');
+  }
+  r.straight = id;
+  return r;
 }
 async function toComputer(route, options) {
-  const many = roads.key && roads.others.length && !onlyOwn.includes(route);
+  const id = options.headers['X-Computer'];
+  if (straight(id)) {
+    if (!looked && bypass?.id !== id && !await seek(id)) throw new TypeError('Not reachable');
+    if (!looked && bypass?.id === id) return along(id, route, options);
+  }
+  const many = (straight(id) || roads.key && roads.others.length) && !onlyOwn.includes(route);
   if (many && !looked && !await findRoad()) throw new TypeError('Not reachable'); // before anything goes out, so nothing goes out twice
   if (many && Date.now() - looked > 60000) findRoad(); // you can be home again. This request doesn't wait for it.
   const at = many ? road : own;
@@ -358,9 +396,14 @@ async function toComputer(route, options) {
     keepRoads({ key: '' }); // that key doesn't count any more. The app's own address knows whether the phone is still allowed.
     road = own;
     return await post(own, route, options).catch(() => r);
-  } catch (e) { looked = 0; throw e; }
+  } catch (e) {
+    looked = 0;
+    // Only what changes nothing is asked a second time.
+    if (straight(id) && ['state', 'screen', 'chat'].includes(route) && !options.signal?.aborted) return toComputer(route, options);
+    throw e;
+  }
 }
-const roadName = () => (tailnet(road) ? 'with Tailscale' : 'over your network');
+const roadName = () => (tailnet(bypass?.at || road) ? 'with Tailscale' : 'over your network') + (bypass ? '. ' + nameOf('') + ' is off' : '');
 function where() {
   const all = [own, ...roads.others], away = all.some(tailnet), near = all.some(at => !tailnet(at));
   return away && near ? 'Are you on the same network, or is Tailscale connected on both?' : away ? 'Is Tailscale connected on both?' : 'Are both on the same network?';
@@ -379,6 +422,28 @@ async function learn(r) {
   asking = true;
   try { keepRoads({ key: (await api('way')).key }); looked = 0; } catch { /* with the next reading */ } finally { asking = false; }
 }
+// Which computers can be reached without the main one, and a key for each. Where they are changes with their network.
+let vouching = false;
+async function vouch(r) {
+  if (r.straight || r.locked || vouching) return;
+  vouching = true;
+  try {
+    const before = JSON.stringify(lines), list = (r.computers || []).filter(c => c.id && c.direct && !c.gone), next = {};
+    for (const c of list) {
+      const key = c.pass && lines[c.id]?.key || (await api('direct', { id: c.id }, '')).key;
+      next[c.id] = { key, at: c.direct };
+    }
+    const places = l => JSON.stringify(Object.values(l).flatMap(x => x.at).sort()), moved = places(next) !== places(lines);
+    const said = (r.computers || []).map(({ id, name, control }) => ({ id, name, control }));
+    if (JSON.stringify([next, said]) === JSON.stringify([lines, names])) return;
+    lines = next;
+    names = said;
+    keepLines();
+    if (JSON.stringify(lines) !== before) sessionStorage.removeItem('quotaboo-again');
+    // The copy on the phone says where the app may connect, so it is renewed while the main computer is there.
+    if (moved && list.length) { outdated = true; if (road === own) await fetch('/').catch(() => {}); }
+  } catch { /* with the next reading */ } finally { vouching = false; }
+}
 const toPlace = (at, route) => at && !always.includes(route) ? { 'X-Computer': at } : {};
 const nameOf = id => all.find(c => c.id === id)?.name;
 async function api(route, body = {}, at = place) {
@@ -387,6 +452,7 @@ async function api(route, body = {}, at = place) {
   });
   const value = await response.json();
   if (!response.ok) throw Object.assign(Error(value.error), { status: response.status });
+  if (response.straight && route === 'state') Object.assign(value, { straight: true, computer: at, computers: offline() });
   return value;
 }
 // Another computer in the same app. What was on the screen goes away first.
@@ -402,7 +468,7 @@ function change(id, view) {
   schedule(0);
 }
 // Every computer, for a page that has nothing else to show.
-const ways = () => all.length ? all.filter(c => c.id !== place).map(c => button('Go to ' + c.name, () => change(c.id), 'second')) : place ? [button('Go to your main computer', () => change(''), 'second')] : [];
+const ways = (only = () => true) => all.length ? all.filter(c => c.id !== place && only(c)).map(c => button('Go to ' + c.name, () => change(c.id), 'second')) : place ? [button('Go to your main computer', () => change(''), 'second')] : [];
 function computerRow(c) {
   const here = c.id === place;
   const state = c.gone ? 'Add it again on ' + all[0].name : !c.on ? 'Not reachable' : c.needs ? 'A chat needs you' : c.control ? 'Full access' : 'Only the dashboard';
@@ -493,6 +559,10 @@ const clean = () => document.querySelector('.confetti')?.remove();
 function signIn(message) {
   forget();
   keepRoads({ key: '' });
+  lines = {};
+  names = [];
+  bypass = null;
+  keepLines();
   road = own;
   const input = Object.assign(el('input', 'code'), { type: 'text', inputMode: 'numeric', placeholder: '000 000', maxLength: 7, required: true, autocomplete: 'one-time-code' });
   input.setAttribute('aria-label', 'Pairing code');
@@ -705,6 +775,7 @@ async function refresh() {
     if (r.waiting) return waiting(r.waiting);
     others(r);
     learn(r);
+    vouch(r);
     once = null;
     homeKey();
     trust(r.check);
@@ -750,7 +821,8 @@ async function refresh() {
     forget();
     restore = route;
     if (e.status === 503 && place) loading(title('Waiting for ' + (nameOf(place) || 'the other computer')), el('p', '', 'Is it on, with QuotaBoo open and Phone turned on?'), ...ways());
-    else loading(title('Waiting for your computer'), el('p', '', 'Is QuotaBoo open there, with Phone on? ' + where()));
+    else if (straight(place)) loading(title('Waiting for ' + nameOf(place)), el('p', '', 'It doesn\'t answer, and ' + nameOf('') + ' doesn\'t either. ' + where()), ...ways(c => straight(c.id)));
+    else loading(title('Waiting for ' + (nameOf('') || 'your computer')), el('p', '', 'Is QuotaBoo open there, with Phone on? ' + where()), ...ways(c => straight(c.id)));
     schedule(3000);
   } finally {
     if (polling === at) polling = null;
@@ -1679,8 +1751,10 @@ window.visualViewport?.addEventListener('scroll', sizeViewport);
 sizeViewport();
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
   navigator.serviceWorker.addEventListener('message', e => {
-    if (e.data !== 'open-alerts') return;
-    if (data && !document.hidden) go('Alerts');
+    if (e.data?.open !== 'alerts') return;
+    const { of } = e.data;
+    if (typeof of === 'string' && of !== place) { change(of, 'Alerts'); restore = { page: 'Alerts' }; }
+    else if (data && !document.hidden) go('Alerts');
     else restore = { page: 'Alerts' };
   });
   navigator.serviceWorker.register('/sw.js').catch(() => { /* without it, the icon needs the computer to open */ });

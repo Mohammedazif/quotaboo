@@ -23,14 +23,19 @@ const alike = (a, b) => a !== b && !a.computer && !b.computer && a.name === b.na
 // lifetime: in seconds, counted from the last use when it is longer than a day.
 function pairing({ control = false, now = Date.now, notify = () => {}, lifetime: life = lifetime, saved = [], save = () => {} } = {}) {
   let invite, pending, asks = [], refusedUntil = 0;
+  let quiet = 0; // when Privacy mode was last on
+  const looked = new Map(); // when a phone was last here by itself, by the hash of its key
   let devices = (Array.isArray(saved) ? saved : []).filter(d => d && /^\d{4}$/.test(d.id) && Number.isFinite(d.until) && Array.isArray(d.keys))
     .map(d => ({ id: d.id, name: String(d.name || 'Phone').slice(0, 40), computer: d.computer === true || undefined, control: d.control === true, until: d.until, seen: d.seen || 0, keys: d.keys.map(String), from: d.from ? String(d.from) : undefined,
       nickname: nicknameProblem(d.nickname) ? undefined : d.nickname.trim() || undefined,
       ways: (Array.isArray(d.ways) ? d.ways : []).filter(w => w && [w.hash, w.of, w.at].every(x => typeof x === 'string')),
+      passes: (Array.isArray(d.passes) ? d.passes : []).filter(p => p && [p.hash, p.of, p.at, p.to].every(x => typeof x === 'string')),
+      guests: (Array.isArray(d.guests) ? d.guests : []).filter(g => g && [g.hash, g.at].every(x => typeof x === 'string')), slot: Number.isInteger(d.slot) ? d.slot : undefined,
+      rings: Array.isArray(d.rings?.listeners) && d.rings.sender ? d.rings : undefined,
       homes: (Array.isArray(d.homes) ? d.homes : []).filter(h => h && Number.isFinite(h.until) && typeof h.hash === 'string'), push: d.push?.endpoint && d.push.keys ? d.push : undefined }));
   function keep() {
-    for (const d of devices) d.ways = (d.ways || []).filter(w => d.keys.includes(w.of));
-    save(devices.map(({ id, name, nickname, computer, control, until, seen, keys, ways, from, homes, push }) => ({ id, name, nickname, computer, control, until, seen, keys, ways, from, homes, push })));
+    for (const d of devices) for (const what of ['ways', 'passes']) d[what] = (d[what] || []).filter(w => d.keys.includes(w.of));
+    save(devices.map(({ id, name, nickname, computer, control, until, seen, keys, ways, passes, guests, slot, rings, from, homes, push }) => ({ id, name, nickname, computer, control, until, seen, keys, ways, passes, guests, slot, rings, from, homes, push })));
   }
   const active = () => {
     const left = devices.filter(d => d.until > now());
@@ -108,7 +113,7 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     if (!a || !b || !alike(a, b)) return false;
     const [late, early] = a.seen < b.seen ? [b, a] : [a, b];
     Object.assign(a, { nickname: a.nickname || b.nickname, control: a.control && b.control, until: Math.max(a.until, b.until), seen: late.seen, from: late.from,
-      keys: [...early.keys, ...late.keys].slice(-KEYS), homes: [...(early.homes || []), ...(late.homes || [])].slice(-10), ways: [...(early.ways || []), ...(late.ways || [])], push: late.push || early.push });
+      keys: [...early.keys, ...late.keys].slice(-KEYS), homes: [...(early.homes || []), ...(late.homes || [])].slice(-10), ways: [...(early.ways || []), ...(late.ways || [])], passes: [...(early.passes || []), ...(late.passes || [])], push: late.push || early.push });
     devices = devices.filter(d => d !== b);
     keep();
     return true;
@@ -172,6 +177,63 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
   }
   const fits = (key, at) => Boolean(key) && active().some(d => wayOf(d, key)?.at === at);
   const comesFrom = at => active().some(d => d.ways?.some(w => w.at === at));
+  // The same for another computer, so the app can go straight there while this one is off, see guests.js. It is another key each
+  // time, because that computer sees it. to: which computer.
+  const appOf = (device, key) => wayOf(device, key)?.of || hash(key);
+  function pass(key, at, to) {
+    const device = auth(key), once = token(), of = appOf(device, key);
+    device.passes = [...(device.passes || []).filter(p => p.of !== of || p.to !== to), { hash: hash(once), of, at, to }];
+    keep();
+    return once;
+  }
+  const passed = (key, to) => { const d = find(key); return Boolean(d?.passes?.some(p => p.to === to && p.of === appOf(d, key))); };
+  const passes = to => active().filter(d => !d.computer).flatMap(d => (d.passes || []).filter(p => p.to === to).map(p => ({ hash: p.hash, at: p.at, control: d.control })));
+  // Those of them that get alerts, so that computer can send its own while this one is off.
+  const listening = to => active().filter(d => !d.computer && d.push && d.passes?.some(p => p.to === to)).map(d => ({ push: d.push, of: d.passes.filter(p => p.to === to).map(p => p.hash) }));
+  // And the other side: the phones that a main computer vouches for here. They can never do more than that computer itself.
+  // rings: how to send them alerts, see guests.js.
+  function host(id, list, most, rings) {
+    const device = active().find(d => d.id === id && d.computer);
+    if (!device) return null;
+    if (device.slot === undefined) {
+      const taken = devices.map(d => d.slot), free = Array.from({ length: most }, (_, i) => i).find(i => !taken.includes(i));
+      if (free === undefined) return null;
+      device.slot = free;
+    }
+    Object.assign(device, { guests: list, rings });
+    keep();
+    return device.slot;
+  }
+  const hosted = () => active().filter(d => d.computer && d.slot !== undefined && d.guests?.length).map(({ id, slot }) => ({ id, slot }));
+  // The main computers whose phones get alerts from here. heard: when it last asked for the alerts itself.
+  const ringing = () => active().filter(d => d.computer && d.rings?.listeners.length).map(({ id, rings, heard }) => ({ id, heard, ...rings,
+    listeners: rings.listeners.map(l => ({ ...l, seen: Math.max(0, ...l.of.map(h => looked.get(h) || 0)) })) }));
+  const heard = (id, at) => { const d = devices.find(d => d.id === id); if (d) d.heard = at; };
+  // The last alert that went out from here, so the main computer doesn't send it again. Or a phone that doesn't want them any more.
+  const rang = (id, at) => { const d = devices.find(d => d.id === id); if (d && at) d.rang = Math.max(d.rang || 0, at); return d?.rang || 0; };
+  const hush = at => { if (at) quiet = at; return quiet; }; // alerts from before that are never sent
+  function silence(id, endpoint) {
+    const d = devices.find(d => d.id === id);
+    if (!d?.rings) return;
+    d.rings = { ...d.rings, listeners: d.rings.listeners.filter(l => l.push.endpoint !== endpoint) };
+    keep();
+  }
+  // Stands in for all of this at the server for the phones of one main computer.
+  function visitors(id) {
+    const main = () => active().find(d => d.id === id && d.computer);
+    const guest = key => key && main()?.guests?.find(g => g.hash === hash(key));
+    return { comesFrom: at => Boolean(main()?.guests?.some(g => g.at === at)), fits: (key, at) => guest(key)?.at === at,
+      auth(key, write = false) {
+        const g = guest(key);
+        if (!g) fail(401, 'This phone isn\'t allowed here any more.');
+        const allowed = main().control && g.control;
+        if (write && !allowed) fail(403, 'This phone can only see the dashboard.');
+        main().visited = now();
+        looked.set(g.hash, now());
+        return { control: allowed };
+      },
+      waiting: () => null, knows: () => true, renew: () => false };
+  }
   // An icon on the home screen starts without the browser's cookie. It gets a key that works once, within a week.
   function home(key) {
     const device = auth(key), once = token();
@@ -198,8 +260,8 @@ function pairing({ control = false, now = Date.now, notify = () => {}, lifetime:
     for (const d of devices) if (d.push?.endpoint === endpoint) d.push = undefined;
     keep();
   }
-  return { issue, ask, subscribe, unsubscribe, listeners: () => active().filter(d => d.push).map(({ push, seen }) => ({ push, seen })), request, approve, same, combine, access, revoke, remove, auth, renew, home, resume, way, fits, comesFrom, knows: key => Boolean(find(key)), lifetime: life,
-    rename, devices: () => active().map(({ id, name, nickname, computer, control, until, seen, from }) => ({ id, name: nickname || name, own: name, computer: computer === true, control, until, seen, from })),
+  return { issue, ask, subscribe, unsubscribe, listeners: () => active().filter(d => d.push).map(({ push, seen }) => ({ push, seen })), request, approve, same, combine, access, revoke, remove, auth, renew, home, resume, way, fits, pass, passed, passes, listening, host, hosted, ringing, heard, rang, hush, silence, visitors, comesFrom, knows: key => Boolean(find(key)), lifetime: life,
+    rename, devices: () => active().map(({ id, name, nickname, computer, control, until, seen, visited, from }) => ({ id, name: nickname || name, own: name, computer: computer === true, control, until, seen, visited, from })),
     // The first two entries that can be one phone, without the ones you said no to.
     twins(apart = []) {
       const list = active();

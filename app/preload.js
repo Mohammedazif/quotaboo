@@ -87,7 +87,7 @@ const KINDS = {
     return { close: () => box.remove() };
   },
   input(id, q) {
-    const field = el('input', { type: q.password ? 'password' : 'text', value: q.value, placeholder: q.hint || '', spellcheck: false, autocomplete: 'off', ariaLabel: q.text || q.title || 'Answer' });
+    const field = el('input', { type: q.password ? 'password' : 'text', value: q.value ?? '', placeholder: q.hint || '', spellcheck: false, autocomplete: 'off', ariaLabel: q.text || q.title || 'Answer' });
     const problem = el('p', { className: 'problem', ariaLive: 'polite' });
     const ok = async () => { const p = await answer(id, 'accept', field.value); if (p) problem.textContent = p; };
     let turn = 0;

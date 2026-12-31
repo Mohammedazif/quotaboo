@@ -339,13 +339,19 @@ nav [aria-current] svg { fill: var(--selected) }
 .voice::backdrop { background: #10131dde }
 .voice .detail-head { padding-inline: max(var(--gutter),env(safe-area-inset-left)) max(var(--gutter),env(safe-area-inset-right)) }
 .voice-stage {
-  display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px var(--gutter); text-align: center;
+  display: grid; grid-template: auto minmax(110px,1fr) auto / minmax(0,1fr); justify-items: center; gap: 12px; padding: 20px 0; text-align: center;
   background: radial-gradient(ellipse at 50% 32%,var(--glow),transparent 68%); overflow-y: auto; overscroll-behavior: contain;
 }
 .voice-stage .link { gap: 7px }
-.voice-stage > * { flex: none; max-width: 100% }
-.voice-stage > :first-child { margin-top: auto }
-.voice-stage::after { content: ''; margin-bottom: auto }
+.voice-now { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 0 var(--gutter); max-width: 100% }
+.voice-now > * { max-width: 100% }
+.voice-talk { position: relative; width: 100%; display: flex; flex-direction: column; gap: 10px; padding: 16px var(--gutter) 4px; overflow-y: auto; overscroll-behavior: contain;
+  -webkit-mask: linear-gradient(transparent,#000 16px); mask: linear-gradient(transparent,#000 16px) }
+.voice-talk > * { flex: none }
+.voice-talk > :first-child { margin-top: auto }
+.voice-talk .voice-answer + .voice-question { margin-top: 12px }
+.voice-stage:has(.voice-talk:empty) { grid-template-rows: auto auto; align-content: center }
+.voice-talk:empty { display: none }
 .voice-stage .muted { font-size: 15px; max-width: 32ch }
 .voice-stage h2 { font-size: 25px; letter-spacing: -.9px }
 /* He floats while you think, sound comes to him from both sides while he listens, he bobs while he speaks, and sways while the AI works. */
@@ -371,7 +377,9 @@ nav [aria-current] svg { fill: var(--selected) }
 @keyframes lean { 50% { transform: translateY(-2px) scale(1.06) } }
 @keyframes chat { 0%,100% { transform: scale(1.05,.94) } 50% { transform: translateY(-5px) scale(.97,1.04) } }
 @keyframes sway { 0%,100% { transform: rotate(-5deg) } 50% { transform: rotate(5deg) } }
-.voice-stage:has(.voice-answer:not([hidden])) .voice-figure { width: 72px }
+.voice-stage:has(.voice-question) .voice-figure { width: 72px; margin-bottom: 4px }
+.voice-stage:has(.voice-question) .voice-now { gap: 7px }
+.voice-stage:has(.voice-question) h2 { font-size: 21px }
 .waveform { display: flex; align-items: center; height: 34px; gap: 5px; color: var(--accent) }
 .waveform i { background: currentColor; height: 5px; width: 5px; border-radius: 4px }
 .waveform i:nth-child(even) { height: 12px; animation-delay: -.25s }
@@ -380,9 +388,10 @@ nav [aria-current] svg { fill: var(--selected) }
 .voice:is([data-phase=listening],[data-phase=speaking]) .waveform i { animation-name: talk; animation-iteration-count: infinite; animation-duration: .72s }
 .voice[data-phase=listening] .waveform { color: var(--good) }
 @keyframes talk { 0%,100% { transform: scaleY(.45) } 45% { transform: scaleY(1.5) } }
-.voice-question, .voice-answer { white-space: pre-wrap; text-align: start; font-size: 16px; line-height: 1.5; padding: 12px 16px }
+.voice-question, .voice-answer { text-align: start; font-size: 16px; line-height: 1.5; padding: 12px 16px; margin: 0; overflow-wrap: anywhere }
+.voice-question { white-space: pre-wrap }
 .voice-question { align-self: end; background: var(--selected); border-radius: 20px 6px 20px 20px; max-width: 90% }
-.voice-answer { align-self: start; background: var(--card); border-radius: 6px 20px 20px; border: 1px solid var(--edge) }
+.voice-answer { align-self: start; max-width: 96%; background: var(--card); border-radius: 6px 20px 20px; border: 1px solid var(--edge) }
 .voice-dock {
   display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; padding: 12px var(--gutter) calc(16px + var(--safe-bottom));
   background: var(--card); border-top: 1px solid var(--edge); max-height: min(65dvh,calc(var(--visible-height,100dvh) - 72px)); overflow-y: auto;
@@ -409,7 +418,8 @@ nav [aria-current] svg { fill: var(--selected) }
 @media (max-width: 355px) { .composer .voice-shortcut { width: 34px } }
 @media (max-height: 690px) {
   .voice-stage { padding-block: 10px; gap: 5px }
-  .voice-figure { width: 56px }
+  .voice-now { gap: 5px }
+  .voice-stage .voice-figure { width: 56px }
   .waveform { display: none }
   .voice-stage h2 { font-size: 21px }
   .voice-stage .muted { font-size: 13px }
@@ -419,7 +429,7 @@ nav [aria-current] svg { fill: var(--selected) }
   .voice-settings label small { display: none }
 }
 @media (max-height: 560px) {
-  .voice-figure, .waveform { display: none }
+  .voice-stage .voice-figure, .waveform { display: none }
   .voice-stage { padding-block: 10px; gap: 6px }
   .voice-dock { gap: 5px; padding-block: 5px; max-height: 56dvh }
 }

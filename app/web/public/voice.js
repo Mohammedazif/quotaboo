@@ -47,8 +47,11 @@ function openVoice({ id, at, program, draft, save, send, back }) {
   const status = el('h2');
   status.setAttribute('role', 'status');
   const hint = text('');
-  const answer = div('voice-answer');
-  const request = el('p', 'voice-question');
+  const talk = div('voice-talk'); // the messages of this chat, the newest at the end
+  let browsing = false; // you scrolled through them yourself
+  talk.addEventListener('touchmove', () => { browsing = true; }, { passive: true });
+  talk.addEventListener('wheel', () => { browsing = true; }, { passive: true });
+  new ResizeObserver(() => { if (!browsing) toNewest(); }).observe(talk); // the buttons below take more or less room
   const replay = button(null, readLast, 'link');
   const edit = named(Object.assign(el('textarea'), { rows: 2, maxLength: 5000, placeholder: 'Your message', value: draft }), 'Voice message');
   const mic = button(null, toggleMic, 'second');
@@ -68,13 +71,14 @@ function openVoice({ id, at, program, draft, save, send, back }) {
     try { localStorage.setItem('quotaboo-voice', JSON.stringify({ speak: speak.input.checked, again: again.input.checked })); } catch { /* until it closes */ }
   };
   const settings = div('voice-settings', choice, canSpeak && session && speak.label, keepTalking && hasMic && session && again.label);
-  const stage = div('voice-stage', figure, waveform, status, hint, request, answer, replay);
+  const stage = div('voice-stage', div('voice-now', figure, waveform, status, hint), talk, replay);
   const dock = div('voice-dock', settings, edit, div('voice-buttons', mic, submit), notice);
   const dialog = el('dialog', 'voice', el('header', 'detail-head', badge(provider), heading, close), stage, dock);
   dialog.setAttribute('aria-label', 'Voice chat');
   document.body.append(dialog);
   sheet = dialog;
-  let phase, currentMood, recognition, capture, utterance, timer, lock, asked, counting = false, lastReply = '', sent = '', generation = 0;
+  let phase, currentMood, recognition, wrapUp, leftOver, capture, utterance, timer, lock, asked, counting = false, lastReply = '', sent = '', generation = 0;
+  let turns = [], total, drawn, recalled; // the turns before the one that sent and lastReply are about, and how many the chat has
   const active = () => sheet === dialog && !document.hidden && pane?.id === id && place === at;
   const valid = () => active() && data?.control && (!target || (linked()?.id === target.id && linked().tool === target.tool));
   const writable = () => target && !linked()?.waiting;
@@ -98,6 +102,7 @@ function openVoice({ id, at, program, draft, save, send, back }) {
   dialog.unheard = () => (['waiting', 'speaking'].includes(phase) && asked ? { ...asked, target, sent } : null);
   dialog.ended = () => {
     stop();
+    try { leftOver?.abort(); } catch { /* already ended */ }
     awake(false);
     if (valid()) save(edit.value);
     window.removeEventListener('pagehide', dismiss);
@@ -149,10 +154,7 @@ function openVoice({ id, at, program, draft, save, send, back }) {
     hint.textContent = note || (ready ? fallback : recording ? 'Tap Finish when you’re done.' :
       playing ? '' : next !== 'waiting' ? '' : asked?.read ? ai + ' answers again when that’s done.' : 'You can close this. The work goes on.');
     hint.hidden = !hint.textContent;
-    request.hidden = !sent;
-    request.textContent = sent;
-    answer.hidden = !lastReply;
-    answer.textContent = lastReply;
+    drawTalk();
     replay.hidden = !(ready && session && canSpeak);
     replay.replaceChildren(icon('speaker', 18), lastReply ? 'Read again' : 'Read the last answer');
     edit.hidden = !ready && !recording;
@@ -170,7 +172,33 @@ function openVoice({ id, at, program, draft, save, send, back }) {
       submit.disabled = false;
       submit.replaceChildren(icon('mic', 20), 'Talk');
     } else buttons();
-    if (next !== 'ready' || !lastReply) stage.scrollTop = 0;
+  }
+  function drawTalk() {
+    const all = [...turns, sent && { ask: sent, reply: lastReply }].filter(Boolean);
+    const key = JSON.stringify(all);
+    if (key === drawn) return;
+    drawn = key;
+    browsing = false;
+    talk.replaceChildren(...all.flatMap(t => [t.ask && el('p', 'voice-question', t.ask), t.reply && div('voice-answer written', ...written(t.reply))]).filter(Boolean));
+    toNewest();
+  }
+  // A long answer is read from its beginning.
+  function toNewest() { talk.scrollTop = sent ? [...talk.querySelectorAll('.voice-question')].at(-1).offsetTop - 16 : talk.scrollHeight; }
+  // The turn that was the last one until now. count: how many the chat has with it.
+  function keep(turn, count) {
+    if (!turn) return;
+    if (turns.length && (count != null && total != null ? count === total : turns.at(-1).ask === turn.ask)) turns.pop();
+    turns.push(turn);
+    total = count;
+  }
+  async function recall() {
+    try {
+      const before = (await api('chat', target, at)).turns;
+      if (!active()) return;
+      if (sent && sameTurn(before.at(-1), sent)) before.pop();
+      turns = before;
+      drawTalk();
+    } catch { /* talking works without them */ }
   }
   edit.onfocus = () => hold();
   edit.oninput = () => {
@@ -184,6 +212,7 @@ function openVoice({ id, at, program, draft, save, send, back }) {
   };
   engine.onchange = privacy;
   privacy();
+  if (target) recalled = Promise.resolve().then(recall);
   if (back && target && back.target.id === target.id && back.target.tool === target.tool) {
     ({ sent } = back);
     asked = back;
@@ -210,21 +239,13 @@ function openVoice({ id, at, program, draft, save, send, back }) {
     if (phase === 'listening') {
       show('transcribing');
       if (capture) capture.finish();
-      else settle();
+      else wrapUp();
       return;
     }
     stop();
     if (phase === 'speaking') return done(false);
     asked = null;
     show('ready');
-  }
-  // It ends by itself in the silence after you spoke, and is only cut off when that doesn't happen.
-  function settle() {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = setTimeout(() => { stop(); show('ready', 'That took too long. Check the words, or try again.'); }, 9000);
-      try { recognition.stop(); } catch { stop(); show('ready', 'The microphone stopped. Check the words.'); }
-    }, onApple ? 3000 : 600);
   }
   // What you said goes out by itself, unless you touch it.
   function countdown(left = 3) {
@@ -249,6 +270,7 @@ function openVoice({ id, at, program, draft, save, send, back }) {
     asked = null;
     const turn = generation;
     const prefix = edit.value.trimEnd();
+    const instead = 'If it doesn’t hear you, use the microphone on your keyboard.', unheard = 'Nothing was heard. Try again. ' + instead;
     const current = () => turn === generation && valid();
     const preview = value => {
       edit.value = [prefix, value.trim()].filter(Boolean).join(' ');
@@ -258,7 +280,7 @@ function openVoice({ id, at, program, draft, save, send, back }) {
       if (!current()) return;
       stop();
       preview(value);
-      show('ready', error || (!value.trim() ? 'Nothing was heard. Try again.' :
+      show('ready', error || (!value.trim() ? unheard :
         message().length > 5000 ? 'Shorten your message to 5,000 characters.' : undefined));
       if (error || !value.trim() || message().length > 5000 || !again.input.checked || !writable()) return;
       counting = true;
@@ -269,6 +291,7 @@ function openVoice({ id, at, program, draft, save, send, back }) {
       show('listening');
       clearTimeout(timer);
       timer = setTimeout(() => { if (current() && phase === 'listening') toggleMic(); }, 45000);
+      setTimeout(() => { if (current() && phase === 'listening' && edit.value.trimEnd() === prefix) hint.textContent = 'Nothing heard yet. ' + instead; }, 8000);
     };
     const failed = problem => {
       if (!current()) return;
@@ -277,7 +300,7 @@ function openVoice({ id, at, program, draft, save, send, back }) {
       const note = ['not-allowed', 'service-not-allowed', 'NotAllowedError'].includes(reason) ?
         'Allow the microphone and speech recognition for QuotaBoo in your phone’s settings, or use the microphone on your keyboard.' :
         reason === 'network' ? 'Speech can’t be recognized now. Use the microphone on your keyboard.' :
-        reason === 'no-speech' ? 'Nothing was heard. Try again.' :
+        reason === 'no-speech' ? unheard :
         reason === 'language-not-supported' ? 'Your language isn’t available here. Use the microphone on your keyboard.' :
         problem.status ? problem.message : 'The microphone didn’t work. Use the one on your keyboard.';
       finish('', note);
@@ -298,10 +321,32 @@ function openVoice({ id, at, program, draft, save, send, back }) {
       let transcript = '', interim = '';
       rec.onstart = started;
       rec.onspeechend = () => {
-        if (current() && phase === 'listening') { show('transcribing'); settle(); }
+        if (current() && phase === 'listening') { show('transcribing'); wrapUp(); }
+      };
+      let changed = 0;
+      wrapUp = () => {
+        clearTimeout(timer);
+        const since = Date.now();
+        if (!onApple) { // it still has to turn the last words into text
+          timer = setTimeout(() => {
+            timer = setTimeout(() => { stop(); show('ready', 'That took too long. Check the words, or try again.'); }, 9000);
+            try { rec.stop(); } catch { stop(); show('ready', 'The microphone stopped. Check the words.'); }
+          }, 600);
+          return;
+        }
+        // The words come while you speak, so they are complete once no more come. What is said later doesn't count.
+        (function look() {
+          if (!current()) return;
+          const words = transcript || interim, now = Date.now();
+          if (now - Math.max(since, changed) < (words ? 700 : 2000) && now - since < 3000) { timer = setTimeout(look, 100); return; }
+          recognition = null;
+          letGo(rec);
+          finish(words);
+        })();
       };
       rec.onresult = e => {
         if (!current()) return;
+        changed = Date.now();
         const parts = Array.from(e.results);
         transcript = parts.filter(result => result.isFinal).map(result => result[0].transcript).join(' ');
         interim = parts.map(result => result[0].transcript).join(' ');
@@ -321,8 +366,16 @@ function openVoice({ id, at, program, draft, save, send, back }) {
       }, current);
     } catch (e) { failed(e); }
   }
+  // The microphone closes by itself in the silence after you spoke. It gets a moment for that, and then it is closed.
+  function letGo(rec) {
+    leftOver = rec;
+    rec.onresult = rec.onerror = rec.onspeechend = null;
+    const wait = setTimeout(() => { try { rec.stop(); } catch { /* already ended */ } leftOver = null; }, 2000);
+    rec.onend = () => { clearTimeout(wait); if (leftOver === rec) leftOver = null; };
+  }
   // Goes on when nothing is being said. On an iPhone a few words come first if nothing was said since the last session.
   function whenSilent(go, current) {
+    if (leftOver) { setTimeout(() => { if (current()) whenSilent(go, current); }, 100); return; }
     if (!onApple || !canSpeak) return go();
     const rest = () => setTimeout(go, 400);
     if (listenedAt && spokenAt < listenedAt) {
@@ -346,7 +399,7 @@ function openVoice({ id, at, program, draft, save, send, back }) {
     else go();
   }
 
-  const latest = () => api('chat', { ...target, voice: true }, at);
+  const latest = async () => { await recalled; return api('chat', { ...target, voice: true }, at); }; // the computer reads one at a time
   // Letters and numbers only: a picture you added comes in front of it, and a program can change quotes and spaces.
   const bare = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
   const sameTurn = (turn, text) => bare(turn?.ask).includes(bare(text.slice(0, 2500)));
@@ -370,6 +423,7 @@ function openVoice({ id, at, program, draft, save, send, back }) {
       if (turn !== generation || !valid()) return;
       if (!ok) return show('ready', 'Look at the terminal before you send it again.');
       edit.value = '';
+      keep(before.turns.at(-1), before.count);
       sent = value;
       lastReply = '';
       asked = null;
@@ -382,7 +436,7 @@ function openVoice({ id, at, program, draft, save, send, back }) {
   // read: the answer you have already got, while its background tasks go on.
   function follow(turn, before, read) {
     const start = Date.now(), first = data;
-    let candidate, since, heard = start, moved = start;
+    let candidate, since, reading, newer, heard = start, moved = start;
     asked = { before, read };
     async function poll() {
       if (turn !== generation || !valid()) return;
@@ -403,9 +457,11 @@ function openVoice({ id, at, program, draft, save, send, back }) {
           candidate = null;
           if (!works && !now.background) { asked = null; return show('ready'); }
         } else if (fresh && last?.reply && !works) {
-          if (last.reply !== candidate) { candidate = last.reply; since = heard; }
-          // Some AIs don't say when an answer is complete. Then it has to stay the same for a while.
-          if (now.complete || heard - since > (known ? 3000 : 12000)) {
+          if (last.reply !== candidate) { candidate = last.reply; since = heard; reading = data.generatedAt; newer = 0; }
+          if (data.generatedAt !== reading) { reading = data.generatedAt; newer++; }
+          // Without word that it is complete, it can be a line in between. Then a later reading has to say that nothing works.
+          // The first one that comes can still be from before that line.
+          if (now.complete || newer > 1 || heard - since > 90000) {
             lastReply = last.reply;
             asked.more = now.background;
             if (speak.input.checked) play();
@@ -436,6 +492,9 @@ function openVoice({ id, at, program, draft, save, send, back }) {
       if (now.failed) return halted(now.failed);
       if (!last?.reply) return lastReply ? play() : show('ready', 'There is no answer yet.');
       asked = now.background && now.count != null ? { before: { count: now.count - 1 }, more: now.background } : null;
+      keep(last, now.count);
+      turns.pop(); // it is the current one again
+      if (total != null) total--;
       sent = last.ask;
       lastReply = last.reply;
       play();

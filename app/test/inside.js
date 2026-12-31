@@ -149,7 +149,8 @@ async function run() {
   const windows = BrowserWindow.getAllWindows().filter(b => b.isVisible()).length;
   const phoneErrors = [];
   phone.webContents.on('console-message', e => { if (e.level === 'error') phoneErrors.push(e.message); });
-  const phoneText = what => until(`"${what}" on the phone page`, () => inPage(phone, `document.querySelector('main').innerText.includes(${JSON.stringify(what)})`));
+  const phoneText = what => until(`"${what}" on the phone page`, () => inPage(phone, `document.querySelector('main').innerText.includes(${JSON.stringify(what)})`))
+    .catch(async e => { throw new Error(`${e.message}. It says: ${await inPage(phone, "document.querySelector('main').innerText")}`); });
   const tap = label => until(`the button ${label}`, () => inPage(phone, `(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent === ${JSON.stringify(label)}); if (b) b.click(); return Boolean(b); })()`));
   const wide = [];
   const phoneShot = async name => { if (await inPage(phone, 'document.documentElement.scrollWidth > innerWidth')) wide.push(name); await shot(phone, name); };

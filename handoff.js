@@ -119,7 +119,10 @@ function readCodex(file, r) {
     if (p.source && typeof p.source === 'object') r.chat.sub = true; // started by another chat
     if (p.git && p.git.branch) r.chat.branch = p.git.branch;
     if (p.type === 'turn_aborted') r.chat.failed = '';
-    else if (p.type === 'task_complete' && p.error) r.chat.failed = clean(p.error.message) || 'Error';
+    else if (p.type === 'task_complete') {
+      if (p.error) r.chat.failed = clean(p.error.message) || 'Error';
+      else r.chat.complete = true;
+    }
     const it = p.item;
     if (!it) return;
     if (it.type === 'UserMessage') r.ask(textOf(it.content).split('## My request for Codex:').pop(), d.timestamp);
@@ -131,11 +134,29 @@ function readCodex(file, r) {
   });
 }
 
+// How the last turn of a Grok 1.x chat went. The chat itself doesn't say, but the list of events next to it does.
+function grokTurn(file, r) {
+  const events = path.join(path.dirname(file), 'events.jsonl');
+  let last;
+  try {
+    const { size } = fs.statSync(events);
+    readLines(events, Math.max(0, size - 65536), line => { if (line.includes('"turn_')) last = parse(line) || last; });
+  } catch { return; }
+  const at = Date.parse(last?.ts), answered = r.chat.turns.at(-1)?.reply;
+  if (last?.type !== 'turn_ended' || Date.now() - at < 1500) r.chat.complete = false; // the answer can be written a moment later
+  else if (last.outcome === 'completed') r.chat.complete = answered ? true : undefined; // otherwise the next turn is about to begin
+  else if (answered || fs.statSync(file).mtimeMs - at < 2000) r.chat.failed = last.outcome === 'error' ? 'Look at the terminal for the reason.' : '';
+}
+
 function readGrok(file, r, tool) {
   r.chat.cwd = grokFiles.of(accounts.homeOf(tool) || DIRS.grok).about(grokFiles.idOf(file)).cwd;
   readLines(file, r.offset, line => {
     const d = parse(line);
     if (!d) return;
+    if (d.type === 'turn_ended') {
+      if (d.status === 'completed') r.chat.complete = true;
+      else r.chat.failed = d.status === 'error' ? 'Look at the terminal for the reason.' : '';
+    }
     // 2.x: { role, message }, with the calls among the texts.
     const said = d.message && Array.isArray(d.message.content) && d.message.content;
     if (said && d.role === 'user') {
@@ -158,6 +179,7 @@ function readGrok(file, r, tool) {
       }
     }
   });
+  if (path.basename(file) === 'chat_history.jsonl') grokTurn(file, r);
 }
 
 function readAntigravity(file, r) {
@@ -166,8 +188,11 @@ function readAntigravity(file, r) {
     const d = parse(line);
     if (!d) return;
     if (d.type === 'USER_INPUT') { const text = antigravity.asked(d.content); if (!antigravity.forQuotaBoo(text)) r.ask(text, d.created_at); }
+    else if (d.type === 'ERROR_MESSAGE') r.chat.failed = clean(d.content) || 'Look at the terminal for the reason.';
     else if (d.type === 'PLANNER_RESPONSE') {
       r.say(d.content);
+      r.chat.complete = !d.tool_calls?.length;
+      delete r.chat.failed;
       for (const c of d.tool_calls || []) {
         if (!/write|edit|replace|create|delete/i.test(c.name)) continue;
         const f = (c.args || {}).Path || (c.args || {}).TargetFile; // written as JSON inside JSON

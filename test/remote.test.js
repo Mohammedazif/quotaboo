@@ -566,7 +566,7 @@ test('a file from the phone gets a safe name of its own, for its owner only, and
 });
 
 test('voice gets the answer without commands, and hears of errors, stops and background tasks', () => {
-  const { readChat } = require('../handoff.js');
+  const { readChat } = require('../handoff.js'), fs = require('fs');
   const file = root + '/voice.jsonl', at = new Date().toISOString();
   const read = (tool, all) => { put(file, lines(all)); const c = readChat(tool, file); return [c.turns.at(-1).reply, c.complete, c.failed, c.tasks.size]; };
   const said = (id, text, more) => ({ type: 'assistant', message: { id, stop_reason: 'end_turn', content: [{ type: 'text', text }], ...more } });
@@ -595,6 +595,35 @@ test('voice gets the answer without commands, and hears of errors, stops and bac
   assert.equal(read('codex', [...codex, event({ type: 'task_complete', last_agent_message: null, error: { message: 'No network' } })])[2], 'No network');
   assert.equal(read('codex', [...codex, event({ type: 'turn_aborted', reason: 'interrupted' })])[2], '');
   assert.equal(read('codex', [...codex, event({ type: 'turn_aborted' }), item('UserMessage', 'Again')])[2], undefined);
+  assert.deepEqual(read('codex', [item('UserMessage', 'Hi'), item('AgentMessage', 'Hello.'), event({ type: 'task_complete', last_agent_message: 'Hello.' })]).slice(0, 3), ['Hello.', true, undefined]); // older versions
+
+  const step = (type, more) => ({ type, status: 'DONE', ...more });
+  const agy = [step('USER_INPUT', { content: '<USER_REQUEST>\nRun the tests\n</USER_REQUEST>' }), step('PLANNER_RESPONSE', { content: 'Let me look.', tool_calls: [{ name: 'run_command', args: {} }] })];
+  assert.deepEqual(read('antigravity', agy).slice(0, 3), ['Let me look.', false, undefined]);
+  assert.deepEqual(read('antigravity', [...agy, step('GENERIC', { content: 'ok' }), step('PLANNER_RESPONSE', { content: 'All passed.' })]).slice(0, 3), ['All passed.', true, undefined]);
+  assert.equal(read('antigravity', [...agy, step('ERROR_MESSAGE', { content: 'No network' })])[2], 'No network');
+
+  // Grok's events are in a file of their own.
+  const grok = (all, events, late = 0) => {
+    const f = root + '/grok-chat/chat_history.jsonl';
+    put(f, lines(all));
+    put(root + '/grok-chat/events.jsonl', lines(events.map(([type, outcome], i) => ({ ts: new Date(Date.now() - 60e3 + i).toISOString(), type, outcome }))));
+    fs.utimesSync(f, new Date(Date.now() - 60e3 + late), new Date(Date.now() - 60e3 + late));
+    const c = readChat('grok', f);
+    return [c.turns.at(-1).reply, c.complete, c.failed];
+  };
+  const asked = { type: 'user', content: '<user_query>Run the tests</user_query>' }, looks = { type: 'assistant', content: 'Let me look.' }, passed = { type: 'assistant', content: 'All passed.' };
+  const begun = ['turn_started'], other = ['yolo_toggled'];
+  assert.deepEqual(grok([asked, looks], [begun, other]), ['Let me look.', false, undefined]);
+  assert.deepEqual(grok([asked, looks, passed], [begun, ['turn_ended', 'completed'], other]), ['All passed.', true, undefined]);
+  assert.deepEqual(grok([asked, looks], [begun, ['turn_ended', 'cancelled']]), ['Let me look.', undefined, '']);
+  assert.match(grok([asked, looks], [begun, ['turn_ended', 'error']])[2], /terminal/);
+  // The next question is there, but its turn has no event yet.
+  for (const outcome of ['completed', 'cancelled']) assert.deepEqual(grok([asked, passed, asked], [begun, ['turn_ended', outcome]], 30e3), ['', undefined, undefined]);
+  const now = [{ role: 'user', message: { content: [{ type: 'text', text: '<user_query>Run the tests</user_query>' }] } }, { role: 'assistant', message: { content: [{ type: 'text', text: 'All passed.' }] } }];
+  assert.deepEqual(read('grok', now).slice(0, 3), ['All passed.', undefined, undefined]);
+  assert.deepEqual(read('grok', [...now, { type: 'turn_ended', status: 'completed' }]).slice(0, 3), ['All passed.', true, undefined]);
+  assert.equal(read('grok', [...now, { type: 'turn_ended', status: 'aborted' }])[2], '');
 });
 
 test('voice reads only the latest turn and sends to its linked AI, never a pending question or another chat', async () => {

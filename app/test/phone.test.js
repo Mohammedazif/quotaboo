@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const { execFileSync, spawnSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
 const https = require('https');
 const net = require('net');
 const path = require('path');
@@ -217,6 +218,12 @@ test('phone: only a phone that trusts the certificate gets on from the setup', {
   assert.strictEqual(phone.state().step, 'prepare');
   await ask(new URL('/other', check).href, { ca: fs.readFileSync(cert) });
   assert.strictEqual(phone.state().step, 'prepare');
+  if (process.platform === 'linux') { // somebody else on the network saw the address, which comes without HTTPS
+    const other = { localAddress: '127.0.0.2', rejectUnauthorized: false };
+    assert.strictEqual(await ask(check, other), `https://${HOST}:${port}/`); // no code
+    await new Promise(ok => http.get(new URL('connect', url), { localAddress: '127.0.0.2', agent: false }, res => res.resume().on('end', ok)));
+    assert.deepStrictEqual([phone.state().step, phone.state().trusted], ['prepare', false]);
+  }
   const link = await ask(check, { ca: fs.readFileSync(cert) }); // where the phone goes on, so one scan is enough
   assert.ok(link.startsWith(`https://${HOST}:${port}/#pair=`) && !page.includes('#pair='));
   assert.strictEqual(await ask(check, { ca: fs.readFileSync(cert) }), link); // asking again doesn't use up a code
@@ -256,6 +263,38 @@ test('phone: the certificate is optional, and each kind of phone gets its own st
   assert.strictEqual(phone.state().waiting, body.waiting);
 });
 
+test('phone: a phone gets the name you give it, also after a new start, and keeps its access', { skip: noOpenssl }, async t => {
+  let answer;
+  const questions = [];
+  const ask = async (q, check) => { questions.push([q.value, check('two\nlines'), check('x'.repeat(41)), check('')]); return answer; };
+  const { phone, seen, call, port } = await begin({ ask });
+  t.after(() => phone.stop());
+  t.after(() => phone.watch(false));
+  phone.watch(true);
+  phone.act({ do: 'start' });
+  await until(() => phone.state().on);
+  phone.act({ do: 'connect' });
+  const { body: { waiting: id }, cookie } = await call('pair', { code: phone.state().invite.pin.replace(' ', '') });
+  phone.act({ do: 'control', id });
+  const name = p => p.state().phones[0].name;
+  const own = name(phone);
+  const rename = async (p, to, expected) => { answer = to; const n = questions.length; p.act({ do: 'rename', id }); await until(() => questions.length > n); await until(() => name(p) === expected); };
+  await rename(phone, '  Work phone ', 'Work phone');
+  assert.deepStrictEqual(questions[0], [own, 'Use a single line of text.', 'Use up to 40 characters.', null]);
+  await rename(phone, undefined, 'Work phone'); // closed without an answer
+  phone.act({ do: 'rename', id: '0000' });
+  assert.strictEqual(questions.length, 2);
+  phone.stop();
+
+  const next = await begin({ kept: seen.kept, port, ask });
+  t.after(() => next.phone.stop());
+  next.phone.restore();
+  await until(() => next.phone.state().on);
+  assert.strictEqual((await call('screen', {}, cookie)).status, 200);
+  assert.deepStrictEqual([name(next.phone), next.phone.state().phones[0].control], ['Work phone', true]);
+  await rename(next.phone, '', own); // empty: its own name again
+});
+
 test('phone: the window lists the shared terminals, opens one here and closes one', { skip: noOpenssl || noTmux }, async t => {
   let list = [{ id: 'a', program: 'claude', folder: 'boat', session: '4', pid: 1, tty: '/dev/pts/9' }];
   const closed = [];
@@ -272,6 +311,57 @@ test('phone: the window lists the shared terminals, opens one here and closes on
   assert.deepStrictEqual(closed, ['a']);
 });
 
+test('phone: on another network it is paused, until you turn it on there', { skip: noOpenssl }, async t => {
+  let place = 'home', late = 0;
+  const real = Date.now;
+  t.after(() => { Date.now = real; });
+  Date.now = () => real() + late;
+  const { phone, seen, call } = await begin({ wifi: wifi({ network: async () => place }) });
+  t.after(() => phone.stop());
+  const on = () => until(() => phone.state().on), networks = () => JSON.parse(seen.kept.phoneNetworks);
+  const moved = to => { place = to; late += 60e3; phone.recheck(); };
+  phone.act({ do: 'start' });
+  await on();
+  assert.deepStrictEqual(networks(), ['home']);
+  moved('cafe'); // with the same address
+  await until(() => phone.state().problem);
+  assert.deepStrictEqual([phone.on(), phone.state().wanted, phone.state().on, phone.state().problem.elsewhere], [false, true, false, true]);
+  await assert.rejects(call('ask'));
+  place = 'home';
+  phone.restore(); // or five seconds later by itself
+  await on();
+  assert.strictEqual(phone.state().problem, null);
+  moved(null); // the router is away for a moment
+  await new Promise(ok => setTimeout(ok, 20));
+  assert.ok(phone.state().on);
+  for (let i = 0; i < 2; i++) { moved(null); await new Promise(ok => setTimeout(ok, 20)); }
+  assert.ok(phone.state().problem.elsewhere);
+  place = 'cafe';
+  phone.act({ do: 'start' }); // "Turn on here"
+  await on();
+  assert.deepStrictEqual(networks(), ['home', 'cafe']);
+  phone.stop();
+
+  place = 'train'; // and after a new start
+  const next = await begin({ kept: seen.kept, wifi: wifi({ network: async () => place }) });
+  t.after(() => next.phone.stop());
+  next.phone.restore();
+  await until(() => next.phone.state().problem?.elsewhere);
+  assert.strictEqual(next.phone.state().on, false);
+});
+
+test('phone: one device can\'t take all the connections', { skip: noOpenssl || process.platform !== 'linux' }, async t => {
+  const { phone, port } = await begin();
+  t.after(() => phone.stop());
+  phone.act({ do: 'start' });
+  await until(() => phone.state().on);
+  const many = Array.from({ length: 60 }, () => net.connect({ port, host: HOST, localAddress: '127.0.0.2' }).on('error', () => {}));
+  t.after(() => many.forEach(s => s.destroy()));
+  await until(() => many.filter(s => s.destroyed).length >= 44);
+  const status = await new Promise((ok, no) => https.get(`https://${HOST}:${port}/`, { ca: fs.readFileSync(cert), agent: false }, res => { res.resume(); ok(res.statusCode); }).on('error', no));
+  assert.strictEqual(status, 200);
+});
+
 test('phone: an alert goes to the phones that want it and aren\'t looking, once', { skip: noOpenssl }, async t => {
   const now = Date.now();
   const all = [{ at: now - 60e3, title: 'Before QuotaBoo started' }];
@@ -280,7 +370,8 @@ test('phone: an alert goes to the phones that want it and aren\'t looking, once'
   const real = Date.now;
   t.after(() => { Date.now = real; });
   Date.now = () => real() + late;
-  const { phone, seen, call } = await begin({ alerts: at => all.filter(a => a.at > at), send: async (to, message, who) => { sent.push([to.endpoint, message.title, who.public]); return answer; } });
+  let locked = false;
+  const { phone, seen, call } = await begin({ createRemote: () => ({ ...remote, locked: () => locked }), alerts: at => all.filter(a => a.at > at), send: async (to, message, who) => { sent.push([to.endpoint, message.title, who.public]); return answer; } });
   t.after(() => phone.stop());
   phone.act({ do: 'start' });
   await until(() => phone.state().on);
@@ -302,11 +393,17 @@ test('phone: an alert goes to the phones that want it and aren\'t looking, once'
   phone.pass();
   phone.pass();
   assert.deepStrictEqual(sent.splice(0), [[endpoint, 'Claude is done', alertKey]]);
+  locked = true; // Privacy mode
+  all.push({ at: Date.now() + 2, title: 'Secret' });
+  phone.pass();
+  locked = false;
+  phone.pass();
+  assert.deepStrictEqual(sent, []);
   answer = 'gone'; // the icon was deleted from the phone
-  all.push({ at: Date.now() + 2, title: 'Again' });
+  all.push({ at: Date.now() + 12, title: 'Again' });
   phone.pass();
   await new Promise(ok => setTimeout(ok, 20));
-  all.push({ at: Date.now() + 3, title: 'And again' });
+  all.push({ at: Date.now() + 23, title: 'And again' });
   phone.pass();
   assert.deepStrictEqual(sent.map(s => s[1]), ['Again']);
   assert.strictEqual(JSON.parse(seen.kept.phoneSender).public, alertKey); // the same one at the next start

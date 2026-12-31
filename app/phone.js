@@ -8,13 +8,14 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const { handler } = require('./web/handler.js');
-const { pairing } = require('./web/pairing.js');
+const { pairing, nicknameProblem } = require('./web/pairing.js');
 const push = require('./web/push.js');
+const { fair } = require('./web/wifi.js');
 
 const PORT = 4390; // the next two are for the setup of a new phone
 const SETUP = 20 * 60e3; // how long a new phone can get the certificate
 const REMEMBER = 30 * 24 * 3600; // seconds without use, after which a phone is forgotten
-const LIMITS = { requestTimeout: 15000, headersTimeout: 10000, keepAliveTimeout: 5000 };
+const LIMITS = { requestTimeout: 15000, headersTimeout: 10000, keepAliveTimeout: 5000, handshakeTimeout: 10000 };
 const install = (linux, mac, win) => (process.platform === 'darwin' ? `brew install ${mac}` : process.platform === 'win32' ? win && `winget install ${win}` : `sudo apt install ${linux}`);
 
 // The dark squares of a QR code, as the outline of one shape.
@@ -53,7 +54,7 @@ h2{font-size:17px;margin:2px 0 4px}li b{color:var(--ink)}a.go{display:block;marg
 .skip{margin-top:18px;font-size:15px}.skip a{color:var(--blue);font-weight:600}#state{position:fixed;left:0;right:0;bottom:0;padding:16px 18px calc(16px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--edge);text-align:center;font-weight:600}#state.miss{background:#b45309;color:#fff}#state.done{background:#0b8a5e;color:#fff}#state a{color:#fff;display:block;margin-top:10px;padding:12px;border-radius:14px;background:#fff3;text-decoration:none}</style></head>
 <body><h1>Set up this phone</h1><p>${list.length === 2 ? 'Two' : 'Three'} steps, only once. ${stay}</p><ol>
 ${list.map(([title, text], i) => `<li><h2>${title}</h2><p>${text}</p>${i ? '' : '<a class="go" href="QuotaBoo.cer">Download</a>'}</li>`).join('\n')}</ol>
-<p class="skip"><a href="connect">Connect without the certificate</a><br>${pass} Only do this on your own Wi-Fi.</p>
+<p class="skip"><a href="connect">Connect without the certificate</a><br>${pass} Only do this on your own network.</p>
 <div id="state" role="status">Come back here after step ${list.length}. This page checks by itself.</div>
 <script nonce="${nonce}">const state=document.getElementById('state');let done=false,left=false;
 async function look(){if(done||document.hidden)return;try{const to=await(await fetch(${JSON.stringify(check)},{cache:'no-store'})).text();if(!to||done)return;done=true;state.className='done';state.textContent='All set. Opening QuotaBoo…';
@@ -64,9 +65,10 @@ setInterval(look,2000);document.addEventListener('visibilitychange',()=>{if(docu
 // store: what is kept for the next start. changed: something in state() is different. asked: a phone wants to connect.
 // alerts(at): the ones after that moment. send: how one goes out, for tests.
 // projects(): folders to start a terminal in. shared: the shared terminals, to show them in the window. show(session): opens one here.
-function create({ createRemote, projects, findBin, shared = null, show = () => {}, changed = () => {}, asked = () => {}, store = { get: () => undefined, set() {} }, wifi = require('./web/wifi.js'), port = PORT, alerts = () => [], send = push.send }) {
+function create({ createRemote, projects, findBin, shared = null, show = () => {}, changed = () => {}, asked = () => {}, ask, store = { get: () => undefined, set() {} }, wifi = require('./web/wifi.js'), port = PORT, alerts = () => [], send = push.send }) {
   let wanted = false; // the switch. The server can be away for a while, when the network is.
-  let server = null, checker = null, pair = null, origin = '', host = '', problem = null, starting = false;
+  let server = null, checker = null, pair = null, remote = null, origin = '', host = '', problem = null, starting = false;
+  let agreed = false, checking = false, checked = 0, misses = 0; // whether this is a network you turned it on in
   let step = 'connect'; // or 'prepare' for a phone that doesn't trust this computer yet, or 'done'
   let invite = null, certificate = null, setup = null;
   let choice = store.get('phoneAddress') || null; // the address you picked, if there are several
@@ -93,6 +95,7 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
     try { fresh = alerts(told).filter(a => a.at > told); } catch { /* next time */ }
     if (!fresh.length) return;
     told = Math.max(...fresh.map(a => a.at));
+    if (!remote || remote.locked()) return; // Privacy mode, and they don't come later either
     const loud = fresh.filter(a => !a.muted && Date.now() - a.at < 10 * 60e3).slice(-3);
     for (const { push: to, seen } of pair?.listeners() || []) if (Date.now() - seen > 12000) for (const a of loud) deliver(to, a);
   }
@@ -112,25 +115,30 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
     closeSetup();
     const secret = crypto.randomBytes(12).toString('base64url');
     const at = `/${secret}/`;
-    const mine = { url: null, qr: null, secret, back, kind: null, trusted: false, seen: false, loaded: false, refused: null }; // how far the phone is
+    const mine = { url: null, qr: null, secret, back, from: null, kind: null, trusted: false, seen: false, loaded: false, refused: null }; // how far the phone is
     const { bytes, name } = certificate;
     mine.server = http.createServer(LIMITS, (req, res) => {
       const send = (type, body, more = {}) => { res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', ...more }); res.end(body); };
       const reached = what => { if (!mine[what]) { mine[what] = true; changed(); } };
+      // The code is for the first phone that opens this page. Its address isn't secret, because it comes without HTTPS, so
+      // somebody else who saw it gets on without the code.
+      const { remoteAddress } = req.socket;
+      if (req.method === 'GET' && req.url === at) mine.from ??= remoteAddress;
+      const first = remoteAddress === mine.from;
       if (req.method === 'GET' && req.url === at) {
-        mine.kind = kindOf(req.headers['user-agent']);
-        reached('seen');
+        if (first) mine.kind = kindOf(req.headers['user-agent']);
+        if (first) reached('seen');
         const nonce = crypto.randomBytes(16).toString('base64');
-        send('text/html; charset=utf-8', setupPage({ name, check: `${checkAt()}/${secret}`, nonce, kind: mine.kind }), { 'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src ${checkAt()}` });
-      } else if (req.method === 'GET' && req.url === `${at}QuotaBoo.cer`) { reached('loaded'); send('application/x-x509-ca-cert', bytes); }
+        send('text/html; charset=utf-8', setupPage({ name, check: `${checkAt()}/${secret}`, nonce, kind: kindOf(req.headers['user-agent']) }), { 'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src ${checkAt()}` });
+      } else if (req.method === 'GET' && req.url === `${at}QuotaBoo.cer`) { if (first) reached('loaded'); send('application/x-x509-ca-cert', bytes); }
       else if (req.method === 'GET' && req.url === `${at}connect`) {
         res.writeHead(302, { Location: mine.back || `${origin}/`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
         res.end();
-        if (step === 'prepare') { step = mine.back ? 'done' : 'connect'; look(); changed(); }
+        if (first && step === 'prepare') { step = mine.back ? 'done' : 'connect'; look(); changed(); }
       }
       else { res.writeHead(404); res.end(); }
     });
-    mine.server.maxConnections = 10;
+    fair(mine.server, { all: 20, each: 8 });
     mine.ready = new Promise(ok => { mine.told = ok; });
     mine.server.on('error', e => {
       if (setup !== mine) return;
@@ -163,6 +171,7 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
       const asks = setup?.url && req.url === `/${setup.secret}` ? setup : null;
       res.writeHead(200, { ...(asks ? { 'Access-Control-Allow-Origin': new URL(asks.url).origin } : {}), 'Cache-Control': 'no-store', 'Content-Type': 'text/plain' });
       if (!asks) { res.end('ok'); return; }
+      if (asks.from !== req.socket.remoteAddress) { res.end(`${origin}/`); return; } // not the phone that is being set up
       asks.trusted = true;
       store.set('phoneTrusted', true);
       if (asks.back) step = 'done';
@@ -171,7 +180,7 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
       look();
       changed();
     });
-    mine.maxConnections = 20;
+    fair(mine, { all: 20, each: 8 });
     // A phone that has the certificate and still hangs up here doesn't trust it yet. That is the step people miss.
     mine.on('tlsClientError', e => {
       if (!setup?.loaded) return;
@@ -189,7 +198,7 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
     invite = { url, qr: squares(url), pin: `${pin.slice(0, 3)} ${pin.slice(3)}`, until };
   }
   const here = () => { try { return wifi.addresses().some(a => a.ip === host); } catch { return true; /* it can't be read now */ } };
-  // Keeps up with the time: codes run out, and the network comes and goes, like when the laptop sleeps.
+  // Keeps up with the time: codes run out, and the network comes and goes, like when the computer sleeps.
   function look() {
     if (starting) return;
     if (server && !here()) { close(); start(); return; }
@@ -200,8 +209,42 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
 
   // Gives up when only you can change it. Without a network it stays on and tries again.
   function fail(what) { wanted = false; store.set('phoneOn', false); problem = what; changed(); }
+  // Each network has to be allowed once, by turning Phone on there. So it doesn't go on by itself in a café.
+  const allowedHere = id => Boolean(id) && (store.get('phoneNetworks') || []).includes(id);
+  function pause() {
+    close();
+    if (!problem?.elsewhere) { problem = { elsewhere: true, text: 'This is another network, so Phone is paused. Turn it on here only if you trust this network.' }; changed(); }
+  }
   function start() {
-    if (server || !wanted) return;
+    if (server || !wanted || checking) return;
+    if (!wifi.network) { serve(); return; }
+    let at;
+    try { at = wifi.address(choice || undefined); } catch { serve(); return; /* it says what is wrong */ }
+    checking = true;
+    wifi.network(at).catch(() => null).then(id => {
+      checking = false;
+      if (server || !wanted) return;
+      if (agreed || !store.get('phoneNetworks')) { if (id) store.set('phoneNetworks', [...new Set([...(store.get('phoneNetworks') || []), id])].slice(-20)); }
+      else if (!allowedHere(id)) { pause(); return; }
+      agreed = false;
+      misses = id ? 0 : -1; // -1: it can't be told apart here, and you turned it on all the same
+      serve();
+    });
+  }
+  // The network can change while the address stays the same.
+  function recheck() {
+    if (!server || !wifi.network || checking || Date.now() - checked < (process.platform === 'linux' ? 4000 : 30000)) return;
+    checked = Date.now();
+    checking = true;
+    const mine = server;
+    wifi.network(host).catch(() => null).then(id => {
+      checking = false;
+      if (server !== mine) return;
+      if (id ? allowedHere(id) : misses < 0 || ++misses < 3) { if (id) misses = 0; return; } // a router can be away for a moment
+      pause();
+    });
+  }
+  function serve() {
     let files;
     try {
       host = wifi.address(choice || undefined);
@@ -225,12 +268,13 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
       notify: () => { invite = null; if (step !== 'done') step = 'connect'; closeSetup(); asked(); changed(); } });
     try {
       const setupFor = async () => { step = 'prepare'; const url = await openSetup(`${origin}/`); asked(); changed(); if (!url) throw new Error('No setup'); return url; };
-      const handle = handler({ origin, pair, remote: createRemote({ projects: projects() }), check: files.check ? checkAt() : null, setup: setupFor, alerts: { key: sender().public } });
+      remote = createRemote({ projects: projects() });
+      const handle = handler({ origin, pair, remote, check: files.check ? checkAt() : null, setup: setupFor, alerts: { key: sender().public } });
       server = https.createServer({ ...LIMITS, requestTimeout: 90000, cert: fs.readFileSync(files.cert), key: fs.readFileSync(files.key), minVersion: 'TLSv1.2' }, handle);
     } catch (e) { server = null; pair = null; fail({ text: `Phone access could not start: ${e.message}` }); return; }
     const mine = server;
     starting = true;
-    mine.maxConnections = 40;
+    fair(mine, { all: 40, each: 16 });
     mine.on('error', e => {
       if (server !== mine) return;
       close();
@@ -250,7 +294,7 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
   function close() {
     closeSetup();
     for (const s of [server, checker]) if (s) { s.close(); s.closeAllConnections(); }
-    server = checker = pair = invite = null;
+    server = checker = pair = remote = invite = null;
     starting = false;
     origin = host = '';
   }
@@ -259,14 +303,14 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
   function begin() {
     wanted = true;
     problem = null;
-    if (!guard) { guard = setInterval(() => { const was = server; if (!server) start(); else look(); if (server !== was) changed(); pass(); }, 5000); guard.unref?.(); } // with the window closed too
+    if (!guard) { guard = setInterval(() => { const was = server; if (!server) start(); else { look(); recheck(); } if (server !== was) changed(); pass(); }, 5000); guard.unref?.(); } // with the window closed too
     start();
   }
 
   const running = () => Boolean(server) && !starting;
   const allow = (id, role) => { if (pair?.approve(String(id), role)) { step = 'done'; invite = null; } };
   const actions = {
-    start: ({ ip }) => { if (typeof ip === 'string') { choice = ip; store.set('phoneAddress', ip); } store.set('phoneOn', true); begin(); },
+    start: ({ ip }) => { if (typeof ip === 'string') { choice = ip; store.set('phoneAddress', ip); } store.set('phoneOn', true); agreed = true; begin(); },
     stop: () => { wanted = false; store.set('phoneOn', false); stop(); problem = null; },
     prepare: () => { if (running()) { step = 'prepare'; invite = null; openSetup(); } },
     connect: () => { if (running()) { problem = null; closeSetup(); step = 'connect'; invite = null; newInvite(); } },
@@ -274,6 +318,14 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
     control: ({ id }) => allow(id, 'control'),
     view: ({ id }) => allow(id, 'view'),
     access: ({ id, role }) => pair?.access(String(id), role),
+    rename: async ({ id }) => {
+      const current = pair;
+      const device = current?.devices().find(d => d.id === id);
+      if (!device || !ask) return;
+      const value = await ask({ kind: 'input', title: 'Rename phone', value: device.name,
+        text: 'This name appears only in QuotaBoo. Clear the field to restore the original name.' }, nicknameProblem);
+      if (pair === current && value !== undefined && current.rename(id, value)) changed();
+    },
     remove: ({ id }) => pair?.revoke(String(id)),
     show: ({ id }) => { const t = open.find(x => x.id === id); if (t) show(t.session); },
     close: ({ id }) => { const t = open.find(x => x.id === id); if (t) shared.close(t, () => {}).catch(() => {}).then(count); },
@@ -290,7 +342,7 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
     // At the start of the app: on again, if you left it on.
     restore() { if (store.get('phoneOn') === true) begin(); },
     stop,
-    on: () => wanted,
+    on: () => wanted && !problem?.elsewhere,
     phones: () => (pair ? pair.devices().length : 0),
     // Codes are only made while somebody can see them.
     watch(seen) {
@@ -299,6 +351,7 @@ function create({ createRemote, projects, findBin, shared = null, show = () => {
       if (seen) { let n = 0; watcher = setInterval(() => { look(); if (++n % 3 === 0) count(); changed(); }, 1000); look(); count(); }
     },
     look,
+    recheck, // like this one
     pass, // every few seconds by itself
     state() {
       const on = running();

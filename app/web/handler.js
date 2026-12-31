@@ -61,7 +61,7 @@ async function read(req) {
   fail(400, 'Invalid request.');
 }
 
-// check: an address that only answers a phone that trusts this laptop's certificate. setup: starts the steps for that.
+// check: an address that only answers a phone that trusts this computer's certificate. setup: starts the steps for that.
 // alerts: { key }, when phones can get alerts while they aren't looking.
 function handler({ origin, remote, pair, demo = false, check = null, setup = null, alerts = null }) {
   const site = new URL(origin);
@@ -130,7 +130,7 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
         return send(200, {});
       }
       if (!demo && route === 'state' && pair.waiting(key)) return send(200, { waiting: pair.waiting(key) });
-      const auth = control => demo ? { control: true } : pair.auth(key, control);
+      const auth = control => demo ? { control: true } : pair.auth(key, control, from);
       if (route === 'state') {
         const { control } = auth(false);
         if (!demo && pair.renew(key)) cookie(key);

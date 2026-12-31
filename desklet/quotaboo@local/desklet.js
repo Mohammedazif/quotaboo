@@ -149,20 +149,20 @@ class QuotaBooDesklet extends Desklet.Desklet {
             this._line(t.name, this.opt_show_tokens ? short(t.today.input + t.today.output) + ' tokens today' : '', 'font-weight: bold; padding-top: 4px;');
             if (t.service && !t.service.ok && !told.has(t.ai || id)) {
                 told.add(t.ai || id); // once for each AI
-                this._line(`⚠ ${t.name.split(' · ')[0]} is ${t.service.text}`, '', 'color: #fbb315;');
+                this._line(`${t.name.split(' · ')[0]} is ${t.service.text}`, '', 'color: #fbb315;');
             }
             if (t.sameAs) { this._line(`Same limits as ${t.sameAs}`, '', 'color: #9c9c9c;'); continue; }
             let live = t.limits.filter(l => !l.expired);
             if (!live.length) this._line(t.signedOut && t.ai !== id ? 'Signed out' : 'No current limit data', '', 'color: #9c9c9c;');
             for (let l of live) {
                 let p = Math.min(100, l.percent);
-                this._line(l.name || l.label, Math.round(l.percent) + '%' + (l.level ? ' ⚠' : ''), 'color: #cccccc;');
+                this._line(l.name || l.label, Math.round(l.percent) + '%' + (l.level === 'urgent' ? ' · Critical' : l.level ? ' · Low' : ''), 'color: #cccccc;');
                 let track = new St.BoxLayout({ width: px(this.opt_width), height: px(6), style: 'background-color: rgba(255,255,255,0.15); border-radius: 3px;' });
                 if (p > 0) track.add_child(new St.Widget({ width: Math.max(3, px(this.opt_width * p / 100)), height: px(6), style: `background-color: ${l.level === 'urgent' ? '#dc3c3d' : l.level ? '#fbb315' : COLORS[t.ai || id]}; border-radius: 3px;` }));
                 this._box.add_child(track);
             }
             if (this.opt_show_budget) for (let l of live) if (l.budget) this._line('Today', `${l.budget.used}% of ${l.budget.budget}% budget`, l.budget.over ? 'color: #fbb315;' : 'color: #cccccc;');
-            if (this.opt_show_forecast) for (let l of live) if (l.forecast && l.forecast.over) this._line(`⚠ ${(l.name || l.label).replace(' limit', '')} ${l.percent >= 100 ? 'limit' : 'runs out'}`, l.forecast.short.replace(/^.*run out |^limit /, ''), 'color: #fbb315;');
+            if (this.opt_show_forecast) for (let l of live) if (l.forecast && l.forecast.over) this._line(`${(l.name || l.label).replace(' limit', '')} ${l.percent >= 100 ? 'limit' : 'runs out'}`, l.forecast.short.replace(/^.*run out |^limit /, ''), 'color: #fbb315;');
             if (this.opt_show_offers) for (let x of t.extras) if (!x.none) this._line(x.label, x.value, 'color: #efefef;');
         }
         if (this.opt_show_advice && data.left) for (let [label, items] of data.left.lines.map(l => [l.label, l.items.filter(x => this._on(x.id))]).filter(([, items]) => items.length > 1)) {

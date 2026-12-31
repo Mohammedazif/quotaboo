@@ -10,6 +10,17 @@ const { findBin, callOf, startOf, outside } = require('./platform.js');
 const socket = 'quotaboo';
 const format = '#{pid} #{session_id} #{window_id} #{pane_id} #{pane_pid} #{pane_tty} #{?@quotaboo-chat,#{@quotaboo-chat},-} #{pane_current_command}';
 const keys = ['Enter', 'Escape', 'Tab', 'Up', 'Down', 'Left', 'Right', 'BSpace', 'C-c', 'C-u', 'Space'];
+// They take several lines as one text. Any other program could run each line at once.
+const several = /^-?(?:claude|codex|grok|agy|bash|zsh|fish)$/;
+// Mouse tracking and the alternate screen are independent. Some programs handle
+// wheel events inline. In others, Up and Down edit the prompt or change a selection.
+const scrollFlags = '#{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag} #{pane_width} #{pane_height} #{pane_in_mode}';
+function scrollMode(program, [alternate, mouse, , , , inMode]) {
+  if (inMode) return 'local';
+  if (mouse) return 'wheel';
+  if (!alternate) return 'local';
+  return /^-?(?:codex|grok|agy|antigravity)$/.test(program) ? 'page' : 'keys';
+}
 const clean = s => s.replace(/[\p{C}]/gu, '').slice(0, 100);
 const command = bin => `${callOf(bin)} -L ${socket} new-session`;
 // Shows a shared terminal that is there already.
@@ -50,13 +61,20 @@ function terminals({ projects, execute = run, bin = process.platform === 'win32'
       throw problem('The shared terminals can\'t be read now.');
     }
   }
+  // Where one of these programs can be seen, when it runs in a shared terminal: its session, and the programs that show it.
+  async function seenIn(pids) {
+    const pane = (await list()).find(p => pids.includes(p.pid));
+    if (!pane) return null;
+    const out = await tmux(['list-clients', '-t', '$' + pane.session, '-F', '#{client_pid}']);
+    return { session: pane.session, viewers: out.split('\n').map(Number).filter(Boolean) };
+  }
   async function select(id) {
     const pane = (await list()).find(p => p.id === id);
     if (!pane) throw problem('This terminal has closed.');
     return pane;
   }
   // While a phone looks at a terminal, its window has the phone's size, so no line is broken in the middle. Like tmux itself,
-  // this follows whoever used it last: it goes back when somebody types on the laptop, or when the phone looks away.
+  // this follows whoever used it last: it goes back when somebody types on the computer, or when the phone looks away.
   const looks = new Map(); // id of a pane -> { touched, seen, cols, size, window }, window only while it has the phone's size
   let guard = null, leaving = false;
   const back = window => ['set-option', '-wu', '-t', window, 'window-size'];
@@ -101,30 +119,44 @@ function terminals({ projects, execute = run, bin = process.platform === 'win32'
   async function screen(id, size = {}, again = 3) {
     const p = await select(id);
     const fits = await fit(p, size).catch(() => false);
-    // The last line is ours: whether the program has the whole screen, and keeps what is above to itself.
-    const out = await tmux(['capture-pane', '-e', '-p', '-S', '-400', '-t', p.target, ';', 'display-message', '-p', '-t', p.target, 'own #{alternate_on}']);
-    const own = /(?:^|\n)own ([01])\n?$/.exec(out);
-    let text = (own ? out.slice(0, own.index) : out).replace(/(?:\s|\x1b\[[\d;:]*m)+$/, '');
-    if (text.length > 131072) text = text.slice(text.indexOf('\n', text.length - 131072) + 1);
+    const history = Number.isInteger(size.history) ? Math.max(400, Math.min(2000, size.history)) : 400;
+    const out = await tmux(['capture-pane', '-e', '-p', '-S', String(-history), '-t', p.target, ';',
+      'display-message', '-p', '-t', p.target, 'scroll ' + scrollFlags + ' #{history_size}']);
+    const meta = /(?:^|\n)scroll ([\d ]+)\n?$/.exec(out);
+    const flags = meta ? meta[1].split(' ').map(Number) : [];
+    let text = (meta ? out.slice(0, meta.index) : out).replace(/(?:\s|\x1b\[[\d;:]*m)+$/, '');
+    const more = !flags[0] && flags[6] > history && history < 2000 && text.length < 131072;
+    if (text.length > 131072) {
+      const line = text.indexOf('\n', text.length - 131072);
+      text = text.slice(line < 0 ? -131072 : line + 1);
+    }
     if ((await select(id)).program !== p.program) { // it changed right then, so this may be the screen of either
       if (again) return screen(id, size, again - 1);
       throw problem('Another program is running now. Open the terminal again.');
     }
-    return { text, program: p.program, fits, own: own?.[1] === '1' };
+    return { text, program: p.program, fits, own: flags[0] === 1, scroll: scrollMode(p.program, flags), more };
   }
-  // Scrolls a program that has the whole screen, like the wheel of a mouse does in any terminal. lines: below zero is up.
-  async function scroll({ id, program, lines }, check) {
+  // Check the live mode again. The phone may have seen a different screen.
+  async function scroll({ id, program, lines, mode: seen }, check) {
     if (!Number.isInteger(lines) || !lines || Math.abs(lines) > 60) throw problem('That can\'t be scrolled.');
     const p = await select(id);
     if (p.program !== program) throw problem('Another program is running now. Look at the screen before you send.');
-    const [own, mouse, sgr, width, height] = (await tmux(['display-message', '-p', '-t', p.target, '#{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag} #{pane_width} #{pane_height}'])).trim().split(' ').map(Number);
-    if (!own) return {};
+    const flags = (await tmux(['display-message', '-p', '-t', p.target, scrollFlags])).trim().split(' ').map(Number);
+    const mode = scrollMode(program, flags);
+    if (mode === 'local' || (seen !== undefined && seen !== mode)) return {};
+    const [, , sgr, width, height] = flags;
     check();
     const n = Math.abs(lines);
-    if (mouse && sgr) {
+    if (mode === 'wheel') {
+      const x = Math.ceil(width / 2), y = Math.ceil(height / 2), code = lines < 0 ? 64 : 65;
+      if (!(x > 0 && y > 0)) return {};
+      const wheel = sgr ? Buffer.from('\x1b[<' + code + ';' + x + ';' + y + 'M')
+        : Buffer.from([27, 91, 77, code + 32, Math.min(x, 223) + 32, Math.min(y, 223) + 32]);
       // Claude moves one line for each step of the wheel, and most others three.
-      const step = Buffer.from(`\x1b[<${lines < 0 ? 64 : 65};${Math.ceil(width / 2)};${Math.ceil(height / 2)}M`).toString('hex').match(/../g);
+      const step = wheel.toString('hex').match(/../g);
       await tmux(['send-keys', '-t', p.target, '-H', ...Array(program === 'claude' ? n : Math.ceil(n / 3)).fill(step).flat()]);
+    } else if (mode === 'page') {
+      await tmux(['send-keys', '-t', p.target, lines < 0 ? 'PageUp' : 'PageDown']);
     } else await tmux(['send-keys', '-t', p.target, '-N', String(n), lines < 0 ? 'Up' : 'Down']);
     if (looks.has(id)) looks.get(id).touched = Date.now();
     return {};
@@ -134,7 +166,8 @@ function terminals({ projects, execute = run, bin = process.platform === 'win32'
   async function input({ id, key, text, submit, program }, check) {
     if (busy) throw problem('Still sending. Try again.');
     if (key !== undefined ? !keys.includes(key) || text !== undefined :
-      typeof text !== 'string' || !text || text.length > 8192 || /[\x00-\x1f\x7f-\x9f]/.test(text)) throw problem('Use a single line of up to 8,192 characters.');
+      typeof text !== 'string' || !text || text.length > 8192 || /[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(text)) throw problem('This text can\'t be sent. Use up to 8,192 characters.');
+    if (text?.includes('\n') && !several.test(program)) throw problem('This program takes one line at a time.');
     busy = true;
     try {
       const target = async () => {
@@ -193,7 +226,7 @@ function terminals({ projects, execute = run, bin = process.platform === 'win32'
     await end(pane);
     return {};
   }
-  return { available: Boolean(bin), list, screen, scroll, input, create, open, start, end, close };
+  return { available: Boolean(bin), list, seenIn, screen, scroll, input, create, open, start, end, close };
 }
 
 module.exports = { terminals, command, attach };

@@ -20,7 +20,7 @@ function envOf(dir, more = {}) {
   fs.chmodSync(`${dir}/bin/notify-send`, 0o755);
   const temp = path.join(dir, 'tmp');
   fs.mkdirSync(temp, { recursive: true });
-  return { ...process.env, PATH: `${dir}/bin${path.delimiter}${process.env.PATH}`, HOME: dir, USERPROFILE: dir, TMPDIR: temp, TEMP: temp, TMP: temp, ...(linux ? {} : { QUOTABOO_SILENT: '1' }), QUOTABOO_OFFLINE: '1',
+  return { ...process.env, PATH: `${dir}/bin${path.delimiter}${process.env.PATH}`, HOME: dir, USERPROFILE: dir, TMPDIR: temp, TEMP: temp, TMP: temp, TMUX_TMPDIR: temp, ...(linux ? {} : { QUOTABOO_SILENT: '1' }), QUOTABOO_OFFLINE: '1',
     CLAUDE_CONFIG_DIR: `${dir}/claude`, CODEX_HOME: `${dir}/codex`, GROK_HOME: `${dir}/grok`, QUOTABOO_GEMINI_DIR: `${dir}/gemini`, QUOTABOO_DATA_DIR: `${dir}/data`, ...more };
 }
 const sent = dir => { try { return fs.readFileSync(`${dir}/sent`, 'utf8').trim().split('\n'); } catch { return []; } };

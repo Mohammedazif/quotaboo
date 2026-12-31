@@ -26,7 +26,7 @@ function start(kind, ids) {
 test('card: the popup shows what is left of each limit, with its time and a warning', () => {
   const p = start('popup', ['open', 'refresh', 'privacy']);
   p.send(state);
-  assert.strictEqual(p.text(), 'Claude|Session (5h)|31% left|Resets 25 Dec, 1 pm|<b>Week</b>|⚠ 15% left|Resets 29 Dec, 2 am|Grok|No reading');
+  assert.strictEqual(p.text(), 'Claude|Session (5h)|31% left|Resets 25 Dec, 1 pm|<b>Week</b>|Low · 15% left|Resets 29 Dec, 2 am|Grok|No reading');
   assert.deepStrictEqual(p.meters().map(m => [m.at['aria-label'], m.at['aria-valuenow'], m.at['aria-valuetext'], m.children[0].style.width, m.children[0].style.background]),
     [['Claude, Session (5h)', '31', '31% left, Resets 25 Dec, 1 pm', '31%', '#e76624'], ['Claude, <b>Week</b>', '15', '15% left, Resets 29 Dec, 2 am', '15%', '#fbb315']]);
   assert.deepStrictEqual([p.updated.textContent, p.updated.className, p.buttons[2].at['aria-pressed']], ['Updated 25 Dec, 11:53 am', '', 'true']);
@@ -45,7 +45,7 @@ test('card: buttons and Escape reach the app, and the monitor has only its close
   m.send(state);
   m.buttons[0].onclick();
   assert.deepStrictEqual([m.posts, m.on.keydown], [['ready', 'close'], undefined]);
-  assert.strictEqual(m.text(), 'Claude|5h|25 Dec, 1 pm|31% left|wk|29 Dec, 2 am|⚠ 15% left|Grok|No reading');
+  assert.strictEqual(m.text(), 'Claude|5h|25 Dec, 1 pm|31% left|wk|29 Dec, 2 am|Low · 15% left|Grok|No reading');
 });
 
 test('card: only the app\'s own script may run, and each kind has its own buttons', () => {

@@ -603,6 +603,86 @@ test('jump: a Codex chat without a program of its own is found by its folder', {
   }
 });
 
+// bash under the name codex, started like `codex <args>` in a terminal of its own. The answer is what VS Code would know as its program.
+async function codexIn(dir, project, ...args) {
+  fs.mkdirSync(`${dir}/tty`, { recursive: true });
+  if (!fs.existsSync(`${dir}/tty/codex`)) fs.symlinkSync('/bin/bash', `${dir}/tty/codex`);
+  const run = `${dir}/tty/run${names(`${dir}/tty`).length}`;
+  put(run, `cd '${project}' && exec script -qfc "'${dir}/tty/codex' -c 'sleep 60; :' ${args.join(' ')}" /dev/null\n`);
+  const shell = spawn('bash', ['-c', `bash '${run}' >/dev/null 2>&1 </dev/null & echo $!`], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+  const pid = Number(await new Promise(ok => shell.stdout.once('data', ok)));
+  await until(() => require('../handoff.js').codexTerminals(project).includes(pid), 'its terminal');
+  return pid;
+}
+test('jump: of several Codex terminals in one folder, the one that has the chat', { skip: !linux && 'other systems don\'t show the folders of running programs' }, async () => {
+  const { dir, project } = home('codexes');
+  Object.assign(process.env, envOf(dir));
+  const began = at => { const t = at.toString(16).padStart(12, '0'); return `${t.slice(0, 8)}-${t.slice(8)}-7260-893f-b94933972622`; };
+  const pids = [await codexIn(dir, project, 'resume', '01a2c7e7-cfd3-76c2-ace5-70887fee114c'), await codexIn(dir, project)];
+  const fresh = began(Date.now()), old = began(Date.now() - 3600e3); // the first began when the second terminal was opened, the other fits none
+  pids.push(await codexIn(dir, project, 'resume', CODEX_ID));
+  const at = new Date().toISOString();
+  const locks = [CODEX_ID, fresh, old].map(id => {
+    put(`${dir}/codex/sessions/2026/rollout-${id}.jsonl`, lines([{ timestamp: at, type: 'session_meta', payload: { id, cwd: project } }, { timestamp: at, type: 'turn_context', payload: { cwd: project, model: 'g' } },
+      { timestamp: at, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 13 }, last_token_usage: { input_tokens: 10, cached_input_tokens: 8, output_tokens: 3 } } } }]));
+    put(`${dir}/codex/thread-writer-locks/${id}.lock`, '');
+    return `'${dir}/codex/thread-writer-locks/${id}.lock'`;
+  });
+  put(`${dir}/codex/session_index.jsonl`, lines([{ id: old, thread_name: 'Count the zebras' }]));
+  const behind = spawn('bash', ['-c', `${locks.map(f => `flock ${f}`).join(' ')} sleep 60 >/dev/null 2>&1 </dev/null & echo $!`], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+  await new Promise(ok => behind.stdout.once('data', ok));
+  try {
+    const w = start(dir, { terminals: pids });
+    const page = await w.open();
+    await until(() => page.data().sessions.filter(s => s.tool === 'codex').length === 3 || (page.send('refresh'), false), 'the three chats');
+    const shown = () => w.terminals.map(t => t.shown);
+    page.send({ jump: CODEX_ID });
+    await until(() => shown().some(Boolean), 'the terminal');
+    assert.deepStrictEqual(shown(), [0, 0, 1]);
+    page.send({ jump: fresh });
+    await until(() => shown()[1], 'the terminal it began in');
+    assert.deepStrictEqual([shown(), w.asked], [[0, 1, 1], []]);
+    page.send({ jump: old });
+    await until(() => w.said('QuotaBoo can\'t tell which Codex terminal in "zebra-shop" has this chat.'), 'the message');
+    assert.deepStrictEqual(shown(), [0, 1, 1]); // better none than a wrong one
+    w.terminals[0].name = '⠹ Count the zebras | zebra-shop'; // Codex writes this on its tab
+    page.send({ jump: old });
+    await until(() => shown()[0], 'the terminal with its name');
+  } finally {
+    for (const p of [...pids, -behind.pid]) try { process.kill(p); } catch { /* ended */ }
+  }
+});
+
+test('jump: a chat in a shared terminal is where tmux shows it, and can be shown again', { skip: !linux || !require('../platform.js').findBin('tmux') }, async () => {
+  const { dir, project } = home('shared');
+  Object.assign(process.env, envOf(dir), { TERM: 'xterm' }); // with a tmux server of its own
+  const tmux = (...args) => new Promise((ok, no) => execFile('tmux', ['-L', 'quotaboo', '-f', '/dev/null', ...args], (e, out) => (e ? no(e) : ok(out.trim()))));
+  let viewer;
+  try {
+    const pid = Number(await tmux('new-session', '-d', '-P', '-F', '#{pane_pid}', '-c', project, 'exec sleep 60'));
+    put(`${dir}/claude/sessions/1.json`, JSON.stringify({ ...readJson(`${dir}/claude/sessions/1.json`), pid }));
+    const shell = spawn('bash', ['-c', 'script -qfc "tmux -L quotaboo attach-session" /dev/null >/dev/null 2>&1 </dev/null & echo $!'], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+    viewer = Number(await new Promise(ok => shell.stdout.once('data', ok)));
+    const viewers = async n => { for (let i = 0; i < 200; i++) { if ((await tmux('list-clients')).split('\n').filter(Boolean).length === n) return; await new Promise(ok => setTimeout(ok, 20)); } assert.fail(`not ${n} viewers`); };
+    await viewers(1);
+    const w = start(dir, { terminals: [1, viewer] });
+    const page = await w.open();
+    page.send({ jump: ID });
+    await until(() => w.terminals[1].shown, 'the terminal that shows it');
+    assert.deepStrictEqual([w.terminals.length, w.terminals[0].shown, w.asked], [2, 0, []]);
+    process.kill(viewer);
+    await viewers(0);
+    w.terminals.length = 0;
+    page.send({ jump: ID });
+    await until(() => w.terminals[0]?.sent.length, 'a terminal that shows it again');
+    assert.deepStrictEqual([w.terminals[0].name, w.terminals[0].cwd, w.asked], ['Claude: Zebra checkout', project, []]);
+    assert.match(w.terminals[0].sent[0], /tmux'? -L quotaboo attach-session -t '\$0'$/);
+  } finally {
+    await tmux('kill-server').catch(() => {});
+    if (viewer) try { process.kill(viewer); } catch { /* ended */ }
+  }
+});
+
 test('recovery: a saved point opens for review and becomes a new chat, also when its log is gone', async () => {
   const { dir, project, handoffs } = home('point', { config: { recovery: true } });
   const w = start(dir, { choose: toCodex });

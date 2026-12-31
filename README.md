@@ -119,7 +119,7 @@ Change or turn off any of these under **Settings > Alerts**.
 
 Limit alerts show how much you have left, how long until the reset and the exact reset time. If one reading triggers several quota warnings for the same account, they arrive together, with the most urgent first.
 
-In **Alerts**, each message has a priority label and a matching Buddy expression. **Open chat** looks for the chat's terminal. **View usage** opens the usage report. **Switch to** appears when a suggested AI still has room and there's a recent chat to continue. You can review the notes before sending them. On Linux, desktops that support notification actions can also show buttons in the popup while the app or VS Code is running.
+In **Alerts**, each message has a priority label and a matching Buddy expression. **Open chat** shows the terminal that has the chat, also when several chats are open in one folder. A chat in a shared terminal that no window shows opens in a new tab. **View usage** opens the usage report. **Switch to** appears when a suggested AI still has room and there's a recent chat to continue. You can review the notes before sending them. On Linux, desktops that support notification actions can also show buttons in the popup while the app or VS Code is running.
 
 | Alert | Default |
 |---|---|
@@ -307,7 +307,7 @@ If you sync the AIs' own folders, such as `~/.claude`, the same chats count once
 
 ## Phone access
 
-See your limits and chats on your iPhone or Android phone, and type in shared terminals, while the phone and the computer are on the same Wi-Fi. This is part of the [desktop app](#desktop-app), and off until you turn it on.
+See your limits and chats on your iPhone or Android phone, and type in shared terminals, while the phone and the computer are on the same network, by Wi-Fi or cable. This is part of the [desktop app](#desktop-app), and off until you turn it on.
 
 **Once:** install two programs, on Linux with `sudo apt install mkcert tmux`. `mkcert` makes the certificate for a safe connection, and `tmux` is for terminals on the phone.
 
@@ -320,21 +320,24 @@ See your limits and chats on your iPhone or Android phone, and type in shared te
 | **Allow full access** | See the dashboard, read and search chats, and run commands on this computer as you |
 | **Allow only the dashboard** | See limits, usage, and the names of chats and projects |
 
-- **The certificate is optional.** Without it, choose **Skip this step** and scan the next code. The browser then warns that the connection is not private. On your own Wi-Fi you can go on: **Show Details > visit this website** on an iPhone, **Advanced > Proceed** on Android. The app icon needs the certificate.
+- **The certificate is optional.** Without it, choose **Skip this step** and scan the next code. The browser then warns that the connection is not private. On your own network you can go on: **Show Details > visit this website** on an iPhone, **Advanced > Proceed** on Android. The app icon needs the certificate.
 - **Installing it:** on an iPhone, downloading isn't enough. Install it under **Settings > General > VPN & Device Management**, then turn it on under **Settings > General > About > Certificate Trust Settings**, at the very bottom. On Android, search the settings for **CA certificate**.
 - **After that** the phone connects by itself whenever phone access is on. Turning it off is a pause. **Remove** ends a phone's access, and one that isn't used for 30 days is forgotten.
+- On the computer, open **Phone** and choose **Rename** beside a phone. The name stays in QuotaBoo across reconnects. Clear the field to restore the original name.
 - **Continue a chat on the phone:** open it there and tap **Continue here**. Other programs can't type into a terminal that is already open, so the chat ends there and opens again in a shared terminal, with everything that was said. That works once it has finished its reply, and tasks it runs in the background end.
 - **Read a chat as text:** the page icon at the top of a shared terminal shows the chat's last 20 messages as normal text, with tables that fit the phone.
 - **Send a photo or file:** tap **+** next to the message, then **Photo or file** or **Paste a picture**. The computer keeps a copy for 30 days in `~/.local/share/quotaboo/from-phone`, and its place is typed into the terminal, where the AI can open it. Up to 25 MB each. Photos are made smaller and lose the place where they were taken.
   - In VS Code, the same terminal tab then shows the shared terminal, if the QuotaBoo extension is installed there. Any other terminal shows the command to open it.
   - Codex stays open on the computer too. A chat in a side panel is continued in a copy.
-- **Terminals:** start one on the phone, with **New shared terminal…** on the Phone page, or with `tmux -L quotaboo new-session`. Close it on the phone or on the Phone page. While you look at one on the phone, it has the phone's width, so lines aren't cut in the middle. It gets the computer's width back when you type there, or when you leave it on the phone. Drag to scroll, also in Claude, which keeps the earlier text to itself.
+- **Terminals:** start one on the phone, with **New shared terminal…** on the Phone page, or with `tmux -L quotaboo new-session`. Close it on the phone or on the Phone page. While you look at one on the phone, it has the phone's width, so lines aren't cut in the middle. It gets the computer's width back when you type there, or when you leave it on the phone. Swipe down to read earlier lines in Claude, Codex, Grok or Antigravity. Swipe up to return to the latest output.
 - **AIs:** tap the computer's name on the phone to turn an AI on or off. It's the same setting as on the computer.
 - **On your phone's home screen:** in Safari, choose **Share > Add to Home Screen**. In Chrome, open the menu **⋮** and choose **Add to Home screen**. The icon is connected already if you add it within a week after opening QuotaBoo in the browser. If it isn't, tap **Connect** in it and allow the phone on the computer. **Scan code** in it reads the code of the Phone page: the iPhone's own camera always opens Safari, not the icon.
 - **Alerts on the phone:** turn them on under **Alerts** on the phone, on an iPhone in the app from the home screen. Then a finished reply or a question also reaches a phone that doesn't have QuotaBoo open. Phones only take these through the service of their maker, such as Apple, so they need the internet. Their text is encrypted for your phone. Everything else stays on your Wi-Fi.
-- **Closing QuotaBoo's window** doesn't end it. The tray menu says when it's on. If you leave it on, it's on again when QuotaBoo starts. With **Start with the computer** (in Settings or in the tray menu), QuotaBoo starts in the tray when you sign in.
+- **Closing QuotaBoo's window** doesn't end it. The tray menu says when it's on. If you leave it on, it's on again when QuotaBoo starts. With **Start with the computer** in Settings, QuotaBoo starts in the tray when you sign in.
 - **Privacy mode** pauses it.
-- **It can't connect?** Keep the computer awake, and use the same Wi-Fi, not a guest network. A firewall must allow ports 4390 to 4392.
+- **Another network:** Phone is paused there until you turn it on there too. So it never goes on by itself in a café.
+- **Privacy mode** pauses the phone, and its alerts.
+- **It can't connect?** Keep the computer awake, and use the same network, not a guest network. A firewall must allow ports 4390 to 4392.
 - **The certificate** lets the phone trust whatever this computer signs. Its key stays in `~/.config/quotaboo/wifi/authority`. Never share that folder, and remove the certificate from the phone when you stop using this.
 
 The phone's pages in `app/web` are a copy from the `quotaboo-web` repository, which can also run without the app. Change them there, then run `npm run app` in it.
@@ -455,7 +458,7 @@ For chat efficiency and edit conflicts, QuotaBoo keeps counts and the names of f
 
 **What leaves your computer**
 
-- When you turn on phone access and allow a phone, what you chose to share goes to that phone, directly over your Wi-Fi. See [Phone access](#phone-access).
+- When you turn on phone access and allow a phone, what you chose to share goes to that phone, directly over your own network. See [Phone access](#phone-access).
 
 - Limits are checked through Claude Code, Codex and Antigravity, with your existing sign-in.
 - Service status comes from the public status pages of Claude, OpenAI, xAI and Google Cloud. Nothing about you is sent. Google has no page for Antigravity itself, so its status is a hint.

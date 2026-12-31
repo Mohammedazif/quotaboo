@@ -28,7 +28,8 @@ function stub() {
       calls.push({ args, input });
       const cmd = args[2];
       if (cmd === 'list-panes' || cmd === 'new-session') return '7878 $1 @2 %3 ' + mock.pid + ' /dev/pts/1 ' + (mock.chat || '-') + ' ' + mock.program + '\n';
-      if (cmd === 'capture-pane') return 'Run npm test?\n\n';
+      if (cmd === 'capture-pane') return (mock.output || 'Run npm test?\n') + '\nscroll ' + (mock.flags || '0 0 0 47 32 0') + ' ' + (mock.history || 0) + '\n';
+      if (cmd === 'display-message') return mock.flags || '0 0 0 47 32 0';
       return '';
     } });
   return mock;
@@ -57,9 +58,15 @@ test('an alert is on the phone at once, not only with the next reading', async (
   const { record } = require('../notifications.js');
   put(config, '{}');
   put(latest, JSON.stringify(reading));
-  record('Claude is done', 'Paint the boat');
-  const { alerts } = await createRemote({ terminal: stub().terminal }).state(false);
-  assert.deepEqual(alerts.map(a => a.title), ['Claude is done', 'Reminder']);
+  record('Claude finished a reply', 'Paint the boat', 'done', { kind: 'done', severity: 'success', chat: logId, tool: 'claude', group: 'SECRET' });
+  const remote = createRemote({ terminal: stub().terminal });
+  const { alerts } = await remote.state(false);
+  assert.deepEqual(alerts.map(a => a.title), ['Claude finished a reply', 'Reminder']);
+  assert.equal(alerts[0].severity, 'success');
+  assert.doesNotMatch(JSON.stringify(alerts), /SECRET|f51d4800/);
+  const [item] = (await remote.state(true)).alerts;
+  assert.deepEqual([item.chat, item.tool], [logId, 'claude']);
+  assert.equal((await remote.state(false)).alerts[0].chat, undefined);
 });
 
 test('desktop privacy immediately blocks reads and control, including unreadable settings', async () => {
@@ -104,14 +111,83 @@ test('terminal input uses stdin and an explicit pane, rejects invalid keys, scri
   assert.equal(calls.find(c => c.input).input, text);
   assert.ok(calls.every(c => !c.args.includes(text)));
   assert.deepEqual(calls.at(-1).args.slice(-4), ['send-keys', '-t', '%3', 'Enter']);
-  for (const invalid of [{ key: 'Enter;exit' }, { text: 'a\nb' }, { text: 'foo', key: 'Enter' }])
+  for (const invalid of [{ key: 'Enter;exit' }, { text: 'a\rb' }, { text: 'a\x1b[201~\nb' }, { text: 'foo', key: 'Enter' }])
     await assert.rejects(terminal.input({ id, program: 'claude', ...invalid }, noCheck));
   await assert.rejects(terminal.create('../', noCheck));
+  await terminal.input({ id, program: 'claude', text: 'one\ntwo' }, noCheck);
+  mock.program = 'python3'; // it would run each line at once
+  await assert.rejects(terminal.input({ id, program: 'python3', text: 'one\ntwo' }, noCheck), /one line at a time/);
   mock.program = 'bash';
   await assert.rejects(terminal.input({ id, program: 'claude', text }, noCheck), /Another program/);
   mock.pid++;
   await assert.rejects(terminal.screen(id), /closed/);
   await assert.rejects(terminal.screen('%3'), /closed/);
+});
+
+test('phone swipes respect inline history, mouse tracking and full-screen paging for each AI', async () => {
+  const mock = stub(), { terminal, calls } = mock;
+  const [{ id }] = await terminal.list();
+  const sent = () => calls.filter(c => c.args[2] === 'send-keys').map(c => c.args.slice(5));
+  const push = (lines, verify = noCheck) => terminal.scroll({ id, program: mock.program, lines }, verify);
+  for (const program of ['codex', 'grok', 'agy', 'antigravity']) {
+    mock.program = program;
+    calls.length = 0;
+    mock.flags = '0 0 0 47 32 0';
+    assert.equal((await terminal.screen(id)).scroll, 'local');
+    await push(-5);
+    assert.deepEqual(sent(), []);
+    mock.flags = '0 1 1 47 32 0';
+    assert.equal((await terminal.screen(id)).scroll, 'wheel');
+    await push(-4);
+    mock.flags = '1 1 1 47 32 0';
+    await push(2);
+    mock.flags = '1 1 0 47 32 0';
+    await push(-3);
+    const bytes = sent().map(([key, ...hex]) => {
+      assert.equal(key, '-H');
+      return Buffer.from(hex.join(''), 'hex').toString('latin1');
+    });
+    assert.deepEqual(bytes, ['\x1b[<64;24;16M'.repeat(2), '\x1b[<65;24;16M', '\x1b[M\x60\x38\x30']);
+    calls.length = 0;
+    mock.flags = '1 0 0 47 32 0';
+    assert.equal((await terminal.screen(id)).scroll, 'page');
+    await terminal.scroll({ id, program, lines: 2, mode: 'wheel' }, noCheck); // the screen has changed
+    await push(-8);
+    await push(6);
+    await assert.rejects(push(-3, () => { throw Error('revoked'); }), /revoked/);
+    mock.flags = '1 1 1 47 32 1'; // tmux copy mode
+    await push(-2);
+    assert.deepEqual(sent(), [['PageUp'], ['PageDown']]);
+  }
+  await assert.rejects(terminal.scroll({ id, program: 'old', lines: 1 }, noCheck), /Another program/);
+  for (const invalid of [0, 61, -62, 1.2, '4']) await assert.rejects(push(invalid), /scrolled/);
+});
+
+test('phone history grows on request within the row and character limits', async () => {
+  const mock = stub(), { terminal, calls } = mock;
+  const [{ id }] = await terminal.list();
+  mock.history = 1500;
+  for (const [history, rows, more] of [[undefined, 400, true], ['800', 400, true], [800, 800, true], [9999, 2000, false]]) {
+    const screen = await terminal.screen(id, { history });
+    assert.equal(screen.text, 'Run npm test?');
+    assert.equal(screen.more, more);
+    const { args } = calls.findLast(c => c.args[2] === 'capture-pane');
+    assert.equal(args[args.indexOf('-S') + 1], String(-rows));
+  }
+  mock.output = 'a'.repeat(140000);
+  const screen = await terminal.screen(id);
+  assert.equal(screen.text.length, 131072);
+  assert.equal(screen.more, false);
+});
+
+test('only Codex and Grok chats opened for the phone request inline scrollback', async () => {
+  const { continueHere } = require('../continue-here.js');
+  const started = [];
+  const terminal = { open: async () => ({ id: 'phone' }), start: (pane, line) => started.push(line) };
+  for (const tool of ['codex', 'grok', 'claude', 'antigravity']) {
+    await continueHere({ s: { id: logId, path: root, tool }, open: false, terminal, bin: tool, check: noCheck });
+  }
+  assert.deepEqual(started.map(line => line.endsWith(' --no-alt-screen')), [true, true, false, false]);
 });
 
 test('revocation while text is being prepared prevents the paste and removes its buffer', async () => {
@@ -127,7 +203,7 @@ test('real tmux can create, read and type in an isolated server', { skip: !linux
   const { execFile } = require('child_process');
   const socket = root + '/private-test.sock';
   const execute = (bin, args, input) => new Promise((resolve, reject) => {
-    // The test never connects to the laptop's live server, even if it is running.
+    // The test never connects to the computer's live server, even if it is running.
     assert.deepEqual(args.slice(0, 2), ['-L', 'quotaboo']);
     const child = execFile(bin, ['-S', socket, '-f', '/dev/null', ...args.slice(2)], {
       timeout: 4000, env: { ...process.env, TMUX: '', SHELL: '/bin/sh' },
@@ -140,10 +216,15 @@ test('real tmux can create, read and type in an isolated server', { skip: !linux
   const { id } = await terminal.create(0, noCheck);
   const wait = () => new Promise(resolve => setTimeout(resolve, 100));
   await wait();
-  const { program } = await terminal.screen(id);
-  await terminal.input({ id, program, text: 'echo $((647+839))', submit: true }, noCheck);
+  let { program } = await terminal.screen(id);
+  const text = 'echo $((647+839))\necho $((1000+747))';
+  await assert.rejects(terminal.input({ id, program, text, submit: true }, noCheck), /one line at a time/); // plain sh
+  await terminal.input({ id, program, text: 'exec bash --norc', submit: true }, noCheck);
+  for (let retry = 0; retry < 20 && program !== 'bash'; retry++) { await wait(); ({ program } = await terminal.screen(id)); }
+  await wait();
+  await terminal.input({ id, program, text, submit: true }, noCheck);
   for (let retry = 0; retry < 20; retry++) {
-    if ((await terminal.screen(id)).text.includes('1486')) return;
+    if (/1486[^]*1747/.test((await terminal.screen(id)).text)) return;
     await wait();
   }
   assert.fail('Expected output from the isolated shared terminal');
@@ -239,18 +320,23 @@ termios.tcsetattr(0, termios.TCSANOW, before)
   await until(async () => await mode() === ''); // the phone looked away
 });
 
-test('an AI that is off on the laptop is off on the phone, and the phone can change it', async () => {
+test('an AI that is off on the computer is off on the phone, and the phone can change it', async () => {
   const use = n => ({ today: { input: n }, d7: { input: n }, d30: { input: n } });
   const boat = root + '/boat';
   put(latest, JSON.stringify({ ...reading, tools: { claude: { name: 'Claude', own: 'Claude', ...use(5) }, grok: { name: 'Grok', own: 'Grok', ...use(7) }, codex: { name: 'Codex', own: 'Codex', installed: false } },
     folders: [{ name: 'boat', path: boat, tools: ['claude', 'grok'], ...use(12), by: { claude: use(5), grok: use(7) } }, { name: 'shed', path: root, tools: ['grok'], ...use(7), by: { grok: use(7) } }],
-    sessions: [{ id: logId, tool: 'claude', name: 'One' }, { id: 'b', tool: 'grok', name: 'Two' }], storage: { tools: { claude: { total: 1 }, grok: { total: 2 } } } }));
+    sessions: [{ id: logId, tool: 'claude', name: 'One' }, { id: 'b', tool: 'grok', name: 'Two' }], storage: { tools: { claude: { total: 1 }, grok: { total: 2 } } },
+    tips: ['claude', 'grok'].map(tool => ({ id: `effort-${tool}`, tool, save: null, title: 'Lower effort', text: 'Less.', action: 'effort' })) }));
   put(config, '{"showGrok":false,"showSpend":true}');
   const r = createRemote({ terminal: stub().terminal });
   const off = await r.state(false);
   assert.deepEqual(off.ais, [{ id: 'claude', name: 'Claude', on: true }, { id: 'grok', name: 'Grok', on: false }]);
   assert.deepEqual([off.tools.map(t => t.id), off.sessions.map(s => s.name), off.storage.map(s => s.id)], [['claude'], ['One'], ['claude']]);
   assert.deepEqual(off.folders.map(f => [f.name, f.tools, f.today]), [['boat', ['claude'], 5]]);
+  assert.deepEqual(off.tips, [{ tool: 'claude', title: 'Lower effort', text: 'Less.', save: null }]); // with its AI, because two can have the same tip
+  put(config, '{"coach":false,"showGrok":false,"showSpend":true}');
+  assert.deepEqual((await r.state(false)).tips, []);
+  put(config, '{"showGrok":false,"showSpend":true}');
   await r.action('show', { id: 'grok', on: true }, noCheck);
   assert.deepEqual((await r.state(false)).tools.map(t => t.id), ['claude', 'grok']);
   assert.deepEqual(JSON.parse(require('fs').readFileSync(config, 'utf8')), { showGrok: true, showSpend: true });

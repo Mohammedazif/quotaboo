@@ -12,7 +12,7 @@ const journal = require('./journal.js');
 const notices = require('./notifications.js');
 const accounts = require('./accounts.js');
 const { aiOf, nameOf } = accounts;
-const { command: chatCommand, codexTerminals, openInWindow, writeDraft, resume, compact, ancestors, findLog, login, newChat, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
+const { command: chatCommand, codexPrograms, codexTerminals, openInWindow, writeDraft, resume, compact, ancestors, findLog, login, newChat, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
 const { WIN, findBin, socketOf, callOf, idle, launch, notifyCommand } = require('./platform.js');
 const { KEPT } = require('./search.js');
 const net = require('net');
@@ -284,10 +284,9 @@ function activate(context) {
     }).length;
   }
   const programsOf = s => (s.pid || s.host ? ancestors(s.pid || s.host) : []);
-  // Codex can keep a chat in a shared background program. Its terminal is then found by its folder.
   const terminalFor = async s => {
     const from = programsOf(s);
-    return await terminalOf(from) || (aiOf(s.tool) === 'codex' && !s.pid && !from.includes(process.pid) ? terminalOf(codexTerminals(s.path)) : null);
+    return await terminalOf(from) || (aiOf(s.tool) === 'codex' && !s.pid && !from.includes(process.pid) ? terminalOf(codexTerminals(s.path, s.id)) : null);
   };
   // Ctrl+S sets aside what you had half typed. Claude Code brings it back after the next message.
   async function typeContinue(t) {
@@ -316,7 +315,7 @@ function activate(context) {
     if (where === 'panel') return 'panel';
     if (!codex) return where ? 'sent' : 'away';
     // With its terminal closed, Codex would answer unseen in the background.
-    if (!where && !s.pid && !codexTerminals(s.path).length) return 'away';
+    if (!where && !s.pid && !codexTerminals(s.path, s.id).length) return 'away';
     await queueContinue(s);
     return 'sent';
   }
@@ -472,7 +471,7 @@ function activate(context) {
       const from = lineage.get(program) || [];
       // An extension starts its programs itself, and a terminal's come from another part of VS Code.
       const panel = from.includes(process.pid);
-      const pids = s.pid || panel || from.some(inWindow) ? from : aiOf(s.tool) === 'codex' ? codexTerminals(s.path) : [];
+      const pids = s.pid || panel || from.some(inWindow) ? from : aiOf(s.tool) === 'codex' ? codexTerminals(s.path, s.id) : [];
       // Codex can keep a chat in its background program after the terminal is gone. That one isn't open.
       if (pids.length || aiOf(s.tool) !== 'codex') open.add(openChats.keyOf(s));
       const t = pids.map(p => terminals.get(p)).find(Boolean);
@@ -1069,18 +1068,29 @@ function activate(context) {
     for (const t of vscode.window.terminals) if (pids.includes(await t.processId)) return t;
     return null;
   }
+  // The programs in whose terminal a chat can be seen. A shared terminal is seen through tmux, so there it is where tmux shows it.
+  async function placesOf(s) {
+    const from = programsOf(s);
+    const codex = aiOf(s.tool) === 'codex' && !s.pid && !from.includes(process.pid) && codexPrograms(s.path, s.id);
+    const pids = codex ? codex.pids.flatMap(p => ancestors(p)) : from;
+    const shared = await require('./shared-terminals.js').terminals({ projects: [] }).seenIn(pids).catch(() => null);
+    return { pids: [...pids, ...(shared?.viewers || []).flatMap(p => ancestors(p))], sure: codex ? codex.sure : true, session: shared?.session };
+  }
   async function jump(s) {
     try {
-      // Codex can keep a chat in a shared background program. Its terminal is then found by its folder.
-      const from = s.pid || s.host ? ancestors(s.pid || s.host) : [];
-      const pids = s.pid || from.includes(process.pid) || aiOf(s.tool) !== 'codex' ? from : codexTerminals(s.path);
-      const t = await terminalOf(pids);
+      const { pids, sure, session } = await placesOf(s);
+      // Codex writes the chat's name on its tab, so that can still tell which of several it is.
+      const named = sure ? [] : vscode.window.terminals.filter(x => s.name && x.name?.includes(s.name));
+      const t = sure ? await terminalOf(pids) : named.length === 1 && named[0];
       if (t) { t.show(); return; }
+      if (!sure) { vscode.window.showInformationMessage(`QuotaBoo can't tell which Codex terminal in "${s.folder}" has this chat.`); return; }
       if (pids.includes(process.pid)) { vscode.window.showInformationMessage(APP ? 'This chat is in a terminal window of its own.' : 'This chat is in a side panel of this window.'); return; }
       // Another window shows its terminal, but VS Code can't bring that window to the front.
       const where = pids.length && await openInWindow({ pids, jump: true });
       if (where) { vscode.window.showInformationMessage(where === true ? 'This chat is open in another VS Code window.' : `This chat is open in the VS Code window "${where}".`); return; }
       const folder = [s.path, s.at].find(f => f && fs.existsSync(f));
+      // A shared terminal goes on when no window shows it. Any terminal can show it again.
+      if (session) { terminal(tabName(s), folder || os.homedir(), require('./shared-terminals.js').attach(findBin('tmux'), session)); return; }
       if (folder && await vscode.window.showInformationMessage(APP ? 'This chat can\'t be shown from here. Open its project?' : 'No matching terminal. Open the project in VS Code?', 'Open project') === 'Open project')
         await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder), { forceNewWindow: true });
       else if (!folder) vscode.window.showInformationMessage('No matching terminal or folder found.');

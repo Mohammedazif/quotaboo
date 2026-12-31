@@ -3,16 +3,17 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { isIPv4 } = require('node:net');
-const { execFileSync } = require('node:child_process');
-const { X509Certificate, createPrivateKey } = require('node:crypto');
+const dgram = require('node:dgram');
+const { execFile, execFileSync } = require('node:child_process');
+const { X509Certificate, createHash, createPrivateKey } = require('node:crypto');
 
 const isPrivate = ip => isIPv4(ip) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip);
 
-// Every private address of this laptop. usual: a Wi-Fi card or cable, not a VPN or a container's bridge.
+// Every private address of this computer. usual: a Wi-Fi card or cable, not a VPN or a container's bridge.
 function addresses() {
   let interfaces;
   try { interfaces = os.networkInterfaces(); }
-  catch { throw Error('Cannot read network interfaces. Run this command in a regular laptop terminal with network access.'); }
+  catch { throw Error('Cannot read network interfaces. Run this command in a regular terminal with network access.'); }
   return Object.entries(interfaces).flatMap(([name, entries]) =>
     entries.filter(i => !i.internal && isPrivate(i.address)).map(i => ({ name, ip: i.address, usual: /^(wl|en|eth|wi-?fi)/i.test(name) })));
 }
@@ -20,15 +21,63 @@ function addresses() {
 function address(requested) {
   const local = addresses();
   if (requested !== undefined) {
-    if (!local.some(i => i.ip === requested)) throw Error('Choose a private IPv4 address assigned to this laptop.');
+    if (!local.some(i => i.ip === requested)) throw Error('Choose a private IPv4 address assigned to this computer.');
     return requested;
   }
   // Do not guess between adapters or automatically choose a VPN or container bridge.
   const candidates = local.filter(i => i.usual);
   if (candidates.length === 1) return candidates[0].ip;
   const list = local.map(i => i.name + ' ' + i.ip).join(', ');
-  throw Error((list ? 'Local addresses: ' + list + '. ' : 'Connect to your home Wi-Fi. ') +
-    'Specify the laptop address with --host followed by its Wi-Fi IPv4 address.');
+  throw Error((list ? 'Local addresses: ' + list + '. ' : 'Connect to your home network. ') +
+    'Specify this computer with --host followed by its IPv4 address.');
+}
+
+const output = (bin, args) => new Promise(done => execFile(bin, args, { timeout: 3000, windowsHide: true }, (err, out) => done(err ? '' : out)));
+const text = file => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
+const number = hex => hex.match(/../g).reverse().map(b => parseInt(b, 16)).join('.');
+// The router's address on the network of this card, from the list that each system has.
+function routerIn(system, list, { name, ip }) {
+  for (const line of list.split('\n')) {
+    const f = line.trim().split(/\s+/);
+    if (system === 'linux' ? f[0] === name && f[1] === '00000000' && /^[\dA-F]{8}$/i.test(f[2]) && f[2] !== '00000000' : system === 'win32' ? f[0] === '0.0.0.0' && f[1] === '0.0.0.0' && f[3] === ip : f[0] === 'default' && f[3] === name) {
+      const router = system === 'linux' ? number(f[2]) : system === 'win32' ? f[2] : f[1];
+      if (isIPv4(router)) return router;
+    }
+  }
+  return null;
+}
+// The number of its network card, which no other router has.
+function cardIn(list, router) {
+  const line = list.split('\n').find(l => l.split(/[\s()]+/).includes(router));
+  const card = /(?:^|\s)((?:[\da-f]{1,2}[:-]){5}[\da-f]{1,2})(?:\s|$)/i.exec(line || '')?.[1].toLowerCase().split(/[:-]/).map(b => b.padStart(2, '0')).join(':');
+  return card && card !== '00:00:00:00:00:00' ? card : null;
+}
+// Tells this network apart from any other, also from one with the same addresses. Nothing when it can't be told.
+async function network(ip, system = process.platform) {
+  const card = addresses().find(a => a.ip === ip);
+  if (!card) return null;
+  const router = routerIn(system, system === 'linux' ? text('/proc/net/route') : system === 'win32' ? await output('route', ['print', '-4', '0.0.0.0']) : await output('netstat', ['-rn', '-f', 'inet']), { ...card, ip });
+  if (!router) return null;
+  // The system only knows the router's card after it sent something there. One empty message is enough.
+  await new Promise(done => {
+    const s = dgram.createSocket('udp4').on('error', () => done());
+    s.send(Buffer.alloc(1), 9, router, () => { s.close(); setTimeout(done, 150); });
+  });
+  const found = cardIn(system === 'linux' ? text('/proc/net/arp') : await output('arp', system === 'win32' ? ['-a', router] : ['-n', router]), router);
+  return found && createHash('sha256').update(found).digest('base64url').slice(0, 22);
+}
+
+// all: how many connections a server takes. each: how many of them one device can have, so it can't keep the others out.
+function fair(server, { all, each }) {
+  const open = new Map();
+  server.maxConnections = all;
+  server.prependListener('connection', socket => {
+    const from = socket.remoteAddress, n = (open.get(from) || 0) + 1;
+    if (n > each) { socket.destroy(); return; }
+    open.set(from, n);
+    socket.once('close', () => { if (open.get(from) > 1) open.set(from, open.get(from) - 1); else open.delete(from); });
+  });
+  return server;
 }
 
 function paths(home = os.homedir()) {
@@ -64,10 +113,10 @@ function prepare({ host, cert, key, fresh = false }, run = execFileSync) {
   }
   const root = new X509Certificate(fs.readFileSync(path.join(ca, 'rootCA.pem')));
   const leaf = new X509Certificate(fs.readFileSync(cert));
-  if (!root.ca || !leaf.verify(root.publicKey) || !leaf.checkIP(host)) throw Error('Could not verify the Wi-Fi certificate.');
+  if (!root.ca || !leaf.verify(root.publicKey) || !leaf.checkIP(host)) throw Error('Could not verify the certificate.');
   const file = path.join(phone, 'QuotaBoo.cer');
   fs.writeFileSync(file, root.raw, { mode: 0o600 });
   return { file, bytes: root.raw, fingerprint: root.fingerprint256, name: /^CN=(.*)$/m.exec(root.subject)?.[1] || 'mkcert' };
 }
 
-module.exports = { isPrivate, addresses, address, paths, prepare };
+module.exports = { isPrivate, addresses, address, network, routerIn, cardIn, fair, paths, prepare };

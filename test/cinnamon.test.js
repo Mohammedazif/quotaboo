@@ -121,7 +121,7 @@ test('widget and panel icon: several accounts of one AI', () => {
     const { it, seen, text } = start(folder, data);
     if (it.menu) it.menu.open(); else it.on_desklet_added_to_desktop();
     const all = text();
-    for (const t of ['Claude · Own', 'Claude · Work', 'Same limits as Claude · Own', 'Signed out', '⚠ Claude is possibly down']) assert.strictEqual(all.filter(x => x === t).length, 1, `${folder}: ${t} in ${all.join(', ')}`);
+    for (const t of ['Claude · Own', 'Claude · Work', 'Same limits as Claude · Own', 'Signed out', 'Claude is possibly down']) assert.strictEqual(all.filter(x => x === t).length, 1, `${folder}: ${t} in ${all.join(', ')}`);
     assert.ok(!all.some(t => /Off/.test(t)) && all.includes('70%'));
     setPrivacy(true);
     if (it.menu) it.menu.open(); else seen.changed();

@@ -58,7 +58,7 @@ html, body { height: 100%; overflow: hidden; overscroll-behavior: none }
 body { position: fixed; inset: 0; background: var(--bg); overflow-wrap: anywhere; letter-spacing: -.15px }
 #app { height: 100%; display: flex; flex-direction: column }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain }
-button, input, select { color: inherit; font: inherit; letter-spacing: inherit; border: none; min-width: 0; border-radius: 13px; background: none }
+button, input, select, textarea { color: inherit; font: inherit; letter-spacing: inherit; border: none; min-width: 0; border-radius: 13px; background: none }
 button, select { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent }
 button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -67,8 +67,8 @@ button {
 button:active { transform: scale(.975); opacity: .8 }
 button:disabled { cursor: default; opacity: .52 }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: -3px }
-input, select { padding: 12px; font-size: 16px; width: 100%; background: var(--tint) }
-input::placeholder { color: var(--muted); opacity: .95 }
+input, select, textarea { padding: 12px; font-size: 16px; width: 100%; background: var(--tint) }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: .95 }
 h1, h2, h3 { text-wrap: pretty }
 h1 { font-size: 32px; line-height: 1.2; letter-spacing: -1.3px; font-weight: 740 }
 h2 { font-size: 20px; letter-spacing: -.65px; font-weight: 710; line-height: 1.24 }
@@ -95,6 +95,8 @@ svg { flex: none; display: block }
   content: ''; position: absolute; left: 17px; top: 0; right: 17px; height: 1px; background: var(--edge);
 }
 .group > .spread .grow + .grow { text-align: right }
+.tip { display: grid; gap: 14px }
+.tip small { color: var(--muted) }
 .empty { text-align: center; color: var(--muted); padding: 32px 20px; font-size: 14px }
 .count { color: var(--muted); font-size: 13px; font-weight: 640; background: var(--edge); border-radius: 99px; padding: 3px 8px; letter-spacing: 0 }
 .second { background: var(--tint); min-height: 50px; padding: 0 18px; border-radius: 15px; font-weight: 640 }
@@ -135,6 +137,7 @@ nav [aria-current] svg { fill: var(--selected) }
   color: var(--card); background: var(--ink); padding: 14px 18px; border-radius: 18px; box-shadow: 0 5px 20px #0002;
   width: min(90%, 460px); font-size: 14px; font-weight: 580; text-align: center;
 }
+#notice button { display: block; margin: 6px auto 0; min-height: 32px; text-decoration: underline }
 .home { gap: 12px; padding-top: 4px }
 .freshness { gap: 0; margin-right: -10px }
 .freshness small { font-size: 12px }
@@ -216,7 +219,13 @@ nav [aria-current] svg { fill: var(--selected) }
 .chats .segments { margin-bottom: 6px }
 .excerpt { font-size: 13px; margin-top: 6px; line-height: 1.5 }
 .terminal-row .status { font-size: 12px }
-.alert .badge { width: 38px; height: 38px; background: var(--selected); color: var(--accent) }
+.alert { --tone: var(--accent); align-items: flex-start }
+.alert.success { --tone: var(--good) }
+.alert.warning { --tone: var(--amber) }
+.alert.critical { --tone: var(--danger) }
+.alert .badge { width: 38px; height: 38px; background: var(--tint); background: color-mix(in srgb, var(--tone) 10%, var(--card)); color: var(--tone) }
+.alert .spread .priority { color: var(--tone); font-weight: 680; white-space: normal }
+.alert .link { padding-left: 0; min-height: 36px }
 .alert .spread small { white-space: nowrap }
 .alert p { margin-top: 3px }
 .chart .segments { padding: 3px; border-radius: 13px }
@@ -297,7 +306,8 @@ nav [aria-current] svg { fill: var(--selected) }
 .extra p { padding: 6px 0 3px; text-align: center }
 .composer { min-width: 0; gap: 4px; border-radius: 16px; background: var(--bg); border: 1px solid var(--edge); padding: 4px 5px 4px 12px }
 .composer:focus-within { border-color: #769dff }
-.composer input { flex: 1; padding: 8px 0; outline: none; background: none; border-radius: 0 }
+.composer { align-items: end }
+.composer textarea { flex: 1; padding: 10px 0; max-height: 130px; line-height: 22px; resize: none; outline: none; background: none; border-radius: 0 }
 .composer button { flex: none; min-height: 42px; padding: 0 6px; color: var(--accent); font-size: 14px }
 .composer .add { width: 34px; padding: 0; margin-left: -8px; background: none; border: none; color: var(--muted) }
 .composer .primary { width: 42px; border-radius: 12px; color: white; background: #3569fa }

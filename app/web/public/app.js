@@ -22,7 +22,7 @@ function reset(l) {
     (m >= 60 ? Math.floor(m / 60) + 'h ' : '') + m % 60 + 'm');
 }
 
-// All text coming from the laptop is inserted as text, including terminal output and chat content.
+// All text coming from the computer is inserted as text, including terminal output and chat content.
 function el(tag, cls, ...kids) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -51,7 +51,7 @@ const icons = {
   Terminals: 'M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4ZM6 9 9 12 6 15M12 15H17',
   Usage: 'M4 20V12M12 20V4M20 20V9',
   Alerts: 'M5.5 10a6.5 6.5 0 1 1 13 0c0 5 2.5 5 2.5 7q0 1-2 1H5q-2 0-2-1c0-2 2.5-2 2.5-7ZM10 21Q12 23 14 21M12 3V2',
-  laptop: 'M4 16V6Q4 4 6 4H18Q20 4 20 6V16ZM2 19H22',
+  computer: 'M5 4H19Q21 4 21 6V14Q21 16 19 16H5Q3 16 3 14V6Q3 4 5 4ZM12 16V20M8 20H16',
   next: 'M9 6 15 12 9 18', back: 'M15 5 8 12 15 19', down: 'M6 9 12 15 18 9',
   send: 'M12 20V4M5 11 12 4 19 11', plus: 'M5 12H19M12 5V19', more: 'M4 12h.1M12 12h.1M20 12h.1',
   sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2V4M12 20V22M2 12H4M20 12H22M5 5 6.5 6.5M17.5 17.5 19 19M5 19 6.5 17.5M17.5 6.5 19 5',
@@ -83,7 +83,7 @@ function named(b, name) {
 }
 const iconButton = (img, name, click, cls = 'round') => named(button(icon(img, 20), click, cls), name);
 const tool = id => data.tools.find(t => t.id === id)?.name || id;
-// Account suffixes share one provider logo. Never construct a URL from laptop data.
+// Account suffixes share one provider logo. Never construct a URL from computer data.
 const logos = new Map([
   ['claude', '/providers/claude.svg'],
   ['codex', '/providers/codex.png'],
@@ -102,7 +102,7 @@ function programProvider(program) {
 }
 const label = (a, b) => div('grow', el('h3', 'cut', a), b && el('small', 'cut', b));
 const grouped = (items, hint) => items.length ? div('panel group', ...items) : empty(hint);
-let data, page = 'Home', chat, pane, results, query = '', selectedProject = 0, epoch = 0;
+let data, page = given.get('view') === 'alerts' ? 'Alerts' : 'Home', chat, pane, results, query = '', selectedProject = 0, epoch = 0;
 let timer, toastTimer, polling = false, previous = '', sending = false;
 let dialScroll = 0, selectedDay;
 let filter = 'All', period = 7, restore, sheet, returnScroll = 0;
@@ -170,7 +170,7 @@ function themes() {
   });
   return div('segments themes', ...buttons);
 }
-// Which AIs are shown is one setting for the laptop and the phone.
+// Which AIs are shown is one setting for the computer and the phone.
 function aiSwitches() {
   if (!data.ais?.length) return [];
   const rows = data.ais.map(ai => {
@@ -198,7 +198,7 @@ function aiSwitches() {
 }
 function settings() {
   showSheet('Connection',
-    div('line panel equipment', div('badge online', icon('laptop', 25)),
+    div('line panel equipment', div('badge online', icon('computer', 25)),
       label(data.host, data.demo ? 'Demo · Simulated activity' : (data.control ? 'Full access' : 'Only the dashboard') + (data.generatedAt ? ' · ' + age(data.generatedAt) : '')),
       !data.demo && named(button('Disconnect', logout, 'danger leave'), 'Disconnect this phone')),
     ...aiSwitches(), el('h3', '', 'Appearance'), themes());
@@ -291,7 +291,7 @@ async function scan() {
   } catch { if (sheet === mine) { dismiss(); toast('The camera can’t be used. Allow it in the phone’s settings, or tap Connect.'); } }
   finally { stream?.getTracks().forEach(t => t.stop()); }
 }
-// Without a number, the laptop asks whether this phone may connect.
+// Without a number, the computer asks whether this phone may connect.
 async function pair(value) {
   center(title('Connecting…'));
   try { const r = await api(value ? 'pair' : 'ask', value ? { code: value } : {}); waiting(r.waiting); }
@@ -311,7 +311,7 @@ async function resume(key) {
   try { await api('resume', { key }); schedule(50); }
   catch (e) { if (e.status) signIn(); else { once = key; schedule(3000); } }
 }
-// The home screen icon starts connected: the laptop puts a key into the manifest, which is read again here now that this
+// The home screen icon starts connected: the computer puts a key into the manifest, which is read again here now that this
 // phone is connected. The address gets one too, for browsers that start the icon there.
 let keyed = false;
 async function homeKey() {
@@ -337,7 +337,7 @@ async function trust(check) {
 async function fixTrust() {
   try { location.href = (await api('setup')).url; } catch (e) { failure(e); }
 }
-// ---- Alerts. While the app is open it shows a new one itself. When it isn't, the phone gets it from the laptop, if you turn
+// ---- Alerts. While the app is open it shows a new one itself. When it isn't, the phone gets it from the computer, if you turn
 // that on. An iPhone allows that only for the icon on its home screen, and every phone only with the certificate.
 let heard, listening, asked = false; // listening: undefined until the phone has said it
 const canListen = () => 'PushManager' in window && 'Notification' in window && 'serviceWorker' in navigator;
@@ -351,6 +351,7 @@ function hear() {
   if (heard !== undefined && at > heard && page !== 'Alerts') {
     const [first] = loud.filter(a => a.at > heard).sort((a, b) => b.at - a.at);
     toast(first.title + '. ' + first.body);
+    notice.append(button('View alerts', () => { notice.hidden = true; go('Alerts'); }));
   }
   heard = at;
   if (page !== 'Alerts' || pane || chat || document.hidden) return;
@@ -366,7 +367,7 @@ async function tidy() {
     for (const n of await there?.getNotifications() || []) n.close();
   } catch { /* this browser can't */ }
 }
-// What this phone said before, told to the laptop again, which forgets it together with the phone.
+// What this phone said before, told to the computer again, which forgets it together with the phone.
 async function listen() {
   if (asked || !data.alertKey || !canListen()) return;
   asked = true;
@@ -400,7 +401,7 @@ function alertSwitch() {
   b.append(icon('Alerts', 22), el('span', 'grow', 'Alerts on this phone'), el('i', 'knob'));
   b.setAttribute('role', 'switch');
   b.setAttribute('aria-checked', String(Boolean(listening)));
-  return div('block', b, text('You get them even when this app is closed.'));
+  return b;
 }
 function schedule(ms) { clearTimeout(timer); timer = setTimeout(refresh, ms); }
 function failure(e) {
@@ -431,12 +432,12 @@ async function refresh() {
     }
     const signature = Math.floor(Date.now() / 60000) + JSON.stringify(r);
     data = r;
+    const last = restore;
+    restore = undefined;
+    if (last) page = last.page;
     hear();
     listen();
-    if (restore) {
-      const last = restore;
-      restore = undefined;
-      page = last.page;
+    if (last) {
       const active = last.chat && data.control && data.sessions.find(s => s.id === last.chat && s.tool === last.tool);
       const terminal = last.pane && byID(last.pane);
       if (terminal) { chat = active; return openPane(terminal, true); }
@@ -459,7 +460,7 @@ async function refresh() {
     const route = restore || (data && { page, pane: pane?.id, chat: chat?.id, tool: chat?.tool });
     forget();
     restore = route;
-    center(title('Waiting for your computer'), el('p', '', 'Is QuotaBoo open there, with Phone on? Are both on the same Wi-Fi?'), div('spin'));
+    center(title('Waiting for your computer'), el('p', '', 'Is QuotaBoo open there, with Phone on? Are both on the same network?'), div('spin'));
     schedule(3000);
   } finally {
     polling = false;
@@ -744,7 +745,7 @@ function conversation() {
   return [heading, div('messages', (stats.length || chat.last) ? div('conversation-stats', chat.last && status(chat), small(stats.join(' · '))) : null, ...turns),
     div('reply', p || go ? reply : text(data.terminal?.available ? 'Close this chat on your computer to continue it here.' : 'To reply here, install tmux on your computer.'))];
 }
-// How this chat can go on in a shared terminal. One that is closed on the laptop just opens again.
+// How this chat can go on in a shared terminal. One that is closed on the computer just opens again.
 function wayOf(c) {
   if (!data.control || !data.terminal?.available || c.notes) return null;
   const open = data.sessions.find(s => s.id === c.id && s.tool === c.tool);
@@ -999,47 +1000,83 @@ function consoleView() {
     if (provider) name.prepend(providerLogo(provider));
   }
   showProgram(current.program);
-  const input = Object.assign(el('input'), { type: 'text', placeholder: 'Message or command', maxLength: 8192, spellcheck: false, autocomplete: 'off', autocapitalize: 'off' });
+  const input = Object.assign(el('textarea'), { rows: 1, enterKeyHint: 'enter', placeholder: 'Message or command', maxLength: 8192, spellcheck: false, autocomplete: 'off', autocapitalize: 'off' });
   input.setAttribute('autocorrect', 'off');
   input.setAttribute('aria-label', 'Command or message');
   let program, reading = false, ready = false, nextScreen, shown, size;
-  // A program that has the whole screen, like Claude or less, keeps what is above to itself. So once the page itself can't
-  // move any further, a drag goes to the program, like the wheel of a mouse.
-  let own = false, owed = 0, moving = false, finger = null, speed = 0;
+  // Let the phone scroll captured output first. At an edge a program may have
+  // its own scrollback, even when it isn't using the alternate screen.
+  let mode = 'local', depth = 400, displayedDepth = 400, hasOlder = false, owed = 0, moving = false;
+  let finger = null, speed = 0, paged = false, lastWheel = 0, lastMove = 0;
+  const atEnd = () => screen.scrollHeight - screen.scrollTop - screen.clientHeight < 2;
+  screen.addEventListener('scroll', () => {
+    if (epoch !== stamp || !hasOlder || screen.scrollTop > 180 || atEnd()) return;
+    hasOlder = false;
+    depth += 400;
+    if (!reading) { clearTimeout(nextScreen); read(); }
+  }, { passive: true });
   async function turn() {
-    if (moving || !program || epoch !== stamp) return;
+    if (moving || !ready || !program || epoch !== stamp || mode === 'local') return;
     const lines = Math.max(-40, Math.min(40, Math.trunc(owed)));
     if (!lines) return;
     owed -= lines;
     moving = true;
     try {
-      await api('scroll', { id: current.id, program, lines });
+      await api('scroll', { id: current.id, program, lines, mode });
       if (epoch === stamp && !reading) { clearTimeout(nextScreen); await read(); }
-    } catch { owed = 0; } // the next reading says what is wrong
+    } catch (e) {
+      owed = 0;
+      if (epoch === stamp && (e.status === 401 || e.status === 423)) failure(e);
+    }
     moving = false;
     turn();
   }
   function drag(px) {
-    const end = px < 0 ? screen.scrollTop <= 0 : screen.scrollTop + screen.clientHeight >= screen.scrollHeight - 1;
-    if (!own || !px || !end) return false;
+    if (mode === 'local' || !ready || !px || (px < 0 ? screen.scrollTop > 1 || hasOlder : !atEnd())) return false;
+    if (mode === 'page' && paged) return true;
     owed += px / parseFloat(getComputedStyle(screen).lineHeight);
+    if (mode === 'page' && Math.abs(owed) >= 1) { paged = true; owed = Math.sign(owed); }
     turn();
     return true;
   }
-  screen.addEventListener('touchstart', e => { finger = e.touches.length === 1 ? e.touches[0].clientY : null; owed = speed = 0; }, { passive: true });
+  screen.addEventListener('touchstart', e => {
+    finger = e.touches.length === 1 ? e.touches[0] : null;
+    owed = speed = 0;
+    paged = false;
+  }, { passive: true });
   screen.addEventListener('touchmove', e => {
-    if (finger === null || e.touches.length !== 1) return;
-    const y = e.touches[0].clientY, px = finger - y;
-    finger = y;
+    if (!finger || e.touches.length !== 1) return;
+    const next = e.touches[0], px = finger.clientY - next.clientY;
+    if (Math.abs(finger.clientX - next.clientX) > Math.max(6, Math.abs(px))) { finger = null; speed = 0; return; }
+    finger = next;
+    lastMove = e.timeStamp;
     if (drag(px)) { speed = speed * .6 + px * .4; if (e.cancelable) e.preventDefault(); } else speed = 0;
   }, { passive: false });
-  screen.addEventListener('touchend', () => { finger = null; if (Math.abs(speed) > 6) drag(speed * 14); }, { passive: true }); // a quick flick goes further
-  screen.addEventListener('wheel', e => { if (drag(e.deltaMode === 1 ? e.deltaY * 20 : e.deltaY)) e.preventDefault(); }, { passive: false });
+  screen.addEventListener('touchcancel', () => { finger = null; speed = owed = 0; }, { passive: true });
+  screen.addEventListener('touchend', e => {
+    if (finger && mode !== 'page' && e.timeStamp - lastMove < 100 && Math.abs(speed) > 6) drag(speed * 14);
+    finger = null;
+  }, { passive: true });
+  screen.addEventListener('wheel', e => {
+    if (e.ctrlKey) return; // pinch to zoom
+    if (e.timeStamp - lastWheel > 180) paged = false;
+    lastWheel = e.timeStamp;
+    if (drag(e.deltaY * (e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? screen.clientHeight : 1))) e.preventDefault();
+  }, { passive: false });
+  // As high as its text, up to a few lines. The end of the terminal stays in view.
+  function grow() {
+    const end = atEnd();
+    input.style.height = 'auto';
+    input.style.height = input.scrollHeight + 'px';
+    if (end) screen.scrollTop = screen.scrollHeight;
+  }
+  const typed = () => input.value.replace(/\r\n?/g, '\n').replace(/\t/g, '  ').replace(/\s+$/, '');
+  const clear = () => { input.value = ''; grow(); };
   const controls = [];
   function enable(value) {
     ready = value;
     for (const b of controls) b.disabled = !value;
-    insert.disabled = submit.disabled = !value || !input.value;
+    insert.disabled = submit.disabled = !value || !typed();
   }
   async function read() {
     if (epoch !== stamp || reading || document.hidden || !screen.isConnected) return;
@@ -1048,14 +1085,29 @@ function consoleView() {
       const fresh = measure(screen);
       const opened = fresh.cols !== size?.cols;
       size = opened ? fresh : { cols: size.cols, rows: Math.max(size.rows, fresh.rows) };
-      const r = await api('screen', { id: current.id, ...size, opened });
+      const history = depth;
+      const r = await api('screen', { id: current.id, ...size, opened, history });
       if (epoch !== stamp) return;
-      own = r.own === true;
-      const stick = !program || screen.scrollHeight - screen.scrollTop - screen.clientHeight < 36;
-      if (shown !== r.text) { shown = r.text; screen.replaceChildren(painted(r.text, size.cols)); }
-      if (stick) screen.scrollTop = screen.scrollHeight;
+      const scroll = r.scroll || (r.own ? 'wheel' : 'local');
+      const changed = program !== r.program || mode !== scroll;
+      if (changed) { owed = speed = 0; finger = null; }
+      mode = scroll;
+      const stick = changed || shown === undefined || atEnd();
+      const earlier = history > displayedDepth;
+      hasOlder = r.more === true && history === depth;
+      // Keep a stable view of inline output while reading back. When older lines
+      // arrive above it, move down by exactly the height they added.
+      if (shown !== r.text && (stick || earlier || mode !== 'local')) {
+        const top = screen.scrollTop, height = screen.scrollHeight;
+        shown = r.text;
+        screen.replaceChildren(painted(r.text, size.cols));
+        screen.scrollTop = stick ? screen.scrollHeight : top + (earlier ? screen.scrollHeight - height : 0);
+      }
+      displayedDepth = history;
+      if (stick && depth > 400) depth = 400;
+      screen.style.touchAction = mode !== 'local' && screen.scrollHeight <= screen.clientHeight + 1 ? 'pan-x pinch-zoom' : 'auto';
       if (program !== undefined && program !== r.program && input.value) {
-        input.value = '';
+        clear();
         toast('Another program runs now, so your text was cleared.');
       }
       live.classList.add('on');
@@ -1072,7 +1124,7 @@ function consoleView() {
       shown = undefined;
       screen.textContent = e.status ? e.message : 'No answer. Trying again…';
       if (e.status === 401 || e.status === 423) return failure(e);
-      if (e.status === 409) { input.value = ''; return; }
+      if (e.status === 409) { clear(); return; }
     } finally { reading = false; }
     if (epoch === stamp) nextScreen = setTimeout(read, ready || sending ? 850 : 2500);
   }
@@ -1084,7 +1136,10 @@ function consoleView() {
     live.textContent = 'Sending';
     try {
       await api('input', { ...body, id: current.id, program });
-      if (epoch === stamp && body.text && input.value === body.text) input.value = '';
+      if (epoch === stamp) {
+        screen.scrollTop = screen.scrollHeight;
+        if (body.text && typed() === body.text) clear();
+      }
     } catch (e) { if (epoch === stamp) failure(e); }
     finally {
       sending = false;
@@ -1104,12 +1159,18 @@ function consoleView() {
     expand.setAttribute('aria-expanded', String(!extraKeys.hidden));
   }, 'expand');
   expand.setAttribute('aria-expanded', 'false');
-  const insert = named(button('Type', () => input.value && send({ text: input.value, submit: false })), 'Type without Enter');
+  const insert = named(button('Type', () => typed() && send({ text: typed(), submit: false })), 'Type without Enter');
   const submit = named(el('button', 'primary', icon('send', 22)), 'Send and press Enter');
   const enter = keyButton(['Enter', 'Enter']);
   const form = el('form', 'composer', input, insert, submit);
-  input.oninput = () => enable(ready);
-  form.onsubmit = e => { e.preventDefault(); if (input.value) send({ text: input.value, submit: true }); };
+  input.oninput = () => { grow(); enable(ready); };
+  form.onsubmit = e => { e.preventDefault(); if (typed()) send({ text: typed(), submit: true }); };
+  // A phone's return key makes a new line, because the arrow sends. With a real keyboard Enter sends, and Shift+Enter doesn't.
+  input.onkeydown = e => {
+    if (e.key !== 'Enter' || e.isComposing || !(e.ctrlKey || e.metaKey) && (e.shiftKey || matchMedia('(pointer: coarse)').matches)) return;
+    e.preventDefault();
+    form.requestSubmit();
+  };
   const add = iconButton('plus', 'Add a photo or file', () => addSheet(current.id, program), 'add');
   form.prepend(add);
   input.onpaste = e => {
@@ -1171,10 +1232,25 @@ function usage() {
       grouped(data.folders.map(f => row(label(f.name, f.tools.map(tool).join(' · ')), label(num(f.month), num(f.today) + ' today'))), 'Nothing yet.'))),
     div('block', heading('Disk space'), grouped(data.storage.map(s => row(tool(s.id), gb(s.total))), 'Not measured yet.'),
       data.disk.free !== undefined && text(gb(data.disk.free) + ' free')),
-    ...data.tips.map(t => div('panel stack', el('h3', '', t.title), text(t.text)))];
+    savingTips()];
+}
+// The same tip for several AIs is shown once, with a line for each AI.
+function savingTips() {
+  const titles = [...new Set(data.tips.map(t => t.title))];
+  return titles.length ? div('block', heading('Saving tips'), grouped(titles.map(name => div('tip', el('h3', '', name),
+    ...data.tips.filter(t => t.title === name).map(t => div('line', t.tool && badge(t.tool),
+      div('grow', row(el('b', '', tool(t.tool)), t.save ? small('saves about ' + t.save + '%') : ''), small(t.text)))))))) : null;
 }
 function alertRow(a) {
-  return div('line alert', div('badge', icon(a.muted ? 'moon' : 'Alerts', 20)), div('grow', row(el('h3', '', a.title), small(age(a.at))), text(a.body), a.muted && small('Muted')));
+  const levels = { info: 'Info', success: 'Success', warning: 'Warning', critical: 'Critical' };
+  const tone = Object.hasOwn(levels, a.severity) ? a.severity : 'info';
+  const session = data.control && a.chat && data.sessions.find(s => s.id === a.chat && s.tool === a.tool);
+  const action = session ? link('Open chat', () => openChat(session))
+    : ['input', 'done', 'longChat', 'stall', 'conflict'].includes(a.kind) ? link('View chats', () => go('Chats'))
+    : ['limit', 'unused', 'reset', 'budget', 'reserve', 'surge', 'summary', 'plan'].includes(a.kind) ? link('View usage', () => go('Usage')) : null;
+  const label = [levels[tone], a.count > 1 && a.count + ' alerts', a.muted && 'Muted'].filter(Boolean).join(' · ');
+  return div('line alert ' + tone, div('badge', icon(a.muted ? 'moon' : 'Alerts', 20)),
+    div('grow', row(el('small', 'priority', label), small(age(a.at))), el('h3', '', a.title), text(a.body), action));
 }
 function alerts() {
   const items = data.alerts;
@@ -1255,5 +1331,12 @@ function sizeViewport() {
 window.visualViewport?.addEventListener('resize', sizeViewport);
 window.visualViewport?.addEventListener('scroll', sizeViewport);
 sizeViewport();
-if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('/sw.js').catch(() => { /* without it, the icon needs the computer to open */ });
+if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (e.data !== 'open-alerts') return;
+    if (data && !document.hidden) go('Alerts');
+    else restore = { page: 'Alerts' };
+  });
+  navigator.serviceWorker.register('/sw.js').catch(() => { /* without it, the icon needs the computer to open */ });
+}
 if (code) pair(code); else refresh();

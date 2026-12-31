@@ -9,10 +9,11 @@ const { hide } = require('./handoff.js');
 const { ancestors, quote } = require('./platform.js');
 const { terminals } = require('./shared-terminals.js');
 const { continueHere, way } = require('./continue-here.js');
-const { since } = require('./notifications.js');
+const { since, present } = require('./notifications.js');
 const { readSettings, problem: refused, changeConfig } = require('./settings.js');
 
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o?.[k] !== undefined).map(k => [k, o[k]]));
+const alertFields = n => pick(n, ['at', 'title', 'body', 'muted', 'severity', 'kind', 'count', 'resetsAt']);
 const problem = message => Object.assign(new Error(message), { public: true });
 const tokens = u => (u?.input || 0) + (u?.output || 0);
 const usage = t => ({ today: tokens(t.today), week: tokens(t.d7), month: tokens(t.d30) });
@@ -50,8 +51,8 @@ function dashboard(d, settings = {}) {
       models: Object.entries(t.models || {}).map(([name, u]) => ({ name, tokens: tokens(u) })).sort((a, b) => b.tokens - a.tokens),
     })),
     folders,
-    alerts: (d?.notifications || []).map(n => pick(n, ['at', 'title', 'body', 'muted'])),
-    tips: (d?.tips || []).map(t => pick(t, ['title', 'text'])),
+    alerts: (d?.notifications || []).map(alertFields),
+    tips: settings.coach === false ? [] : (d?.tips || []).filter(t => shown.has(t.tool)).map(t => pick(t, ['tool', 'title', 'text', 'save'])),
     disk: pick(d?.storage?.disk, ['free', 'total', 'low']),
     storage: Object.entries(d?.storage?.tools || {}).filter(([id]) => shown.has(id) || !d.tools?.[id]).map(([id, t]) => ({ id, ...pick(t, ['total', 'chats', 'temp']) })),
   };
@@ -101,7 +102,7 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
     let stat;
     try { stat = fs.statSync(LATEST); } catch (e) { if (e.code !== 'ENOENT') throw e; }
     const settings = readSettings(readConfig());
-    const stamp = (stat ? [stat.ino, stat.mtimeMs, stat.size].join(':') : '') + JSON.stringify(Object.entries(settings).filter(([k]) => k.startsWith('show')));
+    const stamp = (stat ? [stat.ino, stat.mtimeMs, stat.size].join(':') : '') + JSON.stringify(Object.entries(settings).filter(([k]) => k.startsWith('show') || k === 'coach'));
     if (stamp !== version || !summary) {
       data = stat ? JSON.parse(fs.readFileSync(LATEST, 'utf8')) : null;
       summary = dashboard(data, settings);
@@ -167,7 +168,13 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
     const shared = panes.map(p => pick(p, ['id', 'program', 'folder', 'session', 'window', 'target']));
     // The reading is up to a minute old. Alerts are shown at once.
     const last = summary.alerts.reduce((n, a) => Math.max(n, a.at), 0);
-    const alerts = [...since(last).map(n => pick(n, ['at', 'title', 'body', 'muted'])).reverse(), ...summary.alerts];
+    const alerts = [...since(last).reverse(), ...(d?.notifications || [])].map(n => {
+      const alert = alertFields(present(n));
+      // Only a control device gets an identifier, and only for a chat already on its list.
+      if (control && n.chat && sessions.some(s => s.tool === n.tool && s.id === n.chat))
+        Object.assign(alert, { tool: n.tool, chat: n.chat });
+      return alert;
+    });
     return { host, ...summary, alerts, sessions, ...(control ? {
       terminal: { available: terminal.available, error: terminalError, shared, projects: projects.map(f => path.basename(f) || '/') },
     } : {}) };

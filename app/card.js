@@ -50,7 +50,7 @@ function page() {
     const bar = el('div', { className: 'bar' }, fill);
     const about = { role: 'meter', 'aria-label': `${name}, ${l.label}`, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': l.left, 'aria-valuetext': [`${l.left}% left`, l.reset].filter(Boolean).join(', ') };
     for (const [k, v] of Object.entries(about)) bar.setAttribute(k, v);
-    const left = el('b', { textContent: `${l.level ? '⚠ ' : ''}${l.left}% left` });
+    const left = el('b', { textContent: `${l.level === 'urgent' ? 'Critical · ' : l.level ? 'Low · ' : ''}${l.left}% left` });
     if (popup) return el('div', { className: 'limit' }, el('div', { className: 'row' }, el('span', { textContent: l.label }), left), bar, el('div', { className: 'reset quiet', textContent: l.reset }));
     return el('div', { className: 'limit' }, el('div', { className: 'row' }, el('span', { textContent: l.short }), el('span', { className: 'quiet', textContent: l.reset.replace(/^Resets /, '') }), left), bar);
   }

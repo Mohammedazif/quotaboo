@@ -84,8 +84,9 @@ function stayInside(web) {
   web.on('will-navigate', (e, url) => { e.preventDefault(); outside(url); });
   web.on('will-attach-webview', e => e.preventDefault());
 }
-function newWindow({ type, title, main, ...options }) {
-  const win = new BrowserWindow({ title, icon, show: false, autoHideMenuBar: true, ...options, webPreferences: preferences({ type, main: Boolean(main), asks: Boolean(main) }) });
+// type: of the page in it. kind: of the window itself, for the desktop.
+function newWindow({ type, title, main, kind, ...options }) {
+  const win = new BrowserWindow({ title, icon, show: false, autoHideMenuBar: true, ...options, ...(kind ? { type: kind } : {}), webPreferences: preferences({ type, main: Boolean(main), asks: Boolean(main) }) });
   stayInside(win.webContents);
   win.on('page-title-updated', e => e.preventDefault()); // a window keeps the title it was given
   return win;
@@ -207,7 +208,7 @@ function cardWindow(options, popup, on) {
   const room = () => Math.min(...screen.getAllDisplays().map(d => d.workArea.height)) - 16;
   const size = () => ({ width: Math.round((popup ? 320 : 250) * zoom()), height: Math.min(room(), Math.round(card.height(now, { popup }) * zoom())) });
   const win = newWindow({ ...options, ...size(), frame: false, resizable: false, maximizable: false, minimizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
-    ...(WIN || MAC ? {} : { type: 'toolbar' }) }); // Cinnamon lists a normal window, whatever skipTaskbar says
+    ...(WIN || MAC ? {} : { kind: 'toolbar' }) }); // Cinnamon lists a normal window, whatever skipTaskbar says
   const { id } = win.webContents;
   const page = new EventEmitter();
   pages.set(id, { page, html: card.html(ORIGIN, { popup }) });
@@ -260,6 +261,7 @@ function togglePopup() {
 let phonePage = null;
 const sharedTerminals = require(path.join(CORE, 'shared-terminals.js'));
 const phone = phoneAccess.create({
+  ask,
   createRemote: options => require(path.join(CORE, 'remote.js')).createRemote({ ...options,
     save: (key, value) => mainPage.emit('message', { set: key, value }) }), // like the dashboard's own switch, so it shows there at once
   projects: () => {
@@ -272,7 +274,10 @@ const phone = phoneAccess.create({
   show: session => openTerminal(os.homedir(), sharedTerminals.attach(findBin('tmux'), session), e => vscode.window.showErrorMessage(`QuotaBoo: ${e.message}`)),
   findBin, store: { get: k => state[k], set: remember },
   changed() { if (phonePage) phonePage.send(phone.state()); status(); },
-  alerts: at => require(path.join(CORE, 'notifications.js')).since(at),
+  alerts: at => {
+    const notices = require(path.join(CORE, 'notifications.js'));
+    return notices.since(at).map(e => notices.present(e));
+  },
   asked: () => phoneWindow(), // it comes to the front with the question
 });
 function setStartup(on) {
@@ -334,13 +339,13 @@ const quit = () => { quitting = true; app.quit(); };
 let told = '';
 function status() {
   if (!tray) return;
-  const now = { ...left(), startup: withComputer.get(), phone: phone.on() ? `Phone access is on${phone.phones() ? ` (${phone.phones()})` : ''}` : 'Use on your phone…' };
+  const now = { ...left(), phone: phone.on() ? `Phone access is on${phone.phones() ? ` (${phone.phones()})` : ''}` : 'Use on your phone…' };
   if (told === JSON.stringify(now)) return; // a menu that is open would flicker
   told = JSON.stringify(now);
   tray.setToolTip(gauge.tooltip(now.cards, now.cards.length ? now.updated : '', { markup: /X-Cinnamon/i.test(process.env.XDG_CURRENT_DESKTOP || '') })); // what is left, like the menu
   const picture = l => { const all = nativeImage.createEmpty(); for (const scaleFactor of [1, 2]) { const n = 16 * scaleFactor; all.addRepresentation({ scaleFactor, width: n, height: n, buffer: gauge.pixels(l, n) }); } return all; };
   tray.setContextMenu(Menu.buildFromTemplate([
-    ...now.cards.flatMap(c => (c.limits.length ? c.limits.map(l => ({ label: `${c.name} ${l.short}: ${l.level ? '⚠ ' : ''}${l.left}% left`, icon: picture(l), click: open })) : [{ label: `${c.name}: ${c.out ? 'signed out' : 'no reading'}`, enabled: false }])),
+    ...now.cards.flatMap(c => (c.limits.length ? c.limits.map(l => ({ label: `${c.name} ${l.short}: ${l.level === 'urgent' ? 'Critical · ' : l.level ? 'Low · ' : ''}${l.left}% left`, icon: picture(l), click: open })) : [{ label: `${c.name}: ${c.out ? 'signed out' : 'no reading'}`, enabled: false }])),
     { label: now.updated, enabled: false },
     { type: 'separator' },
     { label: 'Open QuotaBoo', click: open },
@@ -349,7 +354,6 @@ function status() {
     { label: now.phone, click: phoneWindow },
     { label: 'Refresh', click: command('refresh') },
     { label: 'Privacy mode', type: 'checkbox', checked: isPrivate(), click: command('privacy') },
-    { label: 'Start with the computer', type: 'checkbox', checked: now.startup, click: item => setStartup(item.checked) },
     { type: 'separator' },
     { label: 'Quit', click: quit },
   ]));

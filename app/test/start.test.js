@@ -42,7 +42,7 @@ test('the app opens the dashboard, asks its questions, and stays in the tray', {
   assert.deepStrictEqual([steps.input, steps.cancelled, steps.confirmed], ['Boat laptop', true, true]);
   assert.deepStrictEqual(steps.export, { wrong: 'Use at least 10 characters', toast: 'Exported 1 chat', opened: ['out.tar.gz'] });
   assert.deepStrictEqual(steps.monitor, { left: true, top: true });
-  if (process.platform !== 'darwin') assert.deepStrictEqual(steps.popup, { left: true, fits: true, closed: true });
+  if (process.platform !== 'darwin') assert.deepStrictEqual(steps.popup, { left: true, fits: true, closed: true, listed: false });
   assert.deepStrictEqual(steps.phone, { left: 30, control: true, chat: { ask: 'Paint the boat', reply: 'Done.' }, alive: true, stayed: true, next: false, windows: 1, fits: [true, true], gone: true, wide: [], errors: [] });
   if (linux) assert.deepStrictEqual(steps.continued, [true, true]);
   assert.deepStrictEqual(steps.escape, [1, 0]);

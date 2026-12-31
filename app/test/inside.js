@@ -123,12 +123,18 @@ async function run() {
     if (!limits().isVisible()) { await wait(300); click(); await until('the popup again', () => limits().isVisible()); }
     click();
     const closed = !limits().isVisible();
+    // It tells a Linux desktop that it isn't a window for the taskbar. Without xprop nobody can look.
+    let listed = false;
+    if (process.platform === 'linux') {
+      const r = require('child_process').spawnSync('xprop', ['-id', String(limits().getNativeWindowHandle().readUInt32LE(0)), '_NET_WM_WINDOW_TYPE'], { encoding: 'utf8' });
+      listed = !r.error && !/TYPE_TOOLBAR/.test(r.stdout);
+    }
     await wait(300);
     click();
     await until('the popup again', () => limits().isVisible());
     await inPage(limits(), "document.querySelector('#close').click(); 0");
     await until('the popup to close', () => !limits().isVisible());
-    say('popup', { left: /Claude Session \(5h\) 70% left/.test(seen), fits, closed });
+    say('popup', { left: /Claude Session \(5h\) 70% left/.test(seen), fits, closed, listed });
   }
 
   // Phone access, from the button to a phone that is connected. The network and the certificate are made up.

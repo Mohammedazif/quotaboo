@@ -23,7 +23,7 @@ const command = text => el('div', { className: 'row' }, el('code', { className: 
 
 function header(s) {
   const n = s.phones.length;
-  const [dot, text] = !s.wanted ? ['', 'Off'] : !s.on ? ['wait', s.starting ? 'Starting…' : 'Waiting for your network'] : ['on', n ? `On, ${n} phone${n === 1 ? '' : 's'} allowed` : 'On, ready to connect'];
+  const [dot, text] = !s.wanted ? ['', 'Off'] : !s.on ? ['wait', s.starting ? 'Starting…' : s.problem?.elsewhere ? 'Paused, another network' : 'Waiting for your network'] : ['on', n ? `On, ${n} phone${n === 1 ? '' : 's'} allowed` : 'On, ready to connect'];
   const flip = button('', send(s.wanted ? 'stop' : 'start'), 'switch');
   flip.setAttribute('role', 'switch');
   flip.setAttribute('aria-checked', String(s.wanted));
@@ -41,11 +41,11 @@ const trouble = s => s.problem && el('section', { className: `card ${s.problem.w
 function off(s) {
   const about = (title, text) => el('div', { className: 'card' }, h(title, 'h3'), p(text, 'soft small'));
   return [
-    el('section', { className: 'hero' }, drawing(LINKED, 74), h('Use QuotaBoo on your phone'), p('For iPhone and Android, on the same Wi-Fi as this computer.', 'soft'),
-      !s.wanted && !s.problem?.choose && button(s.problem ? 'Try again' : 'Turn on', send('start'), 'first big')),
+    el('section', { className: 'hero' }, drawing(LINKED, 74), h('Use QuotaBoo on your phone'), p('For iPhone and Android, on the same network as this computer.', 'soft'),
+      (!s.wanted && !s.problem?.choose || s.problem?.elsewhere) && button(s.problem?.elsewhere ? 'Turn on here' : s.problem ? 'Try again' : 'Turn on', send('start'), 'first big')),
     trouble(s),
     !s.problem && el('section', { className: 'three' }, about('Limits', 'What is left, and when it resets.'), about('Chats', 'Who is working, and who waits for you.'), about('Terminals', 'Type to your AIs from the phone.')),
-    p('It stays on your Wi-Fi. Only phones you allow can connect.', 'soft small'),
+    p('Your phone connects straight to this computer. Only phones you allow can connect.', 'soft small'),
   ];
 }
 
@@ -93,7 +93,7 @@ function prepare(s) {
 function connect(s) {
   if (!s.invite) return el('section', { className: 'card' }, el('div', { className: 'wait', textContent: 'Getting a code…' }));
   const left = Math.max(0, Math.ceil((s.invite.until - Date.now()) / 1000));
-  const warns = !s.trusted && el('div', { className: 'miss' }, p('“Not private”? The certificate is missing. On your own Wi-Fi you can go on:'),
+  const warns = !s.trusted && el('div', { className: 'miss' }, p('“Not private”? The certificate is missing. On your own network you can go on:'),
     el('ul', {}, el('li', { textContent: 'iPhone: Show Details, then visit this website' }), el('li', { textContent: 'Android: Advanced, then Proceed' })));
   return el('section', { className: 'card pair' }, code(s.invite.qr, 'Code that connects the phone'),
     el('div', { className: 'side' }, h('Scan to connect'), s.opening ? el('div', { className: 'wait', textContent: 'Your phone is opening QuotaBoo. If it doesn\'t, scan this code.' }) : p('Point the phone\'s camera at the code and tap the link.', 'soft'),
@@ -107,7 +107,13 @@ function phones(s) {
     const role = el('select', { ariaLabel: `What ${d.name} can do` }, el('option', { value: 'control', textContent: 'Full access' }), el('option', { value: 'view', textContent: 'Only the dashboard' }));
     role.value = d.control ? 'control' : 'view';
     role.onchange = () => send('access', { id: d.id, role: role.value })();
-    return el('div', { className: 'phone' }, drawing(PHONE, 32), el('div', { className: 'grow' }, h(d.name, 'h3'), el('div', { className: 'state soft small' }, el('i', { className: `dot ${d.active ? 'on' : ''}` }), d.active ? 'Connected' : ago(d.seen))), role, button('Remove', send('remove', { id: d.id })));
+    const rename = button('Rename', send('rename', { id: d.id }), 'link small');
+    rename.setAttribute('aria-label', `Rename ${d.name}`);
+    rename.id = 'rename-' + d.id;
+    return el('div', { className: 'phone' }, drawing(PHONE, 32), el('div', { className: 'grow' },
+      el('div', { className: 'row device-name' }, h(d.name, 'h3'), rename),
+      el('div', { className: 'state soft small' }, el('i', { className: `dot ${d.active ? 'on' : ''}` }), d.active ? 'Connected' : ago(d.seen))),
+    role, button('Remove', send('remove', { id: d.id })));
   }), s.step === 'done' && el('div', { className: 'row' }, button('Add another phone', send('connect'), 'link')));
 }
 
@@ -140,7 +146,7 @@ function draw(s) {
   }
   drawn = same;
   const place = () => [...document.querySelectorAll('button, select, summary')];
-  const nameOf = e => e.getAttribute('aria-label') || e.textContent;
+  const nameOf = e => e.id || e.getAttribute('aria-label') || e.textContent;
   const focused = document.activeElement && document.activeElement !== document.body ? nameOf(document.activeElement) : null;
   const open = main.querySelector('details')?.open;
   head.replaceChildren(...header(s));

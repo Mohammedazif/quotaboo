@@ -150,14 +150,14 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         parent.add_child(group);
         let value = new St.BoxLayout({ style: 'spacing: 8px;' });
         if (compact && !l.idle && l.resetShort) value.add(this._label(l.resetShort, 'font-size: 90%;', true), { y_fill: false, y_align: St.Align.MIDDLE });
-        value.add_child(this._label((l.level ? '⚠ ' : '') + Math.round(l.percent) + '%', 'font-weight: bold;'));
+        value.add_child(this._label((l.level === 'urgent' ? 'Critical · ' : l.level ? 'Low · ' : '') + Math.round(l.percent) + '%', 'font-weight: bold;'));
         this._row(group, this._label(compact && l.short === '5h' ? '5h' : l.name || l.label), value);
         let track = new St.BoxLayout({ width: px(WIDTH), height: px(7), style: 'background-color: rgba(128,128,128,0.3); border-radius: 4px;' });
         if (p > 0) track.add_child(new St.Widget({ width: Math.max(px(7), px(WIDTH * p / 100)), height: px(7), style: `background-color: ${color}; border-radius: 4px;` }));
         group.add_child(track);
         if (!compact) this._row(group, this._label(l.idle ? 'Not started' : 'Resets ' + l.resetLabel, 'font-size: 90%;', true));
-        if (l.budget && (l.budget.over || !compact)) this._row(group, this._label((l.budget.over ? '⚠ ' : '') + l.budget.text, 'font-size: 90%;' + (l.budget.over ? ' color: #fbb315;' : ''), !l.budget.over));
-        if (l.forecast && l.forecast.over) this._row(group, this._label('⚠ ' + (compact ? l.forecast.short[0].toUpperCase() + l.forecast.short.slice(1) : l.forecast.text), 'font-size: 90%; color: #fbb315;'));
+        if (l.budget && (l.budget.over || !compact)) this._row(group, this._label((l.budget.over ? 'Over budget · ' : '') + l.budget.text, 'font-size: 90%;' + (l.budget.over ? ' color: #fbb315;' : ''), !l.budget.over));
+        if (l.forecast && l.forecast.over) this._row(group, this._label((compact ? l.forecast.short[0].toUpperCase() + l.forecast.short.slice(1) : l.forecast.text), 'font-size: 90%; color: #fbb315;'));
     }
 
     _render(data) {
@@ -173,7 +173,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             let main = live.filter(l => l.short && (all || this.opt_limits === l.short));
             // A panel has no room for two limits of many accounts, so then it is the one with the least left.
             if (ids.length > 4) main = main.sort((a, b) => b.percent - a.percent).slice(0, 1);
-            if (main.length) parts.push([`${live.some(l => l.level) ? '⚠ ' : ''}${t.name} ${main.map(l => `${l.short} ${Math.round(l.percent)}%`).join(' · ')}`, COLORS[t.ai || id]]);
+            if (main.length) parts.push([`${live.some(l => l.level) ? 'Low · ' : ''}${t.name} ${main.map(l => `${l.short} ${Math.round(l.percent)}%`).join(' · ')}`, COLORS[t.ai || id]]);
         }
         this._items.destroy_all_children();
         for (let [text, color] of parts) this._showText(text, color);
@@ -238,12 +238,12 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             say('Select a chat to continue', 'font-weight: bold;');
             for (let s of data.sessions.filter(s => this._on(s.tool))) {
                 let size = s.context ? `, ${Math.round(s.context / 1000)}K` : '';
-                add((s.long ? '⚠ ' : '') + s.name, `${data.tools[s.tool].name} in ${s.folder}${size}, ${s.busy ? 'working now' : s.lastLabel}`, () => this._go({ chat: s }));
+                add((s.long ? 'Long chat · ' : '') + s.name, `${data.tools[s.tool].name} in ${s.folder}${size}, ${s.busy ? 'working now' : s.lastLabel}`, () => this._go({ chat: s }));
             }
             if (!count) say('No open chats found.', '', true);
         } else if (!step.to) {
             say(`Continue "${step.chat.name}" in`, 'font-weight: bold;');
-            say(step.chat.busy ? '⚠ This chat is still running. Let it finish first.' : 'The current chat is kept.', 'font-size: 90%;', !step.chat.busy);
+            say(step.chat.busy ? 'This chat is still running. Let it finish first.' : 'The current chat is kept.', 'font-size: 90%;', !step.chat.busy);
             let from = (data.tools[step.chat.tool] || {}).ai || step.chat.tool;
             if (step.chat.pid && from !== 'codex') add('Compact this chat', 'Shorten it with a summary', () => this._handoff({ compact: step.chat }, 'Finding chat…', { chat: step.chat }, r => this._go({ done: r.text })));
             for (let id in data.tools) {
@@ -327,7 +327,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             this._row(box, name, t.plan && !compact ? this._label(t.plan[0].toUpperCase() + t.plan.slice(1) + ' plan', 'font-size: 90%;', true) : null);
             if (t.service && !t.service.ok && !told.has(t.ai || id)) {
                 told.add(t.ai || id); // once for each AI
-                this._row(box, this._label(`⚠ ${t.name.split(' · ')[0]} is ${t.service.text}`, 'color: #fbb315;'));
+                this._row(box, this._label(`${t.name.split(' · ')[0]} is ${t.service.text}`, 'color: #fbb315;'));
             }
             if (t.sameAs) { this._row(box, this._label(`Same limits as ${t.sameAs}`, '', true)); continue; }
             for (let l of live) this._limit(box, t.ai || id, l, compact);

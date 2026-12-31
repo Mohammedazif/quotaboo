@@ -164,7 +164,7 @@ test('limit alerts: once per level, and again after a reset or in a new window',
   const now = by - 100 * h;
   const at = (hours, used_percent, end = 60) => runAt(now + hours * h, `${root}/a1`, { windows: [{ name: '', used_percent, window_minutes: 10080, resets_at: (now + end * h) / 1000 }] });
   assert.deepStrictEqual([at(0, 70), at(1, 82), at(2, 85), at(3, 96), at(4, 0), at(5, 81), at(61, 81, 200)].map(s => s.length), [0, 1, 1, 2, 2, 3, 4]);
-  assert.match(at(62, 81, 200)[0], /^Codex: 82% of weekly limit used Resets /);
+  assert.match(at(62, 81, 200)[0], /^Codex has 18% of the weekly limit left Resets in /);
 });
 
 test('folders: subfolders roll up to the project, containers do not swallow projects', { skip: !linux }, () => {
@@ -499,7 +499,7 @@ test('hook: tells you about long replies and questions, and can be switched off'
   run('PreToolUse', { tool_name: 'AskUserQuestion' }); // the same question again
   run('Notification', { notification_type: 'idle_prompt' });
   await pause(300);
-  assert.deepStrictEqual(sent(), ['Claude is done Fix login (one), after 5 min.', 'Claude needs your input Fix login (one)']);
+  assert.deepStrictEqual(sent(), ['Claude finished a reply Fix login (one) · 5 min', 'Claude is waiting for you Fix login (one)']);
   put(`${dir}/data/config.json`, JSON.stringify({ ask: false }));
   run('Notification', { notification_type: 'permission_prompt' });
   await pause(300);
@@ -569,10 +569,12 @@ test('settings: own alert levels and own daily budget are used', { skip: !linux 
   const dir = `${root}/s2`;
   put(`${dir}/data/config.json`, JSON.stringify({ warnAt: 50, urgentAt: 60, budgetCodex: 5 }));
   const at = (hours, used_percent) => runAt(now + hours * h, dir, { windows: [{ name: '', used_percent, window_minutes: 10080, resets_at: (now + 90 * h) / 1000 }] });
-  assert.deepStrictEqual([at(0, 40), at(0.2, 44), at(0.4, 52)].map(s => s.length), [0, 0, 2]);
-  assert.match(at(0.5, 52).join('|'), /daily budget reached 12% used today, budget 5%.*52% of weekly limit/);
+  assert.deepStrictEqual([at(0, 40), at(0.2, 44), at(0.4, 52)].map(s => s.length), [0, 0, 1]);
+  assert.match(at(0.5, 52)[0], /48% of the weekly limit left.*daily budget reached. 12% used today, budget 5%/);
+  const [combined] = JSON.parse(fs.readFileSync(`${dir}/data/latest-3.json`)).notifications;
+  assert.deepStrictEqual([combined.kind, combined.severity, combined.count], ['limit', 'warning', 2]);
   put(`${dir}/data/config.json`, JSON.stringify({ limits: false, budget: false }));
-  assert.strictEqual(at(0.6, 99).length, 2);
+  assert.strictEqual(at(0.6, 99).length, 1);
 });
 
 test('secrets are taken out of notes', () => {
@@ -768,10 +770,10 @@ test('codex: continue-in without a slash, alerts, and its own folder limit', { s
   assert.strictEqual(await fire('UserPromptSubmit', { prompt: 'please continue-in the same style as before' }), null);
   assert.strictEqual(await fire('UserPromptSubmit', { prompt: 'continue-in the same style as before, but shorter this time' }), null);
   assert.strictEqual(await fire('Stop', {}), null);
-  assert.match(await wait(`${dir}/sent`), /Codex is done Boat \(x1\)/);
+  assert.match(await wait(`${dir}/sent`), /Codex finished a reply Boat \(x1\)/);
   fs.rmSync(`${dir}/sent`);
   assert.strictEqual(await fire('PermissionRequest', { tool_name: 'Bash' }), null);
-  assert.match(await wait(`${dir}/sent`), /Codex needs your input Boat/);
+  assert.match(await wait(`${dir}/sent`), /Codex is waiting for you Boat/);
   const list = await fire('UserPromptSubmit', { prompt: 'continue-in' });
   assert.ok(list.decision === 'block' && !list.hookSpecificOutput);
   assert.match(list.reason, /\n {2}continue-in claude[\s\S]*example: continue-in claude sonnet/);
@@ -1531,7 +1533,7 @@ test('open chats: on Windows and macOS the notes of the add-on say which program
   const id = n => `${String(n).repeat(8)}-1111-4222-8333-444444444444`;
   const codex = (n, hours) => put(`${dir}/codex/sessions/rollout-x-${id(n)}.jsonl`, lines([{ type: 'session_meta', timestamp: ago(hours), payload: { id: id(n), cwd: dir } }, { type: 'turn_context', timestamp: ago(hours), payload: { model: 'g' } },
     { type: 'event_msg', timestamp: ago(hours), payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5, output_tokens: 5 }, total_token_usage: { total_tokens: 10 } } } }]));
-  const note = (n, more) => put(`${dir}/data/programs/${id(n)}.json`, JSON.stringify({ id: id(n), tool: 'codex', pid: process.pid, server: false, at: Date.now() - n, ...more }));
+  const note = (n, more) => put(`${dir}/data/programs/${id(n)}.json`, JSON.stringify({ id: id(n), tool: 'codex', pid: process.pid, server: false, at: Date.now() - n * 1000, ...more }));
   for (const [n, hours] of [[1, 5], [2, 0], [3, 0], [4, 0], [5, 0], [6, 5], [7, 5]]) codex(n, hours);
   note(1); // in a terminal, not used for hours
   note(2); // the same terminal went on with chat 1

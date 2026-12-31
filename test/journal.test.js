@@ -49,7 +49,7 @@ const failing = dir => { // a notify-send that can't reach the desktop
 function nearLimit(dir, now, { at = now, env } = {}) {
   fs.mkdirSync(`${dir}/codex`, { recursive: true });
   const codex = { at: new Date(at).toISOString(), windows: [{ name: '', used_percent: 82, window_minutes: 10080, resets_at: Math.round((at + 3 * DAY) / 1000) }] };
-  return collectIn(dir, { now, limits: { codex }, env }).notifications.filter(n => /^Codex: 82%/.test(n.title));
+  return collectIn(dir, { now, limits: { codex }, env }).notifications.filter(n => /^Codex has 18%/.test(n.title));
 }
 
 test('quiet hours: within a day, over midnight, equal hours for the whole day, and snooze', () => {
@@ -83,7 +83,7 @@ test('alerts: a muted one goes to the history only, and is not shown later', asy
   const now = Date.now();
   const reading = config => { choose(dir, config); return nearLimit(dir, now).map(n => n.muted); };
   assert.deepStrictEqual([reading({ quiet: true, quietStart: 0, quietEnd: 0 }), reading({})], [[true], [true]]);
-  assert.ok(!sent(dir).some(l => l.startsWith('Codex: 82%')));
+  assert.ok(!sent(dir).some(l => l.startsWith('Codex has 18%')));
 });
 
 test('alerts: Privacy mode replaces the text on screen and in the history', async () => {
@@ -96,7 +96,7 @@ test('alerts: Privacy mode replaces the text on screen and in the history', asyn
   const [{ history }] = load(dir, 'notifications.js');
   assert.deepStrictEqual(history().map(({ title, body }) => ({ title, body })), [HIDDEN, HIDDEN]);
   const kept = names(`${dir}/data/notifications`).map(n => n + fs.readFileSync(`${dir}/data/notifications/${n}`, 'utf8')).join('\n');
-  assert.ok(!/Secret plan|acme|Claude/.test(kept), kept);
+  assert.ok(!/Secret plan|acme|Claude|chat|tool|severity|group/.test(kept) && !kept.includes(ID), kept);
   if (linux) assert.deepStrictEqual(await shown(dir, 2), Array(2).fill(`${HIDDEN.title} ${HIDDEN.body}`));
 });
 
@@ -133,7 +133,7 @@ test('alerts: one that could not be shown is tried again, and stays a single ent
   const env = failing(dir);
   const at = (minute, more) => nearLimit(dir, now + minute * MIN, { at: now, env: more }).map(n => n.at - now);
   assert.deepStrictEqual([at(0, env), at(1, env), at(2, env), at(3), at(4)], [[0], [0], [0], [0], [0]]); // with the time of the first try
-  assert.strictEqual(sent(dir).filter(l => l.startsWith('Codex: 82%')).length, 1);
+  assert.strictEqual(sent(dir).filter(l => l.startsWith('Codex has 18%')).length, 1);
 
   // With an id, also when the numbers in its text have changed.
   const [{ history }, { notify }] = load(dir, 'notifications.js', 'platform.js');
@@ -347,7 +347,7 @@ test('add-ons: the copies in the data folder have all they need', async () => {
     assert.ok(!started(dir), tool);
   }
   const [{ history }] = load(dir, 'notifications.js');
-  assert.deepStrictEqual(history().map(n => n.title).sort(), ['Antigravity is done', 'Claude is done', 'Codex is done']);
+  assert.deepStrictEqual(history().map(n => n.title).sort(), ['Antigravity finished a reply', 'Claude finished a reply', 'Codex finished a reply']);
   assert.match(await run([path.join(folder, 'statusline.js'), 'grok'], envOf(dir), '{}'), /^Grok .*wk 95%/);
 });
 
@@ -506,11 +506,10 @@ test('checkpoints: 50 chats for 7 days, and only a real one can be opened', () =
 test('settings: every new choice takes good values, and says what is wrong with others', () => {
   const [{ readSettings, problem }] = load(`${root}/s1`, 'settings.js');
   const yesNo = { good: [true, false], bad: [1, 'yes', null], says: 'That choice is not available' };
-  const cards = { good: ['', 'claude', 'working,limits,attention,claude,codex,grok,antigravity,coach'], bad: ['chats', 'claude,', 'claude, codex', 5, null, Array(50).fill('attention').join()], says: 'That choice is not available' };
   const whole = (min, max) => ({ good: [min, min + 1, max], bad: [min - 1, max + 1, min + 0.5, String(min), null, NaN], says: `Enter ${min} to ${max}` });
   const each = Object.values(NAMES);
   const rules = {
-    cardOrder: cards, closedCards: cards, privacy: yesNo, recovery: yesNo, unusual: yesNo, sessionAlerts: yesNo, quiet: yesNo,
+    privacy: yesNo, recovery: yesNo, unusual: yesNo, sessionAlerts: yesNo, quiet: yesNo,
     stallMinutes: whole(2, 240), quietStart: whole(0, 23), quietEnd: whole(0, 23),
     snoozeUntil: { good: [0, Date.now()], bad: [-1, 1.5, Infinity, 'later', null], says: `Enter 0 to ${Number.MAX_SAFE_INTEGER}` },
     currency: { good: ['EUR', 'INR'], bad: ['', 'usd', 'US', 'EURO', 'US$', 5, null], says: 'Use a three-letter currency code, like USD' },
@@ -535,4 +534,40 @@ test('hook: the note names the account that the chat runs in', { skip: linux ? f
   const mac = pretend(dir, 'darwin', `    1     0 /sbin/launchd\n${SELF} ${AI} /bin/zsh -lc node "/x/hook.js" codex\n${AI} 1 codex\n`);
   await hook(dir, 'codex', 'UserPromptSubmit', {}, { ...mac, env: { ...mac.env, CODEX_HOME: `${dir}/work` } });
   assert.deepStrictEqual(note(dir), ['codex-2', AI, false]);
+});
+
+test('alerts: countdown is recalculated from the timestamp and never goes negative', () => {
+  const [{ present }] = load(root + '/times', 'notifications.js');
+  const alert = { resetsAt: 10 * DAY, body: 'Resets 11 Jan, 12 am. Claude has 60% left.' };
+  const body = min => present(alert, alert.resetsAt - min * MIN).body;
+  assert.strictEqual(body(42), 'Resets in 42 min · 11 Jan, 12 am. Claude has 60% left.');
+  assert.match(body(60.5), /^Resets in 1 h 1 min/);
+  assert.match(body(3000), /^Resets in 2 d 2 h/);
+  assert.match(body(0.1), /^Resets in 1 min/);
+  assert.strictEqual(body(-1), 'Reset time · 11 Jan, 12 am. Claude has 60% left.');
+  assert.match(alert.body, /^Resets 11 Jan/);
+  assert.strictEqual(present({ ...alert, body: body(42) }).body, body(42));
+  assert.deepStrictEqual(present({ body: 'Old message' }), { body: 'Old message' });
+});
+
+test('alerts: simultaneous warnings share one popup and keep their retry markers and priority', async () => {
+  const dir = root + '/quota-batch';
+  const [{ history, since }, { notifyBatch }] = load(dir, 'notifications.js', 'platform.js');
+  const run = () => new Promise(resolve => notifyBatch([
+    { id: 'limit-a', title: '5% left', body: 'Resets tomorrow.', meta: { severity: 'critical', kind: 'limit', tool: 'codex' } },
+    { id: 'reserve-a', title: 'Reserve reached', body: 'You set aside 5%.', meta: { severity: 'warning', kind: 'reserve', tool: 'codex' } },
+  ], {}, resolve));
+  const old = process.env.PATH;
+  if (linux) {
+    Object.assign(process.env, failing(dir));
+    assert.ok(await run());
+    process.env.PATH = old;
+  }
+  assert.strictEqual(await run(), null);
+  assert.strictEqual(names(dir + '/data/notifications').length, 2);
+  assert.strictEqual(history().length, 1);
+  const [a] = history();
+  assert.deepStrictEqual(since(0), [a]);
+  assert.deepStrictEqual([a.title, a.body, a.severity, a.count], ['5% left', 'Resets tomorrow. Reserve reached. You set aside 5%.', 'critical', 2]);
+  if (linux) assert.deepStrictEqual(sent(dir), [a.title + ' ' + a.body]);
 });

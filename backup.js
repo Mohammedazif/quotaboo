@@ -131,7 +131,7 @@ async function run({ force = false, now = Date.now() } = {}) {
       const tell = !force && !(Math.abs(now - before.told) < 24 * HOUR);
       list.failed = { at: now, why: e.message, told: tell ? now : before.told };
       saveList(list);
-      if (tell) require('./platform.js').notify('Backup failed', e.message, { id: 'backup-failed', urgency: 'critical', logo: path.join(__dirname, 'media', 'logo.png') });
+      if (tell) require('./platform.js').notify('Backup failed', e.message, { id: 'backup-failed', meta: { kind: 'backup', severity: 'critical' }, logo: path.join(__dirname, 'media', 'logo.png') });
       throw e;
     }
   } finally { own.free(); }

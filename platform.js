@@ -37,19 +37,42 @@ $x=$t::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastTex
 $n=$x.GetElementsByTagName('text');[void]$n.Item(0).AppendChild($x.CreateTextNode($env:QUOTABOO_TITLE));[void]$n.Item(1).AppendChild($x.CreateTextNode($env:QUOTABOO_BODY))
 $t::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($x))`;
 const encoded = script => Buffer.from(script, 'utf16le').toString('base64');
-function notifyCommand(title, body, { urgency = 'normal', logo, system = process.platform } = {}) {
+function notifyCommand(title, body, { urgency = 'normal', logo, system = process.platform, buttons = {} } = {}) {
   if (system === 'darwin') return ['osascript', ['-e', 'on run a', '-e', 'display notification (item 2 of a) with title "QuotaBoo" subtitle (item 1 of a)', '-e', 'end run', title, body], {}];
   if (system === 'win32') return ['powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded(TOAST)], { QUOTABOO_TITLE: title, QUOTABOO_BODY: body }];
-  return ['notify-send', [`--urgency=${urgency}`, '--app-name=QuotaBoo', `--icon=${logo || 'appointment-soon'}`, title, body], {}];
+  const actions = Object.entries(buttons).map(([key, label]) => `--action=${key}=${label}`);
+  const end = actions.length || title.startsWith('-') || body.startsWith('-') ? ['--'] : [];
+  return ['notify-send', [`--urgency=${urgency}`, '--app-name=QuotaBoo', `--icon=${logo || 'appointment-soon'}`, ...actions, ...end, title, body], {}];
 }
 function notify(title, body, options = {}, done = () => {}) {
-  const event = require('./notifications.js').record(title, body, options.id);
-  if (event.muted) { done(null); return; }
-  ({ title, body } = event);
+  notifyBatch([{ title, body, id: options.id, meta: options.meta }], options, done);
+}
+
+function notifyBatch(messages, options, done) {
+  const notices = require('./notifications.js');
+  const group = (messages.length > 1 || messages[0].meta?.kind) && require('crypto').randomUUID();
+  const entries = messages.map(({ title, body, id, meta }, order) =>
+    notices.record(title, body, id, group ? { ...meta, group, order } : meta)).filter(e => !e.muted);
+  if (!entries.length) { done(null); return; }
   if (process.env.QUOTABOO_SILENT) { done(null); return; } // for tests
-  const [file, args, more] = notifyCommand(title, body, options);
+  const event = notices.present(notices.grouped(entries)[0]);
+  // An action keeps notify-send alive until the user responds. Only a long-lived
+  // window can wait for it. The hook and the collector must be able to exit.
+  const fallback = () => sendPlain(event, entries, options, done);
+  if (process.platform === 'linux' && event.group && fs.existsSync(path.join(process.env.QUOTABOO_DATA_DIR || path.join(HOME, '.local', 'share', 'quotaboo'), 'windows'))) {
+    try {
+      require('./handoff.js').openInWindow({ alertGroup: event.group, pids: [] }).then(ok => ok ? done(null) : fallback(), fallback);
+      return;
+    } catch { /* no window available */ }
+  }
+  fallback();
+}
+
+function sendPlain(event, entries, options, done) {
+  const urgency = options.urgency || (event.severity === 'critical' ? 'critical' : 'normal');
+  const [file, args, more] = notifyCommand(event.title, event.body, { ...options, urgency });
   const child = spawn(file, args, { detached: !WIN, windowsHide: true, stdio: 'ignore', env: { ...process.env, ...more } });
-  const end = err => { if (err && !options.leave) event.failed(); done(err); }; // a hook leaves at once and never tries again
+  const end = err => { if (err && !options.leave) for (const entry of entries) entry.failed(); done(err); }; // a hook leaves at once and never tries again
   child.on('error', end).on('exit', code => end(code ? new Error(`${file} failed`) : null));
   if (options.leave && !WIN) child.unref(); // Windows would end the alert together with the hook, so there it waits
 }
@@ -145,4 +168,4 @@ function openTerminal(cwd, line, failed = () => {}) {
     .on('exit', code => { if (MAC && code) failed(new Error('macOS did not let QuotaBoo open Terminal. Allow it in System Settings > Privacy & Security > Automation.')); }).unref();
 }
 
-module.exports = { WIN, MAC, findBin, launch, notify, notifyCommand, alive, startOf, stillRuns, idle, ancestors, programOf, inTerminal, socketOf, quote, callOf, outside, openTerminal, execFile };
+module.exports = { WIN, MAC, findBin, launch, notify, notifyBatch, notifyCommand, alive, startOf, stillRuns, idle, ancestors, programOf, inTerminal, socketOf, quote, callOf, outside, openTerminal, execFile };

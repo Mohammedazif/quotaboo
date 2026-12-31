@@ -257,7 +257,6 @@ function pages() {
     one(name) { const [n] = page.find(name); assert.ok(n, `no "${name}" on the page`); return n; },
     click(name) { page.one(name).onclick(); },
     type(name, value, more, event = 'onchange') { const f = page.one(name); f[event]({ currentTarget: { type: f.attrs.type, value, valueAsNumber: Number(value), validity: { badInput: false }, ...more } }); return page.sent(); },
-    cards: () => app.all.filter(n => n.className === 'row arrangeBar').map(n => n.kids[0].text),
   };
   return page;
 }
@@ -390,27 +389,34 @@ test('pages: in Privacy mode there is no Clean up, and the weekly picture has to
   }
 });
 
-test('pages: moving a card keeps the place of the cards that are not there, and shows at once', () => {
+test('pages: a long list on the Overview scrolls inside its card, and a new reading leaves it there', () => {
   const page = pages();
   const d = reading();
-  d.settings.cardOrder = 'limits,claude,codex,grok,antigravity,attention,working,coach';
+  d.sessions = Array.from({ length: 9 }, (_, i) => ({ ...d.sessions[0], id: `long-${i}`, name: `Chat ${i}`, stall: 'No answer for 20 min' }));
+  d.folders = Array.from({ length: 7 }, (_, i) => ({ ...d.folders[0], name: `folder-${i}`, path: `${d.folders[0].path}-${i}`, activeTools: ['claude'], working: [] }));
+  const list = () => page.app.all.find(n => n.className === 'todo');
+  page.app.querySelector = () => list();
+  const text = page.show(d, 'overview');
+  assert.ok(text.includes(`${list().kids.length} in total`) && list().kids.length >= 9);
+  list().scrollTop = 70;
+  page.show(d);
+  assert.strictEqual(list().scrollTop, 70);
+  page.click('3 more in Folders');
+  assert.match(page.app.text, /Folders, last 30 days/);
+});
+
+test('pages: the Overview has one order, with the AIs in even rows, whatever was moved or hidden before', () => {
+  const page = pages();
+  const d = reading();
+  Object.assign(d.settings, { cardOrder: 'coach,working,grok,limits', closedCards: 'limits,claude' });
+  const parts = () => page.app.all.filter(n => /^(lookout|ais by\d)$/.test(n.className)).map(n => [n.className, n.all.filter(c => c.tag === 'section').map(c => c.all.find(h => h.tag === 'h2').text.trim())]);
   page.show(d, 'overview');
-  page.click('Arrange');
+  assert.deepStrictEqual(page.find('Arrange'), []);
+  const [top, ais] = parts();
+  assert.deepStrictEqual([top[0], ...top[1].slice(1)], ['lookout', 'Needs attention']);
+  assert.deepStrictEqual(ais, ['ais by2', Object.values(d.tools).map(t => t.name)]);
   page.click('Grok'); // only this AI
-  assert.deepStrictEqual(page.cards(), ['Time left', 'Grok', 'Needs attention', 'Working now']);
-  page.sent();
-  page.click('Move Grok later');
-  assert.deepStrictEqual(page.sent().at(-1), { set: 'cardOrder', value: 'limits,claude,codex,attention,antigravity,grok,working,coach' });
-  assert.deepStrictEqual(page.cards(), ['Time left', 'Needs attention', 'Grok', 'Working now']);
-  page.click('Move Grok later'); // a quick second click goes on from there
-  assert.deepStrictEqual(page.cards(), ['Time left', 'Needs attention', 'Working now', 'Grok']);
-  page.show(d); // a reading from before the clicks
-  assert.deepStrictEqual(page.cards(), ['Time left', 'Needs attention', 'Working now', 'Grok']);
-  page.sent();
-  page.click('Move Grok earlier'); page.click('Move Grok earlier');
-  assert.deepStrictEqual(page.sent().at(-1), { set: 'cardOrder', value: d.settings.cardOrder }); // back as it was
-  page.click('Move Time left earlier'); // it is the first
-  assert.deepStrictEqual(page.sent(), []);
+  assert.deepStrictEqual(parts()[1], ['ais by1', ['Grok']]);
 });
 
 test('pages: days and tokens read right at 0, 1 and more, and a plan ends on the same day everywhere', () => {
@@ -532,4 +538,30 @@ test('planner: of two accounts of one AI, only the one you used last is planned'
   assert.deepStrictEqual([p.best.id, p.best.reserve, p.aside], ['claude', 10, [{ id: 'claude-2', name: 'Claude · Work' }]]);
   assert.strictEqual(plan(two, { used: { 'claude-2': now } }).best.id, 'claude-2');
   assert.deepStrictEqual(plan(two).aside.map(a => a.id), ['claude-2']); // never used: the first
+});
+
+test('alerts: show the priority in words, link a live chat and offer only a current handoff', () => {
+  const d = reading(), page = pages(), s = d.sessions[0];
+  const { from, to, resetsAt } = d.move;
+  d.notifications = [
+    { kind: 'input', severity: 'warning', title: 'Claude is waiting for you', body: s.name, tool: s.tool, chat: s.id, at: Date.now() },
+    { kind: 'limit', severity: 'critical', title: 'Codex has only 4% of the 5-hour limit left', body: 'Resets in 1 h', tool: from, target: to, resetsAt, count: 2, at: Date.now() },
+    { kind: 'done', severity: 'success', title: 'Reply finished', body: 'Closed', chat: 'gone', tool: 'codex', muted: true, at: Date.now() },
+    { title: 'Older alert', body: 'Still readable', at: Date.now() },
+  ];
+  const text = page.show(d, 'alerts');
+  for (const label of ['Critical', 'Warning', 'Success', 'Info', 'Muted', '2 alerts', 'Older alert', 'View sessions']) assert.ok(text.includes(label), label);
+  assert.doesNotMatch(text, /[\p{Extended_Pictographic}]/u);
+  page.sent();
+  page.click('Open chat');
+  page.click('Switch to Claude');
+  assert.deepStrictEqual(page.sent(), [{ jump: s.id, tool: s.tool }, { switchAlert: { from, to, resetsAt } }]);
+  page.click('View usage');
+  assert.ok(page.app.all.some(n => n.attrs.role === 'tabpanel' && n.attrs['aria-label'] === 'usage'));
+  for (const changes of [{ to: 'grok' }, { resetsAt: resetsAt + HOUR }, { chats: [] }]) {
+    page.show({ ...d, move: { ...d.move, ...changes } }, 'alerts');
+    assert.ok(!page.app.text.includes('Switch to'));
+  }
+  d.settings.privacy = true;
+  assert.doesNotMatch(page.show(d, 'alerts'), /Open chat|Switch to|Older alert|Reply finished/);
 });

@@ -8,7 +8,6 @@ const on = { value: true };
 const number = (value, min, max) => ({ value, min, max });
 const perDay = { ...number(null, 1, 100), optional: true }; // percent of the week, or null for automatic
 const SETTINGS = {
-  ...Object.fromEntries(['cardOrder', 'closedCards'].map(key => [key, { value: '', valid: v => typeof v === 'string' && v.length <= 400 && (!v || v.split(',').every(id => ['limits', 'attention', 'claude', 'codex', 'grok', 'antigravity', 'coach', 'working'].includes(accounts.aiOf(id)))) }])),
   privacy: { value: false }, recovery: { value: false }, unusual: { value: false }, sessionAlerts: on, stallMinutes: number(20, 2, 240),
   quiet: { value: false }, quietStart: number(22, 0, 23), quietEnd: number(8, 0, 23), snoozeUntil: number(0, 0, Number.MAX_SAFE_INTEGER),
   currency: { value: 'USD', valid: v => typeof v === 'string' && /^[A-Z]{3}$/.test(v), hint: 'Use a three-letter currency code, like USD' },

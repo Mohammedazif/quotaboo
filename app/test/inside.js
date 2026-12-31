@@ -265,7 +265,8 @@ async function run() {
     }
   }
   say('tabs', misfits);
-  // No card is stretched to the height of the one beside it, which would leave it half empty.
+  // No card is stretched to the height of the one beside it, which would leave it half empty. The two at the top of the Overview
+  // are about equally high, and Buddy stays at the top of his.
   w.setContentSize(1100, 800);
   await wait(150);
   say('empty', await inPage(w, `(async () => {
@@ -275,7 +276,8 @@ async function run() {
       await new Promise(ok => setTimeout(ok, 60));
       for (const c of document.querySelectorAll('.card')) {
         const free = Math.round(c.getBoundingClientRect().bottom - Math.max(...[...c.children].map(k => k.getBoundingClientRect().bottom)));
-        if (free > 40) out.push([b.textContent, c.querySelector('h2')?.textContent, free]);
+        const top = Math.round(Math.min(...[...c.children].map(k => k.getBoundingClientRect().top)) - c.getBoundingClientRect().top);
+        if (free > (c.closest('.lookout') ? 150 : 40) || c.classList.contains('hero') && top > 40) out.push([b.textContent, c.querySelector('h2')?.textContent, free, top]);
       }
     }
     return out;

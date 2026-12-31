@@ -76,14 +76,14 @@ test('accounts: alerts name the account, and one sign-in in two folders alerts o
   const { dir } = two('alerts');
   const at = (a, b, sameWho) => { tried(dir, { 'claude-2': limits(b, sameWho ? 'x' : 'y') }); return collectIn(dir, { now, limits: { claude: limits(a, 'x') } }); };
   const r = at(10, 97, false);
-  assert.deepStrictEqual(sent(dir).filter(l => /limit used/.test(l)).map(l => l.split(' used')[0]), ['Claude · Work: 97% of 5-hour limit']);
+  assert.deepStrictEqual(sent(dir).filter(l => /5-hour limit left/.test(l)).map(l => l.split(' Resets')[0]), ['Claude · Work has only 3% of the 5-hour limit left']);
   assert.strictEqual(r.move, null); // never "go on in your other account"
   assert.ok(!sent(dir).some(l => /Claude · Own/.test(l)), sent(dir).join('\n'));
   const twin = two('twin').dir;
   tried(twin, { 'claude-2': limits(97, 'x') });
   const t = collectIn(twin, { now, limits: { claude: limits(97, 'x') } });
   assert.strictEqual(t.tools['claude-2'].sameAs, 'Claude · Own');
-  assert.deepStrictEqual(sent(twin).filter(l => /limit used/.test(l)).map(l => l.split(':')[0]), ['Claude · Own']);
+  assert.deepStrictEqual(sent(twin).filter(l => /5-hour limit left/.test(l)).map(l => l.split(' has only')[0]), ['Claude · Own']);
 });
 
 test('accounts: someone else signing in starts the forecast again', () => {

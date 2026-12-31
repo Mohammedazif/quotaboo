@@ -95,7 +95,7 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 | **Alerts** | Earlier alerts, snooze and quiet hours |
 | **Settings** | Alerts, budgets, folder limits, which AIs to show, and long chats |
 
-The buttons at the top show one AI or all of them. **Arrange** moves and hides the cards on the Overview. **Privacy** hides names, see [Privacy mode](#privacy-mode).
+The buttons at the top show one AI or all of them. **Privacy** hides names, see [Privacy mode](#privacy-mode).
 
 **How much is left:** plans differ. Some have a 5-hour limit, some a weekly or monthly one, some both, and QuotaBoo shows the ones yours has. A percentage alone says little, because 90% of a small plan can be less than 30% of a big one. So QuotaBoo also estimates how long the rest lasts at your usual pace, such as *about 4 h of work*. It measures this from your own use, for each AI and plan. *No estimate yet* means it needs a little more use.
 
@@ -116,6 +116,10 @@ These are estimates from your usual pace. An AI at its limit or reserve counts a
 ## Alerts
 
 Change or turn off any of these under **Settings > Alerts**.
+
+Limit alerts show how much you have left, how long until the reset and the exact reset time. If one reading triggers several quota warnings for the same account, they arrive together, with the most urgent first.
+
+In **Alerts**, each message has a priority label and a matching Buddy expression. **Open chat** looks for the chat's terminal. **View usage** opens the usage report. **Switch to** appears when a suggested AI still has room and there's a recent chat to continue. You can review the notes before sending them. On Linux, desktops that support notification actions can also show buttons in the popup while the app or VS Code is running.
 
 | Alert | Default |
 |---|---|

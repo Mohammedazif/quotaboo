@@ -24,19 +24,48 @@ function history(clear = false) {
       else items.push(JSON.parse(fs.readFileSync(file, 'utf8')));
     } catch { /* another reader, or a write in progress */ }
   }
-  return items;
+  return grouped(items);
 }
 // Those after a moment, oldest first. Their names begin with their time, so nothing else has to be read.
 function since(at) {
-  return newest().filter(n => parseInt(n, 10) > at).slice(0, 20).reverse().flatMap(n => { try { return [JSON.parse(fs.readFileSync(path.join(folder, n), 'utf8'))]; } catch { return []; } });
+  return grouped(newest().filter(n => parseInt(n, 10) > at).slice(0, 20).reverse().flatMap(n => { try { return [JSON.parse(fs.readFileSync(path.join(folder, n), 'utf8'))]; } catch { return []; } }));
+}
+
+// Each threshold keeps its own retry and history entry. A single reading can cross several
+// thresholds on one account. Show the most urgent one first and keep the other details with it.
+function grouped(items) {
+  const batches = new Map();
+  for (const e of items) {
+    const key = e.group ? e.group + '-' + e.muted : e;
+    if (!batches.has(key)) batches.set(key, []);
+    batches.get(key).push(e);
+  }
+  return Array.from(batches.values(), batch => {
+    if (batch.length === 1) return batch[0];
+    const [first, ...others] = batch.sort((a, b) => a.order - b.order);
+    return { ...first, at: Math.max(...batch.map(e => e.at)), count: batch.length,
+      body: [first.body, ...others.map(e => e.title + '. ' + e.body)].join(' ') };
+  });
+}
+
+// Files keep the absolute reset time. Calculate the countdown whenever an alert is shown.
+function present(e, now = Date.now()) {
+  if (!Number.isFinite(e.resetsAt) || typeof e.body !== 'string' || !/^Resets (?!in )/.test(e.body)) return e;
+  const min = Math.ceil((e.resetsAt - now) / 60000);
+  const parts = [[Math.floor(min / 1440), 'd'], [Math.floor(min % 1440 / 60), 'h'], [min % 60, 'min']];
+  const left = parts.filter(([n]) => n > 0).slice(0, 2).map(([n, unit]) => n + ' ' + unit).join(' ');
+  return { ...e, body: (min > 0 ? 'Resets in ' + left + ' · ' : 'Reset time · ') + e.body.slice(7) };
 }
 // id: tells alerts apart when one is tried again, because the numbers in its text can change until then.
-function record(title, body, id = title + '\n' + body) {
+function record(title, body, id = title + '\n' + body, meta = {}) {
   let config;
   try { config = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')); } catch { /* first run */ }
   const s = readSettings(config);
   const event = { at: Date.now(), title, body, muted: quiet(s) };
   if (s.privacy) Object.assign(event, { title: 'QuotaBoo', body: 'Something changed. See the dashboard.' });
+  else for (const key of ['severity', 'kind', 'tool', 'chat', 'resetsAt', 'target', 'group', 'order']) {
+    if (meta[key] !== undefined) event[key] = meta[key];
+  }
   // One that couldn't be shown is tried again every minute. It stays a single entry, with the time of its first try.
   const failed = '-0-' + createHash('sha256').update(id).digest('hex').slice(0, 16) + '.json';
   const before = newest().find(n => n.endsWith(failed));
@@ -49,4 +78,4 @@ function record(title, body, id = title + '\n' + body) {
   } catch { /* delivery can still work */ }
   return { ...event, failed() { try { fs.renameSync(file, path.join(folder, event.at + failed)); } catch { /* the history was cleared */ } } };
 }
-module.exports = { quiet, history, record, since };
+module.exports = { quiet, history, record, since, grouped, present };

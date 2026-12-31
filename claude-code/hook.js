@@ -21,8 +21,9 @@ const PROGRAMS = path.join(DATA, 'programs');
 const ASKS = ['permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog', 'agent_needs_input'];
 const readJson = (f, other) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return other; } };
 
-function notify(title, body) {
-  shared('platform.js').notify(title, body, { logo: path.join(__dirname, 'logo.png'), leave: true });
+function notify(title, body, kind, chat) {
+  shared('platform.js').notify(title, body, { logo: path.join(__dirname, 'logo.png'), leave: true,
+    meta: { kind, tool: ACCOUNT, chat, severity: kind === 'done' ? 'success' : 'warning' } });
 }
 
 function sessionName(id) {
@@ -187,7 +188,7 @@ async function respond(d) {
     try { started = Number(fs.readFileSync(turn, 'utf8')); fs.rmSync(turn); } catch { return null; }
     const took = Date.now() - started;
     if (config.done !== false && took >= (Number.isFinite(config.doneMinutes) ? config.doneMinutes : 1) * 60e3) // you are probably still watching a shorter reply
-      notify(`${NAME} is done`, `${where()}, after ${Math.round(took / 60e3)} min.`);
+      notify(`${NAME} finished a reply`, `${where()} · ${took < 60e3 ? 'under 1 min' : Math.round(took / 60e3) + ' min'}`, 'done', d.session_id);
   } else if (d.hook_event_name === 'PermissionRequest' || (d.hook_event_name === 'Notification' ? ASKS.includes(d.notification_type || d.notificationType) : d.hook_event_name === 'PreToolUse' && /^ask_?(user_?)?question$/i.test(d.tool_name || d.toolName || ''))) {
     // The list of open chats shows a question by the time of this file, with or without the alert. A question can be
     // reported twice, a few seconds apart, so the file also holds when the last alert was sent.
@@ -197,7 +198,7 @@ async function respond(d) {
     const again = Date.now() - told < 20e3;
     fs.mkdirSync(TURNS, { recursive: true, mode: 0o700 });
     fs.writeFileSync(asked, String(again ? told : Date.now()), { mode: 0o600 });
-    if (!again && config.ask !== false) notify(`${NAME} needs your input`, where());
+    if (!again && config.ask !== false) notify(`${NAME} is waiting for you`, where(), 'input', d.session_id);
   }
   return null;
 }

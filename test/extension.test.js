@@ -72,7 +72,7 @@ afterEach(() => stop && stop());
 // choose: your answer to a message, a list or a question. terminals: the ones that are open, by the program they run.
 // folders: the ones that are open in the window. confirm: VS Code's own setting for closing with programs in terminals.
 // installed: other extensions, by id. can: the commands they have. tabs: the open editor tabs.
-function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], name, folders, confirm = 'never', installed = {}, can = [], tabs = [], panelEnv } = {}) {
+function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], name, folders, confirm = 'never', installed = {}, can = [], tabs = [], panelEnv, network } = {}) {
   process.env.PATH = PATH;
   Object.assign(process.env, envOf(dir));
   for (const f of Object.keys(require.cache)) if ([SOURCE, code].includes(path.dirname(f))) delete require.cache[f]; // they remember their folders
@@ -84,6 +84,7 @@ function start(dir, { code = SOURCE, choose = () => undefined, terminals = [], n
     return choose(kind, String(text), items);
   };
   standIns = {
+    ...(network && { net: network }),
     vscode: some({
       StatusBarAlignment: {}, ViewColumn: {}, ProgressLocation: {}, TabInputWebview: class {}, TerminalExitReason: { Shutdown: 1, User: 3 },
       MarkdownString: class { constructor(v = '') { this.value = v; } appendMarkdown(v) { this.value += v; } },
@@ -168,6 +169,46 @@ function loads(...from) {
   return [...all];
 }
 
+test('alerts: a Linux notification only acts on a recent local entry and a button it offered', { skip: !linux }, async () => {
+  const { EventEmitter } = require('events');
+  const { dir } = home('alert-click');
+  let connect;
+  const network = { createServer(fn) { connect = fn; return { on() {}, listen() {}, close() {} }; } };
+  const w = start(dir, { network, terminals: [process.ppid] });
+  const page = await w.open();
+  assert.match(page.webview.html, /alert-critical .alert-art.*data:image\/svg\+xml/);
+  const send = alertGroup => new Promise(resolve => {
+    const client = Object.assign(new EventEmitter(), { setTimeout() {}, end: resolve });
+    connect(client);
+    client.emit('data', JSON.stringify({ alertGroup, title: 'Ignore this' }) + '\n');
+  });
+  const { record } = require('../notifications.js');
+  const add = (group, kind, more) => record('Real title', 'Body', group, { group, kind, tool: 'claude', ...more });
+  const answer = choice => put(dir + '/bin/notify-send', `#!/bin/sh\nprintf '%s\\n' "$@" >> "${dir}/buttons"\necho ${choice}\n`);
+  assert.equal(await send('missing'), 'no');
+  add('one', 'input', { chat: ID });
+  answer('chat');
+  assert.equal(await send('one'), 'opened');
+  await until(() => w.terminals[0].shown, 'the chat');
+  const actual = fs.readFileSync(dir + '/buttons', 'utf8');
+  assert.match(actual, /--action=chat=Open chat\n--\nReal title/);
+  assert.doesNotMatch(actual, /Ignore this/);
+  add('two', 'limit', { severity: 'critical', resetsAt: Date.now() + 60000, target: 'codex' });
+  answer('usage');
+  assert.equal(await send('two'), 'opened');
+  await until(() => page.posted.some(m => m.view === 'usage'), 'the usage view');
+  assert.match(fs.readFileSync(dir + '/buttons', 'utf8'), /--action=switch=Switch to Codex\n--action=usage=View usage/);
+  page.send({ switchAlert: { from: 'claude', to: 'codex', resetsAt: 1 } });
+  assert.ok(w.said(/suggestion has expired/));
+  add('three', 'summary');
+  answer('chat');
+  assert.equal(await send('three'), 'opened');
+  await idle();
+  assert.equal(w.terminals[0].shown, 1);
+  put(dir + '/bin/notify-send', '#!/bin/sh\nexit 1\n');
+  assert.equal(await send('three'), 'no'); // normal notification fallback
+});
+
 test('dashboard: a page asked for before the window is ready still opens', async () => {
   const { dir } = home('early');
   const w = start(dir);
@@ -222,8 +263,8 @@ test('add-ons: every script they load is copied, by the extension and by install
   });
   assert.strictEqual(await fire('Notification', { notification_type: 'permission_prompt' }), null);
   const [alert] = names(`${dir}/data/notifications`);
-  assert.match(fs.readFileSync(`${dir}/data/notifications/${alert}`, 'utf8'), /Claude needs your input.*Zebra checkout \(zebra-shop\)/);
-  if (linux) assert.match((await until(() => sent(dir)[0], 'the alert')), /^Claude needs your input Zebra checkout/);
+  assert.match(fs.readFileSync(`${dir}/data/notifications/${alert}`, 'utf8'), /Claude is waiting for you.*Zebra checkout \(zebra-shop\)/);
+  if (linux) assert.match((await until(() => sent(dir)[0], 'the alert')), /^Claude is waiting for you Zebra checkout/);
   const r = await fire('UserPromptSubmit', { prompt: '/continue-in codex' });
   assert.match(r.reason, /Continuing in Codex in a new VS Code terminal/);
   const [t] = w.terminals;

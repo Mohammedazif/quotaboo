@@ -87,6 +87,35 @@ function plannerPage(data, tools) {
   ];
 }
 
+function alertActions(e, data) {
+  const visit = (label, tab) => action(label, () => { only = e.tool || null; go(tab); });
+  if (e.chat && data.sessions.some(s => s.id === e.chat && s.tool === e.tool))
+    return commandButton('Open chat', { jump: e.chat, tool: e.tool });
+  if (['input', 'done', 'longChat', 'stall', 'conflict'].includes(e.kind)) return visit('View sessions', 'sessions');
+  if (e.kind === 'folder') return visit('View folders', 'folders');
+  if (e.kind === 'backup') return visit('Review settings', 'settings');
+  if (e.kind === 'reset' && data.sessions.some(s => s.tool === e.tool && s.stopped?.ready)) return visit('View sessions', 'sessions');
+  if (['tip', 'outage', 'recovery', 'freeReset'].includes(e.kind)) return visit('View overview', 'overview');
+  if (!['limit', 'unused', 'reset', 'budget', 'reserve', 'surge', 'summary', 'plan'].includes(e.kind)) return null;
+  const m = data.move;
+  const canSwitch = e.target && m?.chats?.length && m.from === e.tool && m.to === e.target && m.resetsAt === e.resetsAt && e.resetsAt > Date.now();
+  return lineOf(canSwitch && commandButton(`Switch to ${m.name}`, { switchAlert: { from: m.from, to: m.to, resetsAt: m.resetsAt } }),
+    visit('View usage', 'usage'));
+}
+
+function alertItem(e, data) {
+  const labels = { critical: 'Critical', warning: 'Warning', success: 'Success', info: 'Info' };
+  const tone = Object.hasOwn(labels, e.severity) ? e.severity : 'info';
+  const actions = alertActions(e, data);
+  return el('li', { className: 'alert-item alert-' + tone },
+    el('span', { className: 'alert-art', 'aria-hidden': 'true' }),
+    el('div', {},
+      el('div', { className: 'row small' }, el('span', { className: 'alert-label' }, labels[tone]),
+        mutedText([e.count > 1 && countOf(e.count, 'alert'), dateLabel(e.at), e.muted && 'Muted'].filter(Boolean).join(' · '))),
+      el('b', { className: 'alert-title' }, e.title), el('p', {}, e.body),
+      actions && el('div', { className: 'alert-actions' }, actions)));
+}
+
 function alertsPage(data) {
   const s = data.settings;
   return [
@@ -95,8 +124,7 @@ function alertsPage(data) {
       el('div', { className: 'settings note' }, lineOf(tickBox(s, 'quiet', 'Quiet hours'), 'From', settingField(s, 'quietStart', 'Start hour', { max: 23 }), 'to', settingField(s, 'quietEnd', 'End hour', { max: 23 }), mutedText('o\'clock, 0 to 23'))),
       hintText('Muted alerts are only listed here. The same hour twice mutes the whole day.')),
     section('History', !s.privacy && data.notifications.length ? commandButton('Clear history', 'clearNotifications') : null,
-      s.privacy ? hintText('Hidden in Privacy mode.') : data.notifications.length ? el('ul', { className: 'found' }, ...data.notifications.map(e =>
-        el('li', {}, el('div', { className: 'row' }, el('b', {}, e.title), el('span', { className: 'muted small' }, dateLabel(e.at) + (e.muted ? ' · muted' : ''))), el('p', {}, e.body)))) : hintText('No alerts yet.'),
+      s.privacy ? hintText('Hidden in Privacy mode.') : data.notifications.length ? el('ul', { className: 'alert-list' }, ...data.notifications.map(e => alertItem(e, data))) : hintText('No alerts yet.'),
       hintText('Up to 100 alerts from the last 30 days.')),
   ];
 }
@@ -115,7 +143,7 @@ const conflictsFor = (data, sessions) => data.analysis.conflicts.filter(c => c.s
 function liveSessions(data, sessions) {
   const conflicts = conflictsFor(data, sessions);
   return section('Live sessions', null,
-    ...conflicts.map(c => el('p', { className: 'warning' }, `⚠ Possible conflict in ${c.file}: ${c.sessions.map(id => cutName(sessions.find(s => s.id === id).name)).join(' and ')}`)),
+    ...conflicts.map(c => el('p', { className: 'warning' }, `Possible conflict in ${c.file}: ${c.sessions.map(id => cutName(sessions.find(s => s.id === id).name)).join(' and ')}`)),
     sessions.length ? el('div', { className: 'sessionGrid' }, ...sessions.map(s => el('div', { className: 'session' },
       el('div', { className: 'row' }, who(s.tool), el('span', { className: s.stall || s.waiting ? 'warning' : 'muted' }, [s.action || (s.waiting ? 'Needs input' : s.busy ? 'Working' : 'Idle'), s.stall].filter(Boolean).join(' · '))),
       el('b', { className: 'title', title: s.name }, s.name), el('p', { className: 'muted small' }, s.folder),
@@ -171,36 +199,6 @@ function projectPage(data, sessions, folders) {
   const names = [...new Set([...local.map(f => f.name), ...(local.length ? [] : current.map(s => s.folder))])];
   return [section('Project focus', null, el('p', { className: 'headline' }, names.length > 3 ? `${names.length} projects` : names.map(cutName).join(', ')),
     el('p', {}, `${countOf(sum('today'), 'token')} today · ${fmt(sum('d7'))} in 7 days · ${fmt(sum('d30'))} in 30 days`)), liveSessions(data, current), folderSection(local)];
-}
-
-// The Overview's cards in the order you chose. A card that isn't there at the moment, because its AI is filtered out or
-// has nothing to say, keeps its place in the saved order.
-let arranging = false;
-function customCards(cards, settings, ids) {
-  const CARDS = ['limits', 'attention', ...ids, 'coach', 'working'];
-  const list = text => text.split(',').filter(k => CARDS.includes(k));
-  const order = [...new Set(list(settings.cardOrder))];
-  // One that isn't in the saved order yet goes after the one before it here.
-  CARDS.forEach((k, i) => { if (!order.includes(k)) order.splice(order.indexOf(CARDS[i - 1]) + 1, 0, k); });
-  const shown = order.filter(k => cards.has(k));
-  const closed = new Set(list(settings.closedCards));
-  const arrow = (sign, k, step, title) => {
-    const other = shown[shown.indexOf(k) + step];
-    const swap = () => choose('cardOrder', order.map(x => (x === k ? other : x === other ? k : x)).join(','));
-    // At the end it stays there but does nothing, so that the keyboard keeps its place.
-    return action(sign, other ? swap : () => {}, { 'aria-label': title, title, ...(other ? {} : { 'aria-disabled': 'true' }) });
-  };
-  return [el('div', { className: 'flow overviewGrid' }, ...shown.map(k => {
-    const [title, node] = cards.get(k);
-    const folded = closed.has(k);
-    const fold = () => { if (!closed.delete(k)) closed.add(k); choose('closedCards', [...closed].join(',')); };
-    if (!arranging && !folded) return node;
-    return el('div', { className: `arrange${folded ? ' folded' : ''}` },
-      el('div', { className: 'row arrangeBar' }, el('span', { className: 'muted small' }, title), lineOf(
-        arranging && arrow('↑', k, -1, `Move ${title} earlier`), arranging && arrow('↓', k, 1, `Move ${title} later`),
-        action(folded ? 'Show' : 'Hide', fold, { 'aria-expanded': String(!folded), 'aria-label': `${folded ? 'Show' : 'Hide'} ${title}`, 'data-place': `fold-${k}` }))),
-      !folded && node);
-  }))];
 }
 
 // The settings of scheduled backups. In Privacy mode the folder isn't named.

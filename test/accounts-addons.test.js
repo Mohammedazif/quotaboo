@@ -83,7 +83,7 @@ test('hook: limits, names and reserves are those of the account it runs in', { s
   assert.strictEqual(ask('/srv/other', inWork), '');
   put(`${dir}/data/turns/aaaaaaaa-1`, String(Date.now() - 5 * 60e3));
   script(dir, 'hook.js', [], { hook_event_name: 'Stop', session_id: 'aaaaaaaa-1', cwd: '/srv/boat' }, inWork);
-  assert.deepStrictEqual(sent(dir), ['Claude · My Work is done Paint the boat (boat), after 5 min.']);
+  assert.deepStrictEqual(sent(dir), ['Claude · My Work finished a reply Paint the boat (boat) · 5 min']);
 });
 
 test('continue-in: an account is chosen by its name or number, and never left by accident', { skip: !linux }, () => {

@@ -13,8 +13,8 @@ h1,h2,h3,p { margin:0; } h1 { font-size:1.35em; font-weight:600; } h2 { font-siz
 .page,.stack { display:grid; gap:16px; min-width:0; align-content:start; } .page { grid-template-columns:minmax(0,1fr); }
 .split { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); gap:16px; } .lead { grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); }
 .card { border:1px solid var(--line); border-radius:8px; padding:14px 16px 16px; min-width:0; } .head { min-height:28px; align-items:center; margin-bottom:6px; } .card .split { margin-top:12px; }
-.todo { list-style:none; margin:0; padding:0; display:grid; gap:8px; } .todo li { display:flex; gap:8px; align-items:baseline; } .todo li > span:nth-child(2) { flex:1; } .todo button { flex:none; }
-.sign { color:var(--warn); } .sign.good { color:var(--vscode-textLink-foreground); } .vscode-light .sign { color:inherit; }
+.todo { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:minmax(0,1fr); gap:8px; } .todo li { display:flex; gap:8px; align-items:baseline; } .todo li > span:nth-child(2) { flex:1; } .todo button { flex:none; }
+.todo .sign { margin-top:.4em; align-self:flex-start; }
 .disk { display:flex; height:12px; margin:8px 0; } .rest { background:var(--muted); opacity:.45; }
 .muted { color:var(--muted); } .small { font-size:.9em; } .num { font-variant-numeric:tabular-nums; }
 .row { display:flex; align-items:baseline; justify-content:space-between; gap:8px; flex-wrap:wrap; }
@@ -100,18 +100,19 @@ button.main { background:var(--vscode-button-background); color:var(--vscode-but
 main { max-width:1120px; }
 /* Cards fill two columns evenly. Side by side in rows, each would be as high as the highest one next to it. */
 .flow { columns:2 340px; column-gap:16px; } .flow > * { break-inside:avoid; } .flow > * + * { margin-top:16px; }
-.overviewGrid { columns:2 410px; }
+/* The Overview. Next to each other as long as there is room, and cards in one row are equally high. */
+.lookout { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr)); }
+/* Its picture and figures stay at the top when the card beside it is higher. */
+.lookout .hero { flex-wrap:wrap; align-content:start; gap:16px; } .lookout .hero :is(td,th):not(:first-child) { white-space:normal; padding-right:0; } .lookout .hero :is(td,th):last-child { padding-left:10px; }
+@media (max-width:520px) { .lookout .hero { flex-wrap:nowrap; } }
+.needs { display:flex; flex-direction:column; } .needs .todo { align-content:start; max-height:260px; overflow-y:auto; scrollbar-width:thin; margin-right:-10px; padding-right:10px; }
+@media (min-width:868px) { .needs .todo { flex:1 1 0; min-height:84px; max-height:none; } }
+.ais { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(max(min(100%,300px),(100% - (var(--n) - 1)*16px)/var(--n)),1fr)); } .by1 { --n:1; } .by2 { --n:2; } .by3 { --n:3; }
+.coach { grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr)); gap:16px 32px; }
 /* One AI's price and renewal: the lines below its name begin under the price. */
 .sub { display:grid; gap:6px; } .sub > :not(:first-child) { padding-left:113px; } .sub + .sub { margin-top:6px; }
 .sessionGrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr)); gap:14px; }
-.arrange,.session { display:flex; flex-direction:column; min-width:0; border:1px solid var(--line); border-radius:9px; }
-.arrange > .card { border:0; flex:1; padding-top:6px; }
-.arrangeBar { padding:7px 12px; align-items:center; }
-.arrangeBar button { padding:1px 6px; font-size:.9em; color:var(--muted); border-color:transparent; }
-.arrangeBar .line { gap:2px; }
-.arrange.folded { align-self:start; background:var(--vscode-toolbar-hoverBackground); }
-.arrange:not(.folded) .arrangeBar { opacity:.75; }
-.arrange:hover .arrangeBar,.arrange:focus-within .arrangeBar { opacity:1; }
+.session { display:flex; flex-direction:column; min-width:0; border:1px solid var(--line); border-radius:9px; }
 .session { gap:6px; padding:12px; border-left:3px solid var(--vscode-focusBorder); overflow-wrap:anywhere; }
 .session .line:last-child { margin-top:auto; padding-top:6px; }
 .headline { font-size:1.3em; font-weight:600; margin:10px 0 5px; }
@@ -130,3 +131,22 @@ button[aria-disabled=true] { opacity:.35; cursor:default; }
 @keyframes celebrate { 30%{ transform:translateY(-6px) rotate(-8deg) } 70%{ transform:rotate(8deg) } }
 @media (prefers-reduced-motion:reduce) { .buddy * { animation:none !important; transition:none !important; } }
 .account { justify-self:stretch; width:100%; } .account + .account { border-top:1px solid var(--line); padding-top:8px; } .account p { overflow-wrap:anywhere; }
+
+/* Keep the alert's priority legible with or without colour. */
+.alert-list { display:grid; gap:12px; list-style:none; margin:12px 0; padding:0; }
+.alert-item { --tone:var(--vscode-textLink-foreground,#287ada); display:grid; grid-template-columns:40px minmax(0,1fr); gap:12px;
+  border:1px solid var(--line); border-inline-start:3px solid var(--tone); border-radius:7px; padding:12px 14px; overflow-wrap:anywhere; }
+.alert-warning { --tone:var(--vscode-editorWarning-foreground,#ba7800); }
+.alert-critical { --tone:var(--vscode-errorForeground,#ce4040); }
+.alert-success { --tone:var(--vscode-testing-iconPassed,#19835b); }
+.alert-art { width:100%; aspect-ratio:1; background-size:contain; background-repeat:no-repeat; }
+.alert-label { font-weight:600; display:inline-flex; align-items:center; gap:6px; }
+.alert-label::before,.sign { content:''; display:inline-block; background:var(--tone,var(--warn)); width:8px; height:8px; border-radius:50%; flex:none; }
+.alert-title { display:block; font-size:1.06em; margin:3px 0; }
+.alert-actions { margin-top:10px; }
+.alert-actions button { font-weight:500; }
+.alert-actions .line button:first-child:not(:only-child) { color:var(--vscode-button-foreground); background:var(--vscode-button-background); border-color:transparent; }
+@media(max-width:480px) {
+  .alert-item { grid-template-columns:28px minmax(0,1fr); gap:8px; padding:10px; }
+  .alert-item .row { gap:4px 10px; }
+}

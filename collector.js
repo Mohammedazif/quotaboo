@@ -16,7 +16,7 @@ const { readSettings, folderLimits } = require('./settings.js');
 const compacting = require('./compact.js');
 const { storage } = require('./storage.js');
 const antigravity = require('./antigravity.js');
-const { findBin, launch, notify, alive, stillRuns } = require('./platform.js');
+const { findBin, launch, notifyBatch, alive, stillRuns } = require('./platform.js');
 const sync = require('./sync.js');
 const grokFiles = require('./grok.js');
 const accounts = require('./accounts.js');
@@ -848,14 +848,23 @@ const markDir = () => path.join(DIRS.data, 'reminders');
 const isDismissed = key => fs.existsSync(path.join(markDir(), `${key}-used`));
 
 // Shows a desktop notification once, however many windows are open.
-function notifyOnce(id, title, body, urgency = 'critical') {
+function notifyOnce(id, title, body, meta, batch) {
   const mark = path.join(markDir(), id);
   fs.mkdirSync(markDir(), { recursive: true, mode: 0o700 });
   try { fs.closeSync(fs.openSync(mark, 'wx')); } catch { return; } // already sent
+  const message = { id, title, body, meta, mark };
+  if (batch) batch.push(message);
+  else deliver([message]);
+}
+
+function deliver(messages) {
+  if (!messages.length) return;
+  const rank = e => ({ critical: 4, warning: 2, info: 0 }[e.meta.severity] || 0) + (e.meta.kind === 'limit' ? 1 : 0);
+  messages.sort((a, b) => rank(b) - rank(a));
   // The logo sits in media/ for VS Code and beside this file for the desktop add-ons.
   const logo = () => [path.join(__dirname, 'media', 'logo.png'), path.join(__dirname, 'icon.png')].find(f => fs.existsSync(f)) || 'appointment-soon';
-  notify(title, body, { id, urgency, logo: logo() }, err => {
-    if (err) fs.rmSync(mark, { force: true }); // try again next time
+  notifyBatch(messages, { logo: logo() }, err => {
+    if (err) for (const { mark } of messages) fs.rmSync(mark, { force: true }); // try again next time
   });
 }
 
@@ -864,17 +873,22 @@ function remind(name, x) {
   if (!hours || !settings.resetReminders) return;
   const left = Math.max(1, Math.round((x.expiresAt - Date.now()) / 3600e3));
   notifyOnce(`${x.key}-${hours}h`, `${name}: use your free reset`,
-    `Expires ${dayTime(x.expiresAt)} (${left} hour${left === 1 ? '' : 's'} left).${x.hint ? ` Open the ${x.hint}` : ''}`);
+    `Expires ${dayTime(x.expiresAt)} (${left} hour${left === 1 ? '' : 's'} left).${x.hint ? ` Open the ${x.hint}` : ''}`, { kind: 'freeReset', severity: 'warning' });
 }
 
-function alertLimit(id, t, l, h, tools) {
+function alertLimit(id, t, l, h, tools, batch) {
   const level = dueAlert(l.percent);
   if (!level || !settings.limits) return;
   const reset = t.extras.find(x => x.expiresAt);
   const other = level === settings.urgentAt && settings.switch ? insights.switchTo(tools, id, settings.urgentAt) : null;
   const slug = l.label.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  notifyOnce(`limit-${id}-${slug}-${h.resetsAt}-${h.from}-${level}`, `${t.name}: ${Math.round(l.percent)}% of ${limitName(l).toLowerCase()} used`,
-    `Resets ${dayTime(l.resetsAt)}.${reset ? ` Free reset available until ${dayTime(reset.expiresAt)}.` : ''}${other ? ` ${other.name} has ${other.left}% left${other.lasts ? `, ${other.lasts}` : ''}.` : ''}`);
+  const left = Math.max(0, 100 - Math.round(l.percent));
+  const urgent = level === settings.urgentAt;
+  const window = limitName(l).toLowerCase();
+  const title = left ? `${t.name} has ${urgent ? 'only ' : ''}${left}% of the ${window} left` : `${t.name} reached the ${window}`;
+  const body = `Resets ${dayTime(l.resetsAt)}.${other ? ` ${other.name} has ${other.left}% left${other.lasts ? `, ${other.lasts}` : ''}.` : ''}${reset ? ` Free reset available until ${dayTime(reset.expiresAt)}.` : ''}`;
+  notifyOnce(`limit-${id}-${slug}-${h.resetsAt}-${h.from}-${level}`, title, body,
+    { kind: 'limit', severity: urgent ? 'critical' : 'warning', tool: id, resetsAt: l.resetsAt, target: other?.to }, batch);
 }
 
 function cleanMarks() {
@@ -911,7 +925,7 @@ function announceBack(id, t, history) {
     const [mark, title] = [`back-${id}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${h.resetsAt}`, `${t.name}: ${limitName({ label }).toLowerCase()} has reset`];
     back.push(sessions => {
       const n = sessions.filter(s => s.stopped?.ready && (s.tool === id || s.sameAs === t.name)).length;
-      notifyOnce(mark, title, n ? `${n} chat${n === 1 ? '' : 's'} stopped at the limit and can continue.` : 'Ready to use.');
+      notifyOnce(mark, title, n ? `${n} chat${n === 1 ? '' : 's'} stopped at the limit and can continue.` : 'Ready to use.', { kind: 'reset', severity: 'success', tool: id });
     });
   }
   return back;
@@ -931,7 +945,7 @@ function adviseReset(t) {
   if (!x || !week) return;
   const now = resetIsWorth(t.limits, x.expiresAt);
   x.tip = now ? 'Good time to use it.' : `Best used when your weekly limit is nearly full.`;
-  if (now && settings.resetReminders) notifyOnce(`${x.key}-worth`, `${t.name}: good time for your free reset`, `${Math.round(week.percent)}% of your weekly limit used. Open the ${x.hint}`);
+  if (now && settings.resetReminders) notifyOnce(`${x.key}-worth`, `${t.name}: good time for your free reset`, `${Math.round(week.percent)}% of your weekly limit used. Open the ${x.hint}`, { kind: 'freeReset', severity: 'info' });
 }
 
 // What is left in each AI, side by side: how long it lasts, because percentages of different plans can't be compared.
@@ -953,15 +967,15 @@ function markLongChats(sessions) {
   for (const s of sessions) {
     s.long = s.context >= settings.longChatAt * 1e3 || Boolean(s.contextMax && s.context / s.contextMax >= 0.8);
     if (!s.long || !settings.longChat || !(s.busy || Date.now() - s.last < ACTIVE_MS)) continue;
-    notifyOnce(`chat-${s.tool}-${s.id}`, `Long chat: ${shortCount(s.context)} tokens`, `${s.name} (${s.folder}). Type /compact or start a new chat.`, 'normal');
+    notifyOnce(`chat-${s.tool}-${s.id}`, `Long chat: ${shortCount(s.context)} tokens`, `${s.name} (${s.folder}). Type /compact or start a new chat.`, { kind: 'longChat', severity: 'warning', tool: s.tool, chat: s.id });
   }
 }
 
 // A reminder on the last day when a good part of the week would go to waste.
-function remindUnused(id, t, l) {
+function remindUnused(id, t, l, batch) {
   const left = Math.round(100 - l.percent);
   if (!isLong(l) || left < settings.unusedLeft || l.resetsAt - Date.now() > 24 * 3600e3 || !settings.unused) return;
-  notifyOnce(`unused-${id}-${l.resetsAt}`, `${t.name}: ${left}% of ${limitName(l).toLowerCase()} unused`, `It resets ${dayTime(l.resetsAt)}.`, 'normal');
+  notifyOnce(`unused-${id}-${l.resetsAt}`, `${t.name}: ${left}% of ${limitName(l).toLowerCase()} unused`, `Resets ${dayTime(l.resetsAt)}.`, { kind: 'unused', severity: 'info', tool: id, resetsAt: l.resetsAt }, batch);
 }
 
 // Public status pages, so a limit isn't mistaken for an outage. Nothing about you is sent.
@@ -1001,8 +1015,8 @@ function alertService(id, t, tools) {
   // Once for each AI, not for each of its accounts.
   if (!s || t.dormant || Object.keys(tools).find(k => aiOf(k) === aiOf(id) && !tools[k].dormant) !== id) return;
   const { name } = accounts.AIS[aiOf(id)];
-  if (s.down) notifyOnce(`service-${id}-${s.since}`, `${name} is ${s.text}`, "You'll be notified when it's back.", 'normal');
-  else if (s.ok && s.wasDown && Date.now() - s.since < 3600e3) notifyOnce(`service-${id}-${s.since}`, `${name} is working again`, 'Service is back to normal.', 'normal');
+  if (s.down) notifyOnce(`service-${id}-${s.since}`, `${name} is ${s.text}`, "We'll let you know when service returns.", { kind: 'outage', severity: 'critical', tool: id });
+  else if (s.ok && s.wasDown && Date.now() - s.since < 3600e3) notifyOnce(`service-${id}-${s.since}`, `${name} is back online`, 'Service is back to normal.', { kind: 'recovery', severity: 'success', tool: id });
 }
 
 // Each folder's share of the week, for every AI used in it, and the limits chosen for single folders. The add-on in each
@@ -1022,14 +1036,14 @@ function applyFolderLimits(folders, tools, state) {
       if (!limit) continue;
       own.limit = { percent: limit.percent, stop: Boolean(limit.stop), reached: own.weekShare >= limit.percent };
       if (own.limit.reached) notifyOnce(`folder-${id === 'claude' ? '' : `${id}-`}${crypto.createHash('sha1').update(f.path).digest('hex').slice(0, 10)}-${limit.percent}-${week.from}`, `${f.name} reached its folder limit`,
-        `${t.name}: ${Math.round(own.weekShare)}% of your ${t.period} used, limit ${limit.percent}%.${limit.stop && hooked(id) ? ' New prompts are blocked.' : ''}`);
+        `${t.name}: ${Math.round(own.weekShare)}% of your ${t.period} used, limit ${limit.percent}%.${limit.stop && hooked(id) ? ' New prompts are blocked.' : ''}`, { kind: 'folder', severity: 'warning', tool: id });
     }
   }
 }
 
 // Antigravity's add-on is never asked about approvals, because an answer would count as yours. Its own records tell instead.
 function alertWaiting(sessions) {
-  for (const s of sessions) if (s.tool === 'antigravity' && s.waiting && settings.ask && Date.now() - s.waiting > 10e3) notifyOnce(`ask-${s.tool}-${s.id}-${s.waiting}`, `${accounts.nameOf(s.tool)} needs your input`, `${s.name} (${s.folder})`);
+  for (const s of sessions) if (s.tool === 'antigravity' && s.waiting && settings.ask && Date.now() - s.waiting > 10e3) notifyOnce(`ask-${s.tool}-${s.id}-${s.waiting}`, `${accounts.nameOf(s.tool)} is waiting for you`, `${s.name} (${s.folder})`, { kind: 'input', severity: 'warning', tool: s.tool, chat: s.id });
 }
 
 // Buddy for every choice of AIs, like "claude+grok", because each display shows its own. The widget and panel load him from a file.
@@ -1116,7 +1130,7 @@ function weeklySummary(tools, folders, now = new Date()) {
   const change = before ? Math.round((last - before) / before * 100) : null;
   const top = folders.map(f => ({ name: f.name, n: total(f.daily, from) })).filter(f => f.n).sort((a, b) => b.n - a.n).slice(0, 3);
   notifyOnce(`week-${dayOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - sinceMonday, 12))}`, `Last week: ${shortCount(last)} tokens`,
-    `${change === null ? '' : `${Math.abs(change)}% ${change < 0 ? 'less' : 'more'} than the previous week. `}Top folders: ${top.map(f => `${f.name} (${shortCount(f.n)})`).join(', ')}.`);
+    `${change === null ? '' : `${Math.abs(change)}% ${change < 0 ? 'less' : 'more'} than the previous week. `}Top folders: ${top.map(f => `${f.name} (${shortCount(f.n)})`).join(', ')}.`, { kind: 'summary', severity: 'info' });
 }
 
 function codexNames(home = DIRS.codex) {
@@ -1156,7 +1170,7 @@ function weeklyTip(tips, now = new Date()) {
   const weekday = (now.getDay() + 6) % 7;
   if (!settings.coach || !tips.length || !weekday || (weekday === 1 && now.getHours() < 10)) return;
   const [t] = tips;
-  notifyOnce(`coach-${dayOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - weekday, 12))}`, `Saving tip: ${t.title.toLowerCase()}`, `${t.text}${t.save ? ` Saves about ${t.save}%.` : ''}`, 'normal');
+  notifyOnce(`coach-${dayOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - weekday, 12))}`, `Saving tip: ${t.title.toLowerCase()}`, `${t.text}${t.save ? ` Saves about ${t.save}%.` : ''}`, { kind: 'tip', severity: 'info', tool: t.tool });
 }
 
 // Whether the tools' own settings already hold QuotaBoo's hooks, for the setup page.
@@ -1340,6 +1354,7 @@ function finish(tools, state, elsewhere) {
   const pace = insights.usualPace(hours);
   const worth = history.worth = history.worth || {};
   const due = [];
+  const batches = new Map();
   for (const t of Object.values(tools)) {
     t.reserve = settings['reserve' + t.own];
     t.free = /^free/i.test(t.plan || '');
@@ -1361,6 +1376,8 @@ function finish(tools, state, elsewhere) {
     if (t.who) [who[id], homes[id]] = [t.who, home];
     t.extras = t.extras.filter(x => !x.key || !isDismissed(x.key));
     for (const x of t.extras) if (x.key && !t.sameAs) remind(t.name, x);
+    const batch = [];
+    batches.set(id, batch);
     const at = Date.parse(t.limitsAt);
     const local = t.all.input + t.all.cached + t.all.output + (elsewhere ? elsewhere.all(t.ai) : 0); // use on your other computers explains a drop too
     const replying = Object.entries(state.files).some(([k, st]) => k.startsWith(`${id}:`) && st.activity && st.activity.start && Date.now() - st.activity.at < 30 * 60e3);
@@ -1391,16 +1408,16 @@ function finish(tools, state, elsewhere) {
       }
       if (unusual && !t.sameAs) {
         h.surge = { at, text: unusual };
-        notifyOnce('surge-' + id + '-' + at, t.name + ' usage changed quickly', unusual, 'normal');
+        notifyOnce('surge-' + id + '-' + at, t.name + ' usage changed quickly', unusual, { kind: 'surge', severity: 'warning', tool: id }, batch);
       }
       if (settings.unusual && h.surge && Date.now() - h.surge.at < 30 * 60000) l.unusual = h.surge.text;
       if (l.short && t.reserve && !t.sameAs && (l.exact ?? l.percent) >= 100 - t.reserve)
-        notifyOnce('reserve-' + id + '-' + h.resetsAt + '-' + h.from + '-' + t.reserve, t.name + ' reserve reached', 'You set aside ' + t.reserve + '% of your ' + l.name.toLowerCase() + '.', 'normal');
+        notifyOnce('reserve-' + id + '-' + h.resetsAt + '-' + h.from + '-' + t.reserve, t.name + ' reserve reached', 'You set aside ' + t.reserve + '% of your ' + l.name.toLowerCase() + '.', { kind: 'reserve', severity: 'warning', tool: id }, batch);
       l.forecast = forecast(l, at, h);
       if (l.short) l.lasts = insights.lasting(l, h, hours[id] || {}, pace(id), seen);
       if (isLong(l)) {
         Object.assign(l, { from: Math.max(l.resetsAt - l.minutes * 60e3, h.from), base: h.base, budget: insights.dailyBudget(l, h, Date.now(), settings[`budget${t.own}`]) });
-        if (l.budget && l.budget.over && settings.budget && !t.sameAs) notifyOnce(`budget-${id}-${h.day.midnight}`, `${t.name}: daily budget reached`, `${l.budget.used}% used today, budget ${l.budget.budget}%.`, 'normal');
+        if (l.budget && l.budget.over && settings.budget && !t.sameAs) notifyOnce(`budget-${id}-${h.day.midnight}`, `${t.name}: daily budget reached`, `${l.budget.used}% used today, budget ${l.budget.budget}%.`, { kind: 'budget', severity: 'warning', tool: id }, batch);
         // A new week, or a free reset during one, is worth celebrating.
         const week = `${id}-${h.resetsAt}-${h.from}`;
         const later = before ? h.resetsAt - before.resetsAt : 0; // only a little after a free reset early in the week
@@ -1414,7 +1431,7 @@ function finish(tools, state, elsewhere) {
           if (hours > 0) l.lastReset = `Last reset: ${dayTime(l.from)}, ${hours >= 36 ? `${Math.round(hours / 24)} days` : hours >= 20 ? 'a day' : hours > 1 ? `${hours} hours` : 'an hour'} early`;
         }
         if (history.party && history.party.key === week) history.party.early = Boolean(l.lastReset) && !h.from;
-        if (!t.sameAs) remindUnused(id, t, l);
+        if (!t.sameAs) remindUnused(id, t, l, batch);
       }
       if (!t.sameAs) due.push([id, t, l, h]);
       if (l.label === 'Week') addPeak(history, id, l.resetsAt, l.percent);
@@ -1433,7 +1450,8 @@ function finish(tools, state, elsewhere) {
     t.dormant = t.ai === id && !(t.d30.input + t.d30.cached + t.d30.output) && (id === 'antigravity' || !t.limits.some(l => !l.expired));
     delete t.who; // it stays here
   }
-  for (const [id, t, l, h] of due) alertLimit(id, t, l, h, tools); // after all, because it compares them
+  for (const [id, t, l, h] of due) alertLimit(id, t, l, h, tools, batches.get(id)); // after all, because it compares them
+  for (const batch of batches.values()) deliver(batch);
   for (const k of Object.keys(worth)) if (!Object.keys(worth[k]).length) delete worth[k];
   writeJson(file, history);
   cleanMarks();
@@ -1605,8 +1623,14 @@ async function collect({ force = false, showProgress = false } = {}) {
   }
   for (const tell of back) tell(sessions.map(s => ({ tool: s.tool, stopped: s.stopped, sameAs: tools[s.tool]?.sameAs })));
   if (settings.sessionAlerts) {
-    for (const c of analysis.conflicts) notifyOnce('overlap-' + c.key + '-' + Math.floor(now / 3600e3), 'Possible edit conflict', 'Two active chats recently edited ' + c.file + '.', 'normal');
-    for (const s of sessions) if (s.stall) notifyOnce('stall-' + s.tool + '-' + s.id.replace(/[^\w-]/g, '') + '-' + (s.started || dayOf(now)), s.stall, accounts.nameOf(s.tool) + ' · ' + s.name, 'normal');
+    for (const c of analysis.conflicts) notifyOnce('overlap-' + c.key + '-' + Math.floor(now / 3600e3), 'Two chats edited the same file', 'Check ' + c.file + ' for conflicting changes.', { kind: 'conflict', severity: 'warning' });
+    for (const s of sessions) if (s.stall) {
+      const name = accounts.nameOf(s.tool);
+      const minutes = Math.floor((now - s.started) / 60000);
+      const title = s.stall === 'Long reply' ? `${name} has been working for ${minutes} min` : `${name} hit repeated errors`;
+      notifyOnce('stall-' + s.tool + '-' + s.id.replace(/[^\w-]/g, '') + '-' + (s.started || dayOf(now)), title,
+        `${s.name} (${s.folder})`, { kind: 'stall', severity: 'warning', tool: s.tool, chat: s.id });
+    }
   }
   const timeline = journal.timeline(origins);
   const recovery = journal.checkpoints(sessions, settings.recovery);
@@ -1614,7 +1638,7 @@ async function collect({ force = false, showProgress = false } = {}) {
   weeklyTip(tipList);
   for (const [id, t] of Object.entries(tools)) {
     t.fit = t.dormant ? null : insights.planFit(limitWeeks[id] || [], t.name, t.free);
-    if (t.fit && t.fit.fit !== 'good' && settings.planCheck) notifyOnce(`plan-${id}-${dayOf(now).slice(0, 7)}`, 'Monthly plan check', t.fit.text, 'normal');
+    if (t.fit && t.fit.fit !== 'good' && settings.planCheck) notifyOnce(`plan-${id}-${dayOf(now).slice(0, 7)}`, 'Monthly plan check', t.fit.text, { kind: 'plan', severity: 'info', tool: id });
   }
   // Offered only for chats in use, so a limit reached hours ago doesn't come up again.
   const move = !settings.switch ? null : Object.keys(tools).map(id => insights.switchTo(tools, id, settings.urgentAt)).find(Boolean) || null;

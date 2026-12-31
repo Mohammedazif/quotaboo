@@ -74,7 +74,7 @@ test('claude: its own status decides, also after a reply was stopped', () => {
   });
   const started = Object.fromEntries(r.sessions.map(s => [s.id, s.started && Math.round((Date.now() - s.started) / MIN)]));
   assert.deepStrictEqual([started.stopped, started.working, started.answered], [null, 40, 3]);
-  if (linux) assert.deepStrictEqual(sent(dir).filter(l => /Long reply/.test(l)), ['Long reply Claude · working']);
+  if (linux) assert.deepStrictEqual(sent(dir).filter(l => /has been working/.test(l)), ['Claude has been working for 40 min working (' + r.sessions.find(s => s.name === 'working').folder + ')']);
 });
 
 // What Claude Code writes when a limit is used up, and its notes about going on after the reset.
@@ -405,10 +405,10 @@ test('an alert that could not be shown stays one entry while its numbers change'
   put(`${broken}/notify-send`, '#!/bin/sh\nexit 1\n');
   fs.chmodSync(`${broken}/notify-send`, 0o755);
   const env = { PATH: `${broken}${path.delimiter}${process.env.PATH}` };
-  const entries = r => r.notifications.filter(n => /weekly limit used/.test(n.title)).map(n => n.title);
+  const entries = r => r.notifications.filter(n => n.kind === 'limit').map(n => n.title);
   collectIn(dir, { now: t0, limits: limit(t0, 91), env });
   collectIn(dir, { now: t0 + 5 * MIN, limits: limit(t0 + 5 * MIN, 92), env });
-  assert.deepStrictEqual(entries(collectIn(dir, { now: t0 + 6 * MIN, env })), ['Codex: 92% of weekly limit used']);
+  assert.deepStrictEqual(entries(collectIn(dir, { now: t0 + 6 * MIN, env })), ['Codex has 8% of the weekly limit left']);
 });
 
 test('a chat gets a score from ten calls on, and its signals from the first', () => {

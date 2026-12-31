@@ -13,11 +13,14 @@ const notices = require('./notifications.js');
 const accounts = require('./accounts.js');
 const { aiOf, nameOf } = accounts;
 const { command: chatCommand, codexTerminals, openInWindow, writeDraft, resume, compact, ancestors, findLog, login, newChat, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
-const { WIN, findBin, socketOf, callOf, idle, launch } = require('./platform.js');
+const { WIN, findBin, socketOf, callOf, idle, launch, notifyCommand } = require('./platform.js');
 const { KEPT } = require('./search.js');
 const net = require('net');
 const { setCompact, fileOf: compactFile, variable, VARIABLE } = require('./compact.js');
 const { buddySvg } = require('./insights.js');
+// CSS images keep Buddy's gradient and clip IDs separate from the main dashboard drawing.
+const alertArt = Object.entries({ info: 'working', success: 'celebrating', warning: 'waiting', critical: 'worried' })
+  .map(([tone, mood]) => `.alert-${tone} .alert-art{background-image:url("data:image/svg+xml;base64,${Buffer.from(buddySvg({ mood, level: 60 })).toString('base64')}")}`).join('');
 const backup = require('./backup.js');
 const sync = require('./sync.js');
 const openChats = require('./reopen.js');
@@ -80,7 +83,8 @@ function activate(context) {
     const latest = APP && data ? data.folders.reduce((a, f) => (f.last > (a ? a.last : 0) ? f : a), null) : null;
     if (latest) roots.push(latest.path);
     const warns = APP ? undefined : vscode.workspace.getConfiguration('terminal.integrated').get('confirmOnExit') !== 'never';
-    return display(data && { ...data, ...accountList(), backup: backup.info(), closed: closedChats, warnsBeforeClose: warns, phone: APP || undefined, startup: APP ? vscode.env.startsWithComputer() : undefined }, roots);
+    const shown = display(data && { ...data, ...accountList(), backup: backup.info(), closed: closedChats, warnsBeforeClose: warns, phone: APP || undefined, startup: APP ? vscode.env.startsWithComputer() : undefined }, roots);
+    return shown && { ...shown, notifications: (shown.notifications || []).map(e => notices.present(e)) };
   }
   const publish = more => { const shown = pageData(); for (const w of webviews) w.postMessage({ data: shown, error: shownError(), old: stale, ...more }); };
 
@@ -239,12 +243,18 @@ function activate(context) {
     fs.mkdirSync(path.dirname(mark), { recursive: true, mode: 0o700 });
     try { fs.closeSync(fs.openSync(mark, 'wx')); } catch { return; }
     const button = `Continue in ${m.name}`;
-    const text = `${nameOf(m.from)}: ${m.percent}% of your ${m.limit} is used. ${m.name} has ${m.left}% left${m.lasts ? `, ${m.lasts}` : ''}. Chat notes will be sent to ${data.company[m.to]}.`;
+    const text = `${nameOf(m.from)} has ${Math.max(0, 100 - Math.round(m.percent))}% of the ${m.limit} left. ${m.name} has ${m.left}% left${m.lasts ? `, ${m.lasts}` : ''}. Review notes before sending them to ${data.company[m.to]}.`;
     if (await vscode.window.showWarningMessage(text, button) === button) moveChat(m);
   }
   function moveChat(m) {
     const [only, more] = m.chats;
     continueChat(more ? null : only, m.to, m.from);
+  }
+  function switchFromAlert({ from, to, resetsAt }) {
+    if (isPrivate()) return;
+    const move = data?.move;
+    if (move?.chats?.length && move.from === from && move.to === to && move.resetsAt === resetsAt && resetsAt > Date.now()) moveChat(move);
+    else vscode.window.showInformationMessage('This suggestion has expired. Check the current limits in Overview.');
   }
 
   // ---- Chats that a used-up limit has stopped. Once it has reset, "continue" gets them going again.
@@ -1093,9 +1103,50 @@ function activate(context) {
     catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${e.message}`); }
   }
 
+  // Only accept a reference to a recent local alert. Text and actions never come from the socket.
+  function desktopAlert(group) {
+    if (process.platform !== 'linux' || !group || process.env.QUOTABOO_SILENT) return 'no';
+    const alert = notices.since(Date.now() - 60000).find(e => !e.muted && e.group === group);
+    if (!alert) return 'no';
+    if (isPrivate()) return 'opened';
+    const { kind, tool, chat, target, resetsAt, title, body, severity } = notices.present(alert);
+    const buttons = {};
+    if (chat) buttons.chat = 'Open chat';
+    if (target && resetsAt > Date.now() && data?.sessions.some(s => s.tool === tool && (s.busy || Date.now() - s.last < 3600e3)))
+      buttons.switch = 'Switch to ' + nameOf(target);
+    if (['limit', 'reset', 'unused', 'budget', 'reserve', 'surge', 'summary', 'plan'].includes(kind)) buttons.usage = 'View usage';
+    else if (!chat) buttons.alerts = 'View alerts';
+    const options = { urgency: severity === 'critical' ? 'critical' : 'normal', logo: path.join(context.extensionPath, 'media', 'logo.png') };
+    const [file, args] = notifyCommand(title, body, { ...options, buttons });
+    const clicked = async out => {
+      if (isPrivate()) return;
+      const choice = out.trim();
+      if (!Object.hasOwn(buttons, choice)) return;
+      await refresh(false, true);
+      if (isPrivate()) return;
+      if (choice === 'switch') return switchFromAlert({ from: tool, to: target, resetsAt });
+      if (choice === 'chat') {
+        const active = data?.sessions.find(isChat(chat, tool));
+        if (active) return jump(active);
+      }
+      show(choice === 'usage' ? 'usage' : choice === 'chat' ? 'sessions' : 'alerts');
+    };
+    // An unsupported option or a missing program fails immediately. Let the sender use
+    // its ordinary notification and retry path. Never hold the collector for a click.
+    return new Promise(resolve => {
+      const pending = setTimeout(() => resolve('opened'), 250);
+      execFile(file, args, (error, out) => {
+        clearTimeout(pending);
+        resolve(error ? 'no' : 'opened');
+        if (!error && out.trim()) clicked(out).catch(() => {});
+      });
+    });
+  }
+
   // /continue-in, typed in a chat, asks every window. The one that chat runs in answers and opens the new one.
   async function answer(line) {
     const r = JSON.parse(line);
+    if (r.alertGroup) return desktopAlert(r.alertGroup);
     const terminal = await terminalOf(r.pids);
     if (r.jump) {
       if (APP) return 'no'; // its chats are in terminals that it can't bring to the front
@@ -1299,6 +1350,7 @@ function activate(context) {
       if (m === 'warnBeforeClose' && !APP) warnBeforeClose();
       if (typeof m?.goOn === 'string' && !isPrivate()) continueFrom(m.goOn, m.tool);
       if (m === 'move' && data && data.move) moveChat(data.move);
+      if (m?.switchAlert) switchFromAlert(m.switchAlert);
       if (m && m.hideTip) hideTip(m.hideTip);
       if (m === 'showTips') saveConfig(c => { delete c.hiddenTips; });
       const effort = m && { claude: '/effort high', grok: '/effort high', codex: '/model' }[aiOf(String(m.copyEffort))];
@@ -1338,7 +1390,7 @@ function activate(context) {
     });
     webview.html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'">
-<meta name="viewport" content="width=device-width"><link rel="stylesheet" href="${uri('dashboard.css')}"></head>
+<meta name="viewport" content="width=device-width"><link rel="stylesheet" href="${uri('dashboard.css')}"><style>${alertArt}</style></head>
 <body><main id="app"><div class="loading"><div class="buddy">${buddySvg({ level: 100, mood: 'happy' })}</div><p>Reading your usage…</p></div></main>
 <script nonce="${nonce}" src="${uri('planner.js')}"></script>
 <script nonce="${nonce}" src="${uri('features.js')}"></script>

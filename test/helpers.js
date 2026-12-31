@@ -16,7 +16,7 @@ const readJson = (file, other) => { try { return JSON.parse(fs.readFileSync(file
 
 // The folders of a home at `dir`. Its notify-send writes each alert to a file, see sent().
 function envOf(dir, more = {}) {
-  put(`${dir}/bin/notify-send`, `#!/bin/sh\nprintf '%s\\n' "$4 $5" >> "${dir}/sent"\n`);
+  put(`${dir}/bin/notify-send`, `#!/bin/sh\nwhile [ "$#" -gt 2 ]; do shift; done\nprintf '%s\\n' "$1 $2" >> "${dir}/sent"\n`);
   fs.chmodSync(`${dir}/bin/notify-send`, 0o755);
   const temp = path.join(dir, 'tmp');
   fs.mkdirSync(temp, { recursive: true });

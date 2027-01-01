@@ -35,7 +35,7 @@ const basic = {
   'Cross-Origin-Resource-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=()',
 };
-const policy = more => "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src " + ["'self'", ...more].join(' ') + "; img-src 'self'; style-src 'self'; font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const policy = more => "default-src 'none'; script-src 'self'; worker-src 'self'; connect-src " + ["'self'", ...more].join(' ') + "; img-src 'self' blob:; style-src 'self'; font-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 const nameOf = agent => /iPhone|iPod/.test(agent) ? 'iPhone' : /iPad/.test(agent) ? 'iPad' : /Android/.test(agent) ? 'Android phone' : /Macintosh/.test(agent) ? 'Mac or iPad' : 'Browser';
 const MOST = 25e6; // bytes of one file from a phone
 async function bytesOf(req, max = MOST) {
@@ -253,7 +253,7 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
       }
       if (!demo && route === 'here') return send(200, {}); // only whether this way works
       if (!demo && route === 'setup' && setup) { auth(false); return send(200, { url: await setup() }); }
-      if (!['screen', 'input', 'scroll', 'create', 'chat', 'search', 'show', 'continue', 'close'].includes(route)) fail(404, 'Not found.');
+      if (!['screen', 'files', 'input', 'scroll', 'create', 'chat', 'search', 'show', 'continue', 'close'].includes(route)) fail(404, 'Not found.');
       const verify = () => {
         auth(true);
         if (remote.locked()) fail(423, 'Paused. Privacy mode is on.');

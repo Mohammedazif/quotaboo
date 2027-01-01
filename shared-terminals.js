@@ -171,6 +171,10 @@ function terminals({ projects, execute = run, bin, system = process.platform, re
     if (!pane) throw problem('This terminal has closed.');
     return pane;
   }
+  async function directory(id) {
+    const p = await select(id);
+    return (await tmux(['display-message', '-p', '-t', p.target, '#{pane_current_path}'])).replace(/\r?\n$/, '');
+  }
   // While a phone looks at a terminal, its window has the phone's size, so no line is broken in the middle. Like tmux itself,
   // this follows whoever used it last: it goes back when somebody types on the computer, or when the phone looks away.
   const looks = new Map(); // id of a pane -> { touched, seen, cols, size, window }, window only while it has the phone's size
@@ -219,7 +223,7 @@ function terminals({ projects, execute = run, bin, system = process.platform, re
     const p = await select(id);
     const fits = await fit(p, size).catch(() => false);
     const history = Number.isInteger(size.history) ? Math.max(400, Math.min(2000, size.history)) : 400;
-    const out = await each(['capture-pane', '-e', '-p', '-S', String(-history), '-t', p.target],
+    const out = await each(['capture-pane', '-e', '-p', ...(win ? [] : ['-J']), '-S', String(-history), '-t', p.target],
       ['display-message', '-p', '-t', p.target, 'scroll ' + scrollFlags + ' #{history_size}']);
     const meta = /(?:^|\n)scroll ([\d ]+)\n?$/.exec(out);
     const flags = meta ? meta[1].split(' ').map(Number) : [];
@@ -347,7 +351,7 @@ function terminals({ projects, execute = run, bin, system = process.platform, re
     await end(pane);
     return {};
   }
-  return { get available() { return Boolean(program()); }, name: nameOf(system), list, viewers, seenIn, screen, scroll, input, create, open, start, end, close,
+  return { get available() { return Boolean(program()); }, name: nameOf(system), list, viewers, seenIn, directory, screen, scroll, input, create, open, start, end, close,
     restore, attach: session => attach(program(), session, system) };
 }
 

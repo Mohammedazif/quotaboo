@@ -73,7 +73,7 @@ function question(s) {
   if (s.question?.computer) {
     return el('section', { className: 'card ask' }, drawing(COMPUTER, 46), h(`${s.question.name} wants to add this computer`), el('div', { className: 'number six', textContent: `${s.question.number.slice(0, 3)} ${s.question.number.slice(3)}` }),
       p('Does the other computer show this same number? Its phones can then use this computer too.', 'soft'),
-      el('div', { className: 'choices' }, choice('Allow full access', 'Its phones with full access can read chats and run commands on this computer as you.', 'control'), choice('Allow only the dashboard', 'Its phones see limits, usage, and the names of chats and projects.', 'view')),
+      el('div', { className: 'choices' }, choice('Allow full access', 'Its phones with full access can read chats and files and run commands on this computer as you.', 'control'), choice('Allow only the dashboard', 'Its phones see limits, usage, and the names of chats and projects.', 'view')),
       button('Not my computer', send('remove', { id: s.waiting }), 'link'));
   }
   // A phone that comes over the network and with Tailscale is two apps for the browser, but one phone for you.
@@ -82,7 +82,7 @@ function question(s) {
   return el('section', { className: 'card ask' }, drawing(PHONE, 46), h(`${s.waitingName || 'A phone'} wants to connect`), el('div', { className: 'number', textContent: s.waiting }),
     p('Does your phone show this same number? Then choose what it can do.', 'soft'),
     like.length > 0 && el('div', { className: 'choices one' }, like),
-    el('div', { className: 'choices' }, choice('Allow full access', 'See everything, read chats, and run commands on this computer as you.', 'control'), choice('Allow only the dashboard', 'See limits, usage, and the names of chats and projects.', 'view')),
+    el('div', { className: 'choices' }, choice('Allow full access', 'Read chats and files, and run commands on this computer as you.', 'control'), choice('Allow only the dashboard', 'See limits, usage, and the names of chats and projects.', 'view')),
     button('Not my phone', send('remove', { id: s.waiting }), 'link'));
 }
 

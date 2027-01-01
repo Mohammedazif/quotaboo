@@ -51,6 +51,7 @@ const icons = {
   Terminals: 'M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4ZM6 9 9 12 6 15M12 15H17',
   Usage: 'M4 20V12M12 20V4M20 20V9',
   Alerts: 'M5.5 10a6.5 6.5 0 1 1 13 0c0 5 2.5 5 2.5 7q0 1-2 1H5q-2 0-2-1c0-2 2.5-2 2.5-7ZM10 21Q12 23 14 21M12 3V2',
+  folder: 'M3 7V5Q3 4 5 4H10L12 7H20Q21 7 21 9V18Q21 20 19 20H5Q3 20 3 18V7ZM3 9H21',
   computer: 'M5 4H19Q21 4 21 6V14Q21 16 19 16H5Q3 16 3 14V6Q3 4 5 4ZM12 16V20M8 20H16',
   next: 'M9 6 15 12 9 18', back: 'M15 5 8 12 15 19', down: 'M6 9 12 15 18 9',
   send: 'M12 20V4M5 11 12 4 19 11', plus: 'M5 12H19M12 5V19', more: 'M4 12h.1M12 12h.1M20 12h.1',
@@ -451,7 +452,7 @@ const toPlace = (at, route) => at && !always.includes(route) ? { 'X-Computer': a
 const nameOf = id => all.find(c => c.id === id)?.name;
 async function api(route, body = {}, at = place) {
   const response = await toComputer(route, {
-    headers: toPlace(at, route), body: JSON.stringify(body), signal: AbortSignal.timeout(route === 'search' ? 35000 : route === 'continue' ? 25000 : 12000),
+    headers: toPlace(at, route), body: JSON.stringify(body), signal: AbortSignal.timeout(route === 'files' ? 25000 : route === 'search' ? 35000 : route === 'continue' ? 25000 : 12000),
   });
   const value = await response.json();
   if (!response.ok) throw Object.assign(Error(value.error), { status: response.status });
@@ -793,6 +794,7 @@ async function refresh() {
       dismiss();
       return go('Home');
     }
+    if (sheet?.classList.contains('files') && (!data.control || !data.files)) dismiss();
     sheet?.checkVoice?.();
     const last = restore;
     restore = undefined;
@@ -1055,18 +1057,92 @@ async function openChat(s, restoring = false) {
     if (stamp === epoch) { chat = { ...s, turns: [] }; render(); failure(e); }
   }
 }
+// Never interpret output as HTML or turn an arbitrary URI scheme into a navigation.
+// File paths are buttons: their contents are fetched only on the paired connection.
+function destination(value, ...children) {
+  if (/^www\./i.test(value)) value = 'https://' + value;
+  if (/^https?:\/\//i.test(value) && URL.canParse(value)) {
+    const url = new URL(value);
+    if (!url.username && !url.password) return Object.assign(el('a', '', ...children), { href: value, target: '_blank', rel: 'noreferrer' });
+  }
+  if (!data?.control || !data.files) return;
+  if (/^file:\/\/\//i.test(value)) {
+    try { value = decodeURIComponent(new URL(value).pathname).replace(/^\/(?=[a-z]:\/)/i, ''); }
+    catch { return; }
+  }
+  if (!/^(?:[~.]?\/[^/]|[a-z]:[\\/]|\.\\|[\w-]+[\\/][^/]|[\w-]+\.[a-z\d]{1,10}$)/i.test(value)) return;
+  const path = value.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/, '');
+  if (/^[\w-]+[\\/]/.test(path) && !/\.[a-z\d]{1,10}$/i.test(path)) return;
+  const b = button(null, () => openFiles(path), 'file-link');
+  b.append(...children);
+  return b;
+}
+function targets(source, base = 0) {
+  const out = [];
+  const pattern = /(?:https?:\/\/|file:\/\/\/|\bwww\.)[^\s<>"'`]+|(["'`])((?:[a-z]:[\\/]|[~.]?\/|\.\\)[^"'\n`]+)\1|(?<![\w:/\\])(?:[a-z]:[\\/]|[~.]?\/(?!\/)|\.\\|[\w-]+[\\/])[^\s<>"'`]+/gi;
+  for (const match of source.matchAll(pattern)) {
+    const start = base + match.index + (match[1] ? 1 : 0);
+    let value = match[2] || match[0].replace(/[.,;:!?]+$/, '');
+    for (const [a, b] of [['(', ')'], ['[', ']'], ['{', '}']]) {
+      if (value.endsWith(b) && value.split(b).length > value.split(a).length) value = value.slice(0, -1);
+    }
+    const node = destination(value);
+    if (node) out.push({ start, end: start + value.length, node });
+  }
+  return out;
+}
+function linkedText(s = '') {
+  const out = [];
+  let pos = 0;
+  for (const { start, end, node } of targets(s)) {
+    node.append(s.slice(start, end));
+    out.push(s.slice(pos, start), node);
+    pos = end;
+  }
+  return [...out, s.slice(pos)].filter(Boolean);
+}
+// Match the visible string across ANSI style changes. Each link remains a single tap target.
+function linkedRuns(runs, explicit) {
+  const source = runs.textContent, links = [];
+  let after = 0;
+  for (const link of explicit) {
+    links.push(...targets(source.slice(after, link.start), after), link);
+    after = link.end;
+  }
+  links.push(...targets(source.slice(after), after));
+  if (!links.length) return runs;
+  const out = document.createDocumentFragment();
+  let pos = 0, i = 0;
+  for (const run of runs.childNodes) {
+    const s = run.textContent;
+    for (let from = 0; from < s.length;) {
+      const link = links[i];
+      const inside = link && pos >= link.start;
+      if (inside && pos === link.start) out.append(link.node);
+      const to = link ? Math.min(s.length, from + (inside ? link.end : link.start) - pos) : s.length;
+      const piece = run.cloneNode(false);
+      piece.textContent = s.slice(from, to);
+      (inside ? link.node : out).append(piece);
+      pos += to - from;
+      from = to;
+      if (link && pos === link.end) i++;
+    }
+  }
+  return out;
+}
+
 // A reply as its AI meant it: headings, lists, code and tables. Built from text only, never from HTML.
 function words(s) {
   const out = [];
   const mark = /(`+)([^]+?)\1|\*\*([^]+?)\*\*|\[([^\]\n]+)\]\(([^)\s]+)\)|(^|[\s(])\*([^*\s][^*\n]*)\*(?=$|[\s.,;:!?)])/;
   for (let m; (m = mark.exec(s)); s = s.slice(m.index + m[0].length)) {
-    out.push(s.slice(0, m.index));
-    if (m[2]) out.push(el('code', '', m[2].trim()));
+    out.push(...linkedText(s.slice(0, m.index)));
+    if (m[2]) out.push(el('code', '', ...linkedText(m[2].trim())));
     else if (m[3]) out.push(el('strong', '', ...words(m[3])));
-    else if (m[4]) out.push(/^https?:\/\//.test(m[5]) ? Object.assign(el('a', '', ...words(m[4])), { href: m[5], target: '_blank', rel: 'noreferrer' }) : el('span', '', ...words(m[4])));
+    else if (m[4]) out.push(destination(m[5], m[4]) || el('span', '', m[4]));
     else out.push(m[6], el('em', '', m[7]));
   }
-  return [...out, s].filter(Boolean);
+  return [...out, ...linkedText(s)].filter(Boolean);
 }
 const cells = line => line.trim().replace(/^\||\|$/g, '').replace(/\\\|/g, '\u0001').split('|').map(c => c.replace(/\u0001/g, '|').trim());
 function written(source) {
@@ -1081,7 +1157,7 @@ function written(source) {
       const code = [];
       for (i++; i < lines.length && !/^\s*```\s*$/.test(lines[i]); i++) code.push(lines[i]);
       i++;
-      out.push(el('pre', '', code.join('\n')));
+      out.push(el('pre', '', ...linkedText(code.join('\n'))));
     } else if (table(i)) {
       const [head, ...rows] = [cells(line)];
       for (i += 2; i < lines.length && lines[i].includes('|'); i++) rows.push(cells(lines[i]));
@@ -1113,7 +1189,7 @@ function conversation() {
     iconButton('refresh', 'Refresh chat', () => openChat(chat), 'round refresh-chat'));
   const stats = [chat.tokens && num(chat.tokens) + ' tokens', chat.contextMax && num(chat.context) + ' / ' + num(chat.contextMax) + ' context'].filter(Boolean);
   const turns = !chat.turns ? [empty('Loading…')] : !chat.turns.length ? [empty('No messages yet.')] :
-    chat.turns.flatMap(t => [div('message own', el('b', '', 'You'), div('bubble', t.ask)),
+    chat.turns.flatMap(t => [div('message own', el('b', '', 'You'), div('bubble', ...linkedText(t.ask))),
       t.reply && div('message', div('line', badge(chat.tool), el('b', '', tool(chat.tool))), div('bubble written', ...written(t.reply)))]);
   const go = !p && wayOf(chat);
   const reply = p ? button('Reply in terminal', () => openPane(p), 'primary') : button('Continue here', () => continueSheet(chat), 'primary');
@@ -1210,6 +1286,7 @@ function terminals() {
   const add = button('New terminal', newTerminal, 'primary compact');
   add.prepend(icon('plus', 18));
   return [row(title('Terminals'), t.available && add),
+    data.files && button(div('row', icon('folder'), label('Files', 'View files and images on this computer'), chev()), () => openFiles(), 'row panel file-row'),
     !t.available && empty('Terminals need one more program. Open Phone on your computer to see which.'),
     t.available && div('block', heading('Shared terminals', small(t.shared.length + ' open')),
       grouped(t.shared.map(p => div('chat-row', terminalRow(p, false), iconButton('close', 'Close ' + (p.folder || p.program) + ', ' + paneLabel(p), () => closeSheet(p), 'term-shortcut'))), t.error || 'None open yet.')),
@@ -1273,12 +1350,15 @@ function restyle(now, codes) {
 }
 function painted(raw, cols) {
   const out = document.createDocumentFragment();
-  let now = {}, drawing = false;
+  const explicit = [];
+  let now = {}, drawing = false, active, length = 0;
   const put = s => {
     if (drawing) s = s.replace(/[a-x]/g, c => LINES[c] || c);
     // A line that only divides is as long as the screen, also where it was drawn for a wider one. Signs stay signs, not emoji.
     s = s.replace(/([─━═╌┄▔▁—])\1{9,}/g, (all, c) => c.repeat(Math.min(all.length, cols)))
       .replace(/(?!\p{Emoji_Presentation})\p{Extended_Pictographic}(?!\uFE0F)/gu, '$&\uFE0E');
+    length += s.length;
+    if (active) active.end = length;
     const { ink, back, bold, dim, italic, line, strike, swap } = now;
     if (!Object.values(now).some(Boolean)) { out.append(s); return; }
     const span = el('span', '', s);
@@ -1296,9 +1376,15 @@ function painted(raw, cols) {
   for (const [, codes, other, s] of raw.matchAll(/\x1b\[([\d;:]*)m|(\x1b\[[\d;:?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[()][\s\S]|\x1b[^[\]()]?|[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f])|([^\x00-\x08\x0b-\x1f\x7f]+)/g)) {
     if (codes !== undefined) now = restyle(now, codes);
     else if (s) put(s);
+    else if (other?.startsWith('\x1b]8;')) {
+      const address = /^\x1b\]8;[^;]*;([^\x07\x1b]+)/.exec(other)?.[1];
+      const node = address && destination(address);
+      active = node ? { node, start: length, end: length } : null;
+      if (active) explicit.push(active);
+    }
     else if (other === '\x0e' || other === '\x0f') drawing = other === '\x0e';
   }
-  return out;
+  return linkedRuns(out, explicit.filter(l => l.end > l.start));
 }
 // How many letters and lines fit. The keyboard covers a part, and that doesn't count, or the terminal would jump each time.
 function measure(screen) {
@@ -1310,6 +1396,81 @@ function measure(screen) {
   const inside = screen.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const tall = screen.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
   return { cols: Math.max(30, Math.min(200, Math.floor(inside / (width / 50 || 8)) - 1)), rows: Math.max(10, Math.min(100, Math.floor(tall / parseFloat(style.lineHeight)))) };
+}
+
+// The viewer is a sheet over the current terminal. Only a tap requests file data.
+// Keep paths out of browser history and release the local copy when leaving the file.
+function openFiles(start = '') {
+  const at = place, id = pane?.id || chat?.terminal;
+  const body = div('stack');
+  showSheet('Files', body);
+  const dialog = sheet;
+  dialog.classList.add('files');
+  let url, version = 0;
+  const release = () => { if (url) URL.revokeObjectURL(url); url = null; };
+  dialog.ended = release;
+  const home = () => load('');
+  const back = parent => div('spread', button(div('line', icon('back', 16), 'Back'), () => load(parent), 'link'),
+    parent && link('All folders', home));
+  function preview(r) {
+    const raw = atob(r.bytes);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const ext = r.name.split('.').pop().toLowerCase();
+    const image = /^(png|jpe?g|gif|webp|avif|heic|heif|bmp)$/.test(ext);
+    const type = image ? 'image/' + (ext === 'jpg' ? 'jpeg' : ext) : 'application/octet-stream';
+    const file = new File([bytes], r.name, { type });
+    url = URL.createObjectURL(file);
+    const save = Object.assign(el('a', 'primary', 'Download'), { href: url, download: r.name });
+    const help = text('Download this file to open it in another app.');
+    const share = Boolean(navigator.canShare?.({ files: [file] })) && button('Share', async () => {
+      try { await navigator.share({ files: [file] }); }
+      catch (e) { if (e.name !== 'AbortError') body.append(text('Use Download to save a copy.')); }
+    }, 'second');
+    let view = help;
+    if (image) {
+      view = Object.assign(el('img', 'file-picture'), { alt: r.name, onerror: () => view.replaceWith(help), src: url });
+    } else if (!bytes.includes(0) && ext !== 'pdf') {
+      try {
+        const part = bytes.subarray(0, 128 * 1024);
+        const clipped = bytes.length > part.length;
+        const content = new TextDecoder('utf-8', { fatal: true }).decode(part, { stream: clipped });
+        view = div('stack', el('pre', 'file-text', content || 'Empty file'), clipped && text('Showing the first 128 KB.'));
+      } catch { /* keep the download option for other formats */ }
+    }
+    body.replaceChildren(back(r.parent), el('h3', '', r.name), small(r.path), div('line file-actions', save, share), view);
+  }
+  async function load(path, offset = 0) {
+    const request = ++version;
+    const current = () => sheet === dialog && version === request && place === at && data?.control && data.files;
+    release();
+    if (!offset) { body.replaceChildren(text('Opening…')); dialog.scrollTop = 0; }
+    try {
+      const r = await api('files', { path, id, offset }, at);
+      if (!current()) return;
+      if (!r.entries) return preview(r);
+      if (!offset) {
+        const field = named(Object.assign(el('input'), { placeholder: 'File or folder path', autocapitalize: 'off', spellcheck: false,
+          autocomplete: 'off', enterKeyHint: 'go', value: r.path || '' }), 'File or folder path');
+        field.setAttribute('autocorrect', 'off');
+        const form = el('form', '', field, Object.assign(button('Open', null, 'primary compact'), { type: 'submit' }));
+        form.onsubmit = e => { e.preventDefault(); field.blur(); load(field.value.trim()); };
+        body.replaceChildren(...[r.path && back(r.parent), form, small(r.path || 'Choose a folder on this computer. Files up to 5 MB.')].filter(Boolean));
+      }
+      const rows = r.entries.map(entry => button(div('row', icon(entry.directory ? 'folder' : 'read', 20),
+        div('grow', el('b', '', entry.name), !r.path && el('small', 'cut', entry.path)), chev()), () => load(entry.path), 'row file-row'));
+      body.append(grouped(rows, 'No visible files or folders.'));
+      if (r.more) {
+        const next = link('Show more', () => { next.remove(); load(r.path, offset + rows.length); });
+        body.append(next);
+      }
+    } catch (e) {
+      if (!current()) return;
+      if ([401, 403, 423].includes(e.status)) { dismiss(); return failure(e); }
+      body.replaceChildren(text(e.status ? e.message : 'Couldn’t open this file. Try again.'), path ? link('All folders', home) : link('Try again', home));
+    }
+  }
+  load(start);
 }
 
 // Photos and files from this phone. The computer keeps them, and their place there is typed into the terminal.
@@ -1363,7 +1524,8 @@ function addSheet(id, program) {
       if (files.length) bring(files, id, program); else toast('No picture is copied.');
     } catch { toast('That can’t be pasted. Use Photo or file.'); }
   }, 'second');
-  showSheet('Add from this phone', choose, navigator.clipboard?.read && paste, text('Your computer keeps a copy for 30 days.'));
+  showSheet('Add from this phone', choose, navigator.clipboard?.read && paste, text('Your computer keeps a copy for 30 days.'),
+    data.files && button(div('line', icon('folder', 20), 'View computer files'), () => openFiles(), 'second'));
 }
 function consoleView(startVoice) {
   const current = pane, at = place;

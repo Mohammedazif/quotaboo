@@ -230,6 +230,11 @@ test('real tmux can create, read and type in an isolated server', { skip: !linux
   const wait = () => new Promise(resolve => setTimeout(resolve, 100));
   await wait();
   let { program } = await terminal.screen(id);
+  assert.equal(await terminal.directory(id), require('node:fs').realpathSync(root));
+  const url = 'https://example.org/' + 'long-path/'.repeat(16);
+  await terminal.input({ id, program, text: 'echo ' + url, submit: true }, noCheck);
+  await wait();
+  assert.ok((await terminal.screen(id)).text.includes(url), 'soft-wrapped URLs stay whole');
   const text = 'echo $((647+839))\necho $((1000+747))';
   await assert.rejects(terminal.input({ id, program, text, submit: true }, noCheck), /one line at a time/); // plain sh
   await terminal.input({ id, program, text: 'exec bash --norc', submit: true }, noCheck);

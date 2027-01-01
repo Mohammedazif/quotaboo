@@ -589,3 +589,15 @@ nav .rings svg, .alert.rings .badge svg { transform-origin: 50% 12%; animation: 
     padding-right: max(16px,env(safe-area-inset-right));
   }
 }
+
+/* Files on the paired computer */
+.file-row .row > svg { color: var(--accent) }
+.file-row b { text-align: left; overflow-wrap: anywhere; font-weight: 560 }
+.files .group > .file-row { padding-block: 13px }
+.files form button { flex: none; white-space: nowrap }
+.files .file-actions > * { display: flex; align-items: center; justify-content: center; flex: 1; text-decoration: none }
+.file-picture { display: block; width: 100%; height: auto; border-radius: 12px }
+.file-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 14px; border-radius: 14px; background: var(--card); font: 14px/1.5 ui-monospace, monospace }
+.file-link { display: inline; font: inherit; text-align: inherit; min-height: 0; border-radius: 0; white-space: inherit }
+.file-link, .bubble a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px }
+.console pre :is(a, .file-link) { color: #90c0ff; text-decoration: underline; text-underline-offset: 2px }

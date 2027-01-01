@@ -189,6 +189,7 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
       return alert;
     });
     return { host, ...summary, alerts, sessions, ...(control ? {
+      files: true,
       terminal: { available: terminal.available, error: terminalError, shared, projects: projects.map(f => path.basename(f) || '/') },
     } : {}) };
   }
@@ -209,6 +210,11 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
   async function action(route, body, authorize) {
     const verify = () => { authorize(); check(); };
     verify();
+    if (route === 'files') {
+      const result = await require('./phone-files.js')(projects, terminal, body, verify);
+      verify();
+      return result;
+    }
     if (route === 'screen') return terminal.screen(body.id, body);
     if (route === 'input') {
       if (body.voice) {

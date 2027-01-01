@@ -225,15 +225,17 @@ test('focus: a subfolder finds its project, and the home folder is nobody\'s pro
 // ---- The pages. A small stand-in for the browser: it keeps what was drawn, so that it can be read and clicked.
 class Node {
   constructor(tag) { Object.assign(this, { tag, kids: [], attrs: {}, style: {}, dataset: {}, classList: { add() {} }, className: '' }); }
-  append(...kids) { this.kids.push(...kids); }
+  append(...kids) { this.kids.push(...kids); for (const k of kids) if (k instanceof Node) k.parent = this; }
   replaceChildren(...kids) { this.kids = kids; }
   setAttribute(k, v) { this.attrs[k] = String(v); if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v); }
   getAttribute(k) { return this.attrs[k] ?? null; }
   querySelector() { return null; }
-  querySelectorAll(q) { return q === '[data-list]' ? this.all.filter(n => n.attrs['data-list']) : []; }
+  querySelectorAll(q) { const [, name] = /^\[(data-\w+)\]$/.exec(q) || []; return name ? this.all.filter(n => n.attrs[name]) : []; }
   contains() { return false; }
   matches() { return this.tag === 'input' && !['checkbox', 'search'].includes(this.attrs.type); }
-  remove() {}
+  remove() { if (this.parent) this.parent.kids = this.parent.kids.filter(k => k !== this); }
+  closest() { return null; }
+  getBoundingClientRect() { return { left: 0, right: 0, top: 0, bottom: 0 }; }
   focus() {}
   getContext() { return { drawImage() {} }; }
   toDataURL() { return 'data:image/png;base64,AAAA'; }
@@ -246,7 +248,7 @@ function pages() {
   const [sent, pictures] = [[], []];
   const document = { body: new Node('body'), activeElement: null, hidden: false, getElementById: () => app, querySelector: () => null, querySelectorAll: () => [], createElement: tag => new Node(tag), importNode: n => n };
   let listen;
-  const context = vm.createContext({ console, document, matchMedia: () => ({ matches: true }), scrollTo() {}, setInterval() {}, setTimeout() {}, addEventListener: (_, fn) => { listen = fn; },
+  const context = vm.createContext({ console, document, matchMedia: () => ({ matches: true }), scrollTo() {}, setInterval() {}, setTimeout() {}, innerWidth: 1000, innerHeight: 800, addEventListener: (type, fn) => { if (type === 'message') listen = fn; },
     Image: class { set src(v) { pictures.push(decodeURIComponent(v)); this.onload(); } }, DOMParser: class { parseFromString() { return { documentElement: new Node('svg') }; } },
     acquireVsCodeApi: () => ({ getState: () => null, setState() {}, postMessage: m => sent.push(copy(m)) }) });
   for (const n of ['planner', 'features', 'dashboard']) vm.runInContext(fs.readFileSync(path.join(SOURCE, 'media', `${n}.js`), 'utf8'), context, { filename: `${n}.js` });
@@ -260,7 +262,8 @@ function pages() {
       if (part) app.all.find(n => n.attrs['data-place'] === `settings-${part}`).onclick();
       return app.text;
     },
-    find: name => app.all.filter(n => ['button', 'input', 'select'].includes(n.tag) && [n.text, n.attrs['aria-label']].includes(name)),
+    floats: () => document.body.kids.filter(n => n.className === 'float'), // menus and details over the page
+    find: name => [...app.all, ...document.body.all].filter(n => ['button', 'input', 'select'].includes(n.tag) && [n.text, n.attrs['aria-label']].includes(name)),
     one(name) { const [n] = page.find(name); assert.ok(n, `no "${name}" on the page`); return n; },
     click(name) { page.one(name).onclick(); },
     type(name, value, more, event = 'onchange') { const f = page.one(name); f[event]({ currentTarget: { type: f.attrs.type, value, valueAsNumber: Number(value), validity: { badInput: false }, ...more } }); return page.sent(); },
@@ -402,7 +405,7 @@ test('settings: four parts, it stays on the one you chose, and a link opens the 
   const on = () => page.app.all.filter(n => /^settings-/.test(n.attrs['data-place']) && n.attrs['aria-pressed'] === 'true').map(n => n.text);
   const cards = part => { page.show(d, `settings:${part}`); return page.app.all.filter(n => n.tag === 'h2').map(n => n.text); };
   assert.deepStrictEqual(['accounts', 'alerts', 'chats', 'general'].map(cards), [
-    ['Accounts', 'Folder limits', 'Show', 'Daily budget'], ['Limits', 'Chats', 'Other'],
+    ['Accounts', 'Folder limits', 'Daily budget'], ['Limits', 'Chats', 'Other'],
     ['Long chats', 'Old chats', 'When a limit resets', 'When VS Code closes', 'Continue in a new chat'], ['Appearance', 'Several computers', 'Extras', 'Backups']]);
   page.show(d, 'overview');
   page.show(d, 'settings');
@@ -429,7 +432,9 @@ test('pages: in Privacy mode there is no Clean up, and the weekly picture has to
     page.click('Weekly picture');
     assert.ok(page.find('Save picture').length); // it is there, and stays when a new reading arrives
     page.show(d);
+    assert.strictEqual(page.floats().length, 1);
     page.click('Close');
+    assert.strictEqual(page.floats().length, 0);
     assert.match(page.pictures.at(-1), /My AI week/);
     assert.doesNotMatch(page.pictures.at(-1), PLANTED);
   }
@@ -591,35 +596,78 @@ test('accounts: the settings show them, and each has its own card, budget and sw
   const page = pages();
   const d = reading(both());
   const text = page.show(d, 'settings');
-  assert.match(text, /Accounts Sort accounts/);
   assert.match(text, /Claude · Planted\b/);
   assert.match(text, /Codex · PlantedWork\b/);
   page.sent();
-  for (const name of ['Rename', 'Remove', 'New chat']) for (const b of page.find(name)) b.onclick();
+  const names = Object.fromEntries(Object.entries(d.tools).map(([id, t]) => [id, t.name]));
+  const choose = (id, item) => { page.click(`More for ${names[id]}`); if (!page.find(item).length) { page.click(`More for ${names[id]}`); return false; } page.click(item); return true; };
   const ids = ['claude', 'claude-2', 'codex', 'codex-2', 'grok', 'grok-2'];
+  for (const id of ids) choose(id, 'Rename…');
+  assert.deepStrictEqual(ids.filter(id => choose(id, 'Remove…')), ids.filter(k => /2/.test(k))); // not the first one
+  for (const b of page.find('New chat')) b.onclick();
   assert.deepStrictEqual(page.sent(), [...ids.map(renameAccount => ({ renameAccount })), ...ids.filter(k => /2/.test(k)).map(removeAccount => ({ removeAccount })), ...[...ids, 'antigravity'].map(newChat => ({ newChat }))]);
+  assert.deepStrictEqual([page.find(`More for ${names.antigravity}`).length, page.floats().length], [0, 0]); // nothing to choose there, and no menu is left open
+  choose('claude-2', 'Pin');
+  choose('claude-2', 'Set as default');
+  assert.deepStrictEqual(page.sent(), [{ set: 'accountPins', value: ['claude-2'] }, { set: 'accountDefaults', value: ['claude-2'] }]);
+  const own = { ...d, settings: { ...d.settings, accountPins: ['claude-2'], accountDefaults: ['claude-2'] } };
+  page.show(own, 'settings');
+  choose('claude-2', 'Unpin');
+  assert.deepStrictEqual(page.sent(), [{ set: 'accountPins', value: [] }]);
+  page.click(`More for ${names['claude-2']}`);
+  assert.ok('disabled' in page.one('Default').attrs);
+  page.show(own, 'settings:chats'); // another part closes it
+  assert.strictEqual(page.floats().length, 0);
+  page.show(d, 'settings:accounts');
+  // The eye: what is hidden can be shown again from the same place.
+  page.click(`Hide ${names['codex-2']}`);
+  assert.deepStrictEqual(page.sent(), [{ set: 'showCodex-2', value: false }]);
+  page.show({ ...d, settings: { ...d.settings, 'showCodex-2': false } });
+  page.click(`Show ${names['codex-2']}`);
+  assert.deepStrictEqual(page.sent(), [{ set: 'showCodex-2', value: true }]);
+  // The order: the pencil brings the arrows, and nothing else can be pressed by mistake.
+  page.show(d);
+  const moves = () => page.app.all.filter(n => /^Move /.test(n.attrs['aria-label'])).length;
+  assert.deepStrictEqual([moves(), page.find('Sort accounts').length], [0, 0]);
+  assert.doesNotMatch(page.show(d, 'settings:chats'), /Planted(Work)? default/); // the name is beside the choice already
+  page.show(d, 'settings:accounts');
+  page.click('Change the order');
+  assert.deepStrictEqual([page.find('Sort accounts').length, page.find('New chat').length, page.find('Hide Claude').length], [1, 0, 0]);
+  page.show(d); // a new reading doesn't end it
+  page.click('Move Codex up');
   page.one('Sort accounts').onchange({ currentTarget: { value: 'least' } });
-  assert.deepStrictEqual(page.sent(), [{ set: 'accountSort', value: 'least' }]);
+  assert.deepStrictEqual(page.sent(), [{ set: 'providerOrder', value: ['codex', 'claude', 'grok', 'antigravity'] }, { set: 'accountSort', value: 'least' }]);
+  page.click('Done');
   page.click('Add as an account');
   page.click('Add account…');
   assert.deepStrictEqual(page.sent(), [{ addFound: 'grok' }, 'addAccount']);
-  // An AI with one account takes one line, without a heading that repeats its name. Its arrows are still there.
+  // An AI with one account takes one line, without a heading that repeats its name. Its arrows are there as well.
   const lines = () => page.app.all.filter(n => n.className === 'accounts').map(n => [n.kids.length, n.all.filter(k => k.tag === 'h3').length, n.all.filter(k => /^Move (Claude|Codex|Grok|Antigravity) (up|down)$/.test(k.attrs['aria-label'])).length]);
+  page.click('Change the order');
   assert.deepStrictEqual(lines(), [[3, 1, 2], [3, 1, 2], [3, 1, 2], [1, 0, 2]]);
   page.show(reading(), 'settings');
-  assert.deepStrictEqual(lines(), Array(4).fill([1, 0, 2]));
+  page.click('Change the order');
+  assert.deepStrictEqual([lines(), page.find('Sort accounts').length], [Array(4).fill([1, 0, 2]), 0]); // and there is nothing to sort
+  page.click('Done');
+  assert.strictEqual(moves(), 0);
+  page.click('Change the order');
+  page.show(inPrivate(reading()));
+  assert.strictEqual(moves(), 0);
+  page.show(reading());
   // With many accounts these scroll inside their cards, and a new reading leaves them where they were.
   const lists = () => page.app.all.filter(n => n.className === 'scrolling');
-  assert.deepStrictEqual(lists().map(n => n.attrs['data-list']).sort(), ['accounts', 'budget', 'show']);
+  assert.deepStrictEqual(lists().map(n => n.attrs['data-list']).sort(), ['accounts', 'budget']);
   lists().forEach((n, i) => { n.scrollTop = i * 20; });
   page.show(reading());
-  assert.deepStrictEqual(lists().map(n => n.scrollTop || 0), [0, 20, 40]);
+  assert.deepStrictEqual(lists().map(n => n.scrollTop || 0), [0, 20]);
   page.show(reading(), 'planner');
   page.show(reading(), 'settings');
-  assert.deepStrictEqual(lists().map(n => n.scrollTop || 0), [0, 0, 0]); // another page starts at the top
-  // With one account for each AI there is only the button.
-  assert.deepStrictEqual([page.show(reading(), 'settings') && page.find('Rename').length, page.find('Add account…').length], [0, 1]);
-  assert.strictEqual(page.show(inPrivate(d), 'settings') && page.find('Rename').length, 0);
+  assert.deepStrictEqual(lists().map(n => n.scrollTop || 0), [0, 0]); // another page starts at the top
+  // With one account for each AI there is only the button. In Privacy mode, AIs can still be hidden.
+  const more = () => page.app.all.filter(n => /^More for /.test(n.attrs['aria-label'])).length;
+  assert.deepStrictEqual([page.show(reading(), 'settings') && more(), page.find('Add account…').length], [0, 1]);
+  page.show(inPrivate(d), 'settings');
+  assert.deepStrictEqual([more(), page.find('Add account…').length, page.find('Change the order').length, page.app.all.filter(n => /^Hide /.test(n.attrs['aria-label'])).length], [0, 0, 0, 7]);
 
   d.settings.privacy = false;
   Object.assign(d.tools['claude-2'], { signedOut: true, limits: [] });
@@ -631,6 +679,27 @@ test('accounts: the settings show them, and each has its own card, budget and sw
   assert.deepStrictEqual(page.sent(), [{ signIn: 'claude-2' }]);
   d.settings['showClaude-2'] = false;
   assert.ok(!page.show(d, 'usage').includes('Claude · PlantedWork') && page.app.text.includes('Codex · PlantedWork'));
+});
+
+test('pages: details of a folder lie over the page, one at a time, and go in Privacy mode', () => {
+  const page = pages();
+  const d = reading();
+  page.show(d, 'folders');
+  const rows = () => page.app.all.filter(n => n.tag === 'tr').length, before = rows();
+  const open = n => page.app.all.filter(x => /^folder-/.test(x.attrs['data-place']))[n].onclick();
+  const shown = () => page.floats().map(n => [n.attrs.role, n.attrs['aria-label']]);
+  open(0);
+  assert.deepStrictEqual([rows(), shown()], [before, [['dialog', d.folders[0].name]]]); // nothing moved
+  assert.match(page.floats()[0].text, /Busiest day/);
+  open(1);
+  assert.deepStrictEqual(shown(), [['dialog', d.folders[1].name]]);
+  page.show(d); // a new reading leaves it
+  assert.strictEqual(shown().length, 1);
+  open(1);
+  assert.deepStrictEqual(shown(), []);
+  open(0);
+  page.show(inPrivate(reading()));
+  assert.deepStrictEqual(shown(), []);
 });
 
 test('accounts: the weekly picture and an outage are about the AI, not about each account', () => {

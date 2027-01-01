@@ -2,7 +2,7 @@
 // The pages for planning, open chats, the project of this window and alerts. They use the small helpers in dashboard.js.
 const hintText = text => el('p', { className: 'muted small note' }, text);
 const mutedText = text => el('span', { className: 'muted' }, text);
-const action = (text, onclick, props = {}) => el('button', { onclick, ...props }, text);
+const action = (text, onclick, props = {}) => el('button', { onclick, ...props }, ...[text].flat());
 const commandButton = (text, message) => action(text, () => vscode.postMessage(message));
 // Each text gets its own element. Side by side in a line, bare texts would run into one.
 const lineOf = (...kids) => el('div', { className: 'line' }, ...kids.map(k => (k && typeof k === 'string' ? el('span', {}, k) : k)));
@@ -123,7 +123,7 @@ function alertsPage(data) {
       s.snoozeUntil > Date.now() ? lineOf(`Muted until ${soonLabel(s.snoozeUntil)}`, action('Resume', () => choose('snoozeUntil', 0))) : null,
       el('div', { className: 'settings note' }, lineOf(tickBox(s, 'quiet', 'Quiet hours'), 'From', settingField(s, 'quietStart', 'Start hour', { max: 23 }), 'to', settingField(s, 'quietEnd', 'End hour', { max: 23 }), mutedText('o\'clock, 0 to 23'))),
       hintText('Muted alerts are only listed here. The same hour twice mutes the whole day.')),
-    section('History', !s.privacy && data.notifications.length ? commandButton('Clear history', 'clearNotifications') : null,
+    section('History', !s.privacy && data.notifications.length ? commandButton(iconText('trash', 'Clear history'), 'clearNotifications') : null,
       s.privacy ? hintText('Hidden in Privacy mode.') : data.notifications.length ? el('ul', { className: 'alert-list', 'data-list': 'alerts' }, ...data.notifications.map(e => alertItem(e, data))) : hintText('No alerts yet.'),
       hintText('Up to 100 alerts from the last 30 days.')),
   ];
@@ -150,8 +150,8 @@ function liveSessions(data, sessions) {
       lineOf(s.started ? el('span', { className: 'num', 'data-started': s.started }, elapsed(s.started)) : !s.busy && s.lastLabel,
         s.tokens !== undefined && countOf(s.tokens, 'token'), s.context ? `${fmt(s.context)} context` : null),
       s.compact ? hintText('Context is growing quickly. Consider /compact.') : null,
-      !data.settings.privacy ? lineOf(commandButton('Jump to chat', { jump: s.id, tool: s.tool }), commandButton('Continue in…', { continueChat: s.id, tool: s.tool }),
-        s.stopped?.ready ? commandButton('Send "continue"', { goOn: s.id, tool: s.tool }) : null, canCompact(s) && !s.busy ? commandButton('Compact', { compact: s.id, tool: s.tool }) : null) : null))) : hintText('No open chats.'),
+      !data.settings.privacy ? lineOf(commandButton(iconText('open', 'Open'), { jump: s.id, tool: s.tool }), commandButton(iconText('swap', 'Continue in…'), { continueChat: s.id, tool: s.tool }),
+        s.stopped?.ready ? commandButton(iconText('play', 'Send "continue"'), { goOn: s.id, tool: s.tool }) : null, canCompact(s) && !s.busy ? commandButton(iconText('compact', 'Compact'), { compact: s.id, tool: s.tool }) : null) : null))) : hintText('No open chats.'),
     hintText('Tokens exclude cached input. Activity updates with each reading. Timers start when a prompt is detected.'));
 }
 // Chats that ended together with their VS Code window. Those of another project are opened there.

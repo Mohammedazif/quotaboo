@@ -96,7 +96,7 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 | **Alerts** | Earlier alerts, snooze and quiet hours |
 | **Settings** | In four parts: accounts and budgets, alerts, chats, and general |
 
-The buttons at the top show one AI or all of them. **Privacy** hides names, see [Privacy mode](#privacy-mode).
+The buttons at the top show one AI or all of them. The shield hides names, see [Privacy mode](#privacy-mode). Point at an icon to see what it does.
 
 **How much is left:** plans differ. Some have a 5-hour limit, some a weekly or monthly one, some both, and QuotaBoo shows the ones yours has. A percentage alone says little, because 90% of a small plan can be less than 30% of a big one. So QuotaBoo also estimates how long the rest lasts at your usual pace, such as *about 4 h of work*. It measures this from your own use, for each AI and plan. *No estimate yet* means it needs a little more use.
 
@@ -293,14 +293,16 @@ Each account has its own card, limits, alerts, budget, folder limits and tokens.
 - **You already have one:** choose **Use a folder I already have…**. That's the folder you set as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`.
 - **Alerts and status line:** add them to each account under **Settings > General > Open setup**. They use that account's own limits, reserve and folder limits.
 - **In a chat:** `/continue-in claude work` continues in the account named "Work". Without a name, a Claude chat stays in its own account, and one from another AI goes to your first Claude account.
-- **Widget, panel icon and monitor** show every account. To hide one, switch it off under **Settings > Accounts > Show**.
+- **Widget, panel icon and monitor** show every account. To hide one, click the eye beside it under **Settings > Accounts**.
 - **Exports and backups** include the chats of all your accounts, but not their names, folders or sign-ins. On this computer, imported chats go back into their own account. On another one, they go into the first account of that AI.
 - **Several computers:** usage is added up per AI, and limits are matched per account.
+- **⋯** beside an account has **Rename**, **Set as default**, **Pin** and **Remove**. A pinned account stays at the top of its AI, however the accounts are sorted. The default account is the one in the status bar.
+- **Order:** click the pencil at the top of **Accounts**, then use the arrows or **Sort accounts**.
 - **Remove** takes an account out of QuotaBoo only. The folder stays, with its sign-in and chats. Add it again to get its totals back.
 - **Side panels** in VS Code use the usual account. For another one, open a chat in a terminal.
 - **Antigravity** can only stay signed in to one account.
 
-QuotaBoo never switches accounts for you, and doesn't suggest another account of the same AI when one runs out. OpenAI's terms forbid getting around its limits. It also never suggests an AI that is off under **Settings > Accounts > Show**, or one you haven't used for 30 days.
+QuotaBoo never switches accounts for you, and doesn't suggest another account of the same AI when one runs out. OpenAI's terms forbid getting around its limits. It also never suggests an AI that is hidden under **Settings > Accounts**, or one you haven't used for 30 days.
 
 ## Several computers
 
@@ -530,7 +532,7 @@ Notes remove passwords and keys they recognize, but can miss some.
 
 ### Privacy mode
 
-Turn it on before you share your screen: with **Privacy** in the dashboard, or the command. It hides the names of chats, folders, files, branches, skills, connectors and accounts in the dashboard, status bar, new alerts, widget and panel icon. Limits and token counts stay visible.
+Turn it on before you share your screen: with the shield in the dashboard, or the command. It hides the names of chats, folders, files, branches, skills, connectors and accounts in the dashboard, status bar, new alerts, widget and panel icon. Limits and token counts stay visible.
 
 Continuing chats, jumping to them, search, clean-up lists and project notes are off while it's on, because they show names.
 

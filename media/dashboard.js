@@ -6,13 +6,13 @@ let withCache = Boolean(saved.withCache);
 let showTable = Boolean(saved.showTable);
 let allFolders = false;
 let allSessions = false;
-let openFolder = null, openAccount = null;
+let arranging = false; // the order of the accounts is being changed
 let only = saved.only || null; // tool id when filtered, otherwise null
 let last = null;
 let view = saved.view && saved.view !== 'home' ? saved.view : 'overview'; // a tab, or 'cleanup'
 let chapter = saved.chapter || 'accounts'; // of the Settings
 const remember = () => vscode.setState({ withCache, showTable, only, view, chapter });
-const go = (to, of) => { view = to; chapter = of || chapter; openFolder = null; remember(); render(); scrollTo(0, 0); };
+const go = (to, of) => { view = to; chapter = of || chapter; arranging = false; closeFloat(); remember(); render(); scrollTo(0, 0); };
 
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
@@ -36,6 +36,60 @@ const key = id => el('span', { className: 'key', style: { background: color(id) 
 // Buddy arrives as a drawing made by the collector.
 let celebrated = null; // QuotaBoo keeps it too, so every reset is celebrated once, however often a page is opened
 let cheeredAt = 0; // when this page threw its confetti
+// Shapes are in dashboard.css. An icon alone is for what everybody knows, and has its name as a tooltip.
+const icon = name => el('span', { className: `icon i-${name}`, 'aria-hidden': 'true' });
+const iconText = (name, text) => [icon(name), el('span', { className: 'text' }, text)];
+const iconButton = (name, label, onclick, props = {}) => el('button', { title: label, 'aria-label': label, ...props, className: `only ${props.className || ''}`.trim(), onclick }, icon(name));
+
+// A small window over the page, for a menu or details, so that nothing below it moves. Escape, a click elsewhere, another
+// page or a second click on its button closes it.
+let float = null; // { place: the data-place of its button, box }
+const anchorOf = place => [...app.querySelectorAll('[data-place]')].find(e => e.dataset.place === place);
+function closeFloat(back) {
+  if (!float) return;
+  const { box, place } = float;
+  float = null;
+  box.remove();
+  const button = anchorOf(place);
+  if (button) { button.setAttribute('aria-expanded', 'false'); if (back === true) button.focus(); }
+}
+function placeFloat() {
+  if (!float) return;
+  const button = anchorOf(float.place);
+  const at = button?.getBoundingClientRect(), list = button?.closest('[data-list]')?.getBoundingClientRect();
+  if (!at || list && (at.bottom < list.top || at.top > list.bottom)) { closeFloat(); return; } // gone, or scrolled away
+  button.setAttribute('aria-expanded', 'true');
+  const { box } = float, { offsetWidth: w, offsetHeight: h } = box;
+  const left = box.getAttribute('role') === 'menu' ? at.right - w : at.left;
+  const top = at.bottom + 4 + h <= innerHeight - 8 ? at.bottom + 4 : at.top - 4 - h;
+  Object.assign(box.style, { left: `${Math.max(8, Math.min(left, innerWidth - w - 8))}px`, top: `${Math.max(8, Math.min(top, innerHeight - h - 8))}px` });
+}
+function openFloat(place, role, label, ...body) {
+  const again = float?.place === place;
+  closeFloat();
+  if (again) return;
+  const box = el('div', { className: 'float', role, 'aria-label': label, tabIndex: -1, onkeydown: e => {
+    if (e.key === 'Escape') { e.stopPropagation(); closeFloat(true); return; }
+    const step = role === 'menu' && { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const items = [...box.querySelectorAll('button:not(:disabled)')];
+    items[(items.indexOf(document.activeElement) + step + items.length) % items.length]?.focus();
+  } }, ...body);
+  float = { place, box };
+  document.body.append(box);
+  placeFloat();
+  (role === 'menu' && box.querySelector('button:not(:disabled)') || box).focus();
+}
+const openDetails = (place, title, ...body) => openFloat(place, 'dialog', title, el('div', { className: 'row head' }, el('h2', {}, title), iconButton('close', 'Close', () => closeFloat(true))), ...body);
+// items: [icon, text, what it does, more attributes]
+const menuButton = (place, label, items) => iconButton('more', label, () => openFloat(place, 'menu', label, ...items.map(([name, text, run, props = {}]) =>
+  el('button', { role: 'menuitem', ...props, onclick: () => { closeFloat(true); run(); } }, ...iconText(name, text)))), { 'data-place': place, 'aria-haspopup': 'menu', 'aria-expanded': 'false' });
+addEventListener('pointerdown', e => { if (float && !float.box.contains(e.target) && anchorOf(float.place)?.contains(e.target) !== true) closeFloat(); });
+addEventListener('keydown', e => { if (float && e.key === 'Escape') closeFloat(true); });
+addEventListener('scroll', e => { if (float && e.target !== float.box) placeFloat(); }, true);
+addEventListener('resize', () => placeFloat());
+
 function buddy(b) {
   const art = document.importNode(new DOMParser().parseFromString(b.svg, 'image/svg+xml').documentElement, true);
   const box = el('div', { className: `buddy ${b.mood}`, role: 'img', 'aria-label': `Buddy is ${b.mood}: ${b.text}` });
@@ -91,7 +145,7 @@ function toolCard(id, t, preferred = false) {
       el('div', { className: 'row' }, el('span', { className: 'muted' }, x.label), el(x.good ? 'b' : 'span', {}, x.value)),
       x.tip || x.hint ? el('div', { className: 'row small even' }, el('span', { className: 'muted' }, [x.tip, x.hint].filter(Boolean).join(' ')),
         x.canDismiss ? el('button', { className: 'link', onclick: () => vscode.postMessage({ resetUsed: x.key }) }, 'I used it') : null) : null]), planRow(id, t)),
-    t.bin && !t.signedOut && !last.data.settings.privacy && commandButton('New chat', { newChat: id }),
+    t.bin && !t.signedOut && !last.data.settings.privacy && commandButton(iconText('newchat', 'New chat'), { newChat: id }),
     el('p', { className: 'muted small foot' }, [t.service && t.service.ok && (id === 'antigravity' ? 'No outage reported' : 'Service: working'), t.limitsAtLabel && `Checked ${t.limitsAtLabel}${t.limitsFrom ? ` on ${t.limitsFrom}` : ''}`, !t.signedOut && t.limitsError].filter(Boolean).join(' · ')));
 }
 
@@ -149,7 +203,7 @@ function coachSection(data, tools) {
     const button = act[t.action](t);
     return el('li', {}, el('div', { className: 'row' }, el('b', {}, key(t.tool), t.title), el('span', { className: 'num' }, t.save ? `saves about ${t.save}%` : '')),
       el('p', { className: 'muted small' }, t.text),
-      el('span', { className: 'links' }, button && el('button', { className: 'link', onclick: button[1] }, button[0]), el('button', { className: 'link', 'aria-label': `Hide: ${t.title}`, onclick: () => vscode.postMessage({ hideTip: t.id }) }, 'Hide')));
+      el('span', { className: 'links' }, button && el('button', { className: 'link', onclick: button[1] }, button[0]), iconButton('close', `Hide: ${t.title}`, () => vscode.postMessage({ hideTip: t.id }), { className: 'link' })));
   })), el('p', { className: 'muted small note' }, 'Estimates from your last 14 days.'));
 }
 
@@ -224,7 +278,7 @@ function searchSection(data) {
   return section('Search chats', null,
     el('form', { className: 'line', role: 'search', onsubmit: e => { e.preventDefault(); start(); } },
       el('input', { type: 'search', 'data-place': 'search', placeholder: 'Search, e.g. login page', 'aria-label': 'Words to find', value: query, oninput: e => { query = e.currentTarget.value; } }),
-      el('button', { type: 'submit' }, 'Search')),
+      el('button', { type: 'submit', className: 'only framed', title: 'Search', 'aria-label': 'Search' }, icon('search'))),
     el('p', { className: 'muted small note', role: 'status' }, status),
     items.length ? el('ul', { className: 'found', 'data-list': 'found' }, ...items.map(c => {
       const open = data.sessions.some(s => s.id === c.id);
@@ -238,7 +292,7 @@ function searchSection(data) {
 
 const moveSection = () => section('Export and import', null,
   el('p', { className: 'muted small' }, 'Move chats and projects to another folder or computer.'),
-  el('div', { className: 'filter' }, el('button', { onclick: () => vscode.postMessage('exportChats') }, 'Export…'), el('button', { onclick: () => vscode.postMessage('importChats') }, 'Import…')));
+  el('div', { className: 'filter' }, el('button', { onclick: () => vscode.postMessage('exportChats') }, ...iconText('download', 'Export…')), el('button', { onclick: () => vscode.postMessage('importChats') }, ...iconText('upload', 'Import…'))));
 
 // What single chats took from this week's limit, closed ones included.
 function costSection(data, tools) {
@@ -261,8 +315,8 @@ function sessionSection(sessions) {
       s.share === undefined ? '–' : s.share ? `${s.share}%` : '0%',
       s.waiting ? el('b', {}, 'Needs your input') : s.busy ? el('b', {}, '● Working') : s.lastLabel,
       el('span', { className: 'links' },
-        canCompact(s) && el('button', { className: 'link', title: 'Shorten this chat with a summary', onclick: () => vscode.postMessage({ compact: s.id, tool: s.tool }) }, 'Compact'),
-        el('button', { className: 'link', title: 'Start a new chat with notes from this one', onclick: () => vscode.postMessage({ continueChat: s.id, tool: s.tool }) }, 'Continue in…'))];
+        canCompact(s) && iconButton('compact', 'Compact', () => vscode.postMessage({ compact: s.id, tool: s.tool }), { className: 'link', title: 'Compact: shorten this chat with a summary' }),
+        iconButton('swap', 'Continue in…', () => vscode.postMessage({ continueChat: s.id, tool: s.tool }), { className: 'link', title: 'Continue in a new chat, with notes from this one' }))];
   });
   return section(`Open chats (${sessions.length})`, showAll(sessions.length, allSessions, () => { allSessions = !allSessions; }, 'sessions'),
     table(['Chat', 'AI', 'Folder', 'Size', Object.values(last.data.tools).some(t => t.period === 'month') ? 'Of your limit' : 'Of your week', 'Last active', ''], rows, 3),
@@ -285,21 +339,20 @@ function folderDetail(f) {
       return el('p', { className: `small ${limit && limit.reached ? 'over' : ''}` }, key(id), `${limit && limit.reached ? 'Limit reached · ' : ''}About ${weekShare}% of your ${last.data.tools[id].name} ${last.data.tools[id].period}${limit ? `, limit ${limit.percent}% (${!limit.stop ? 'warning only' : last.data.setup[id] ? 'blocks new prompts' : 'only warns: add-on is off'})` : ''}`);
     }),
     last.data.settings.privacy ? null : el('div', { className: 'filter' },
-      commandButton('Create project notes', { projectNotes: f.path }),
-      el('button', { onclick: () => vscode.postMessage({ openFolder: f.path }) }, 'Open in new window'),
-      f.name === 'Temporary files' ? null : el('button', { onclick: () => vscode.postMessage({ exportFolder: f.path }) }, 'Export…'),
-      weekly.length ? el('button', { onclick: () => vscode.postMessage({ folderLimit: f.path, ...(weekly.length === 1 ? { tool: weekly[0] } : {}) }) }, weekly.some(id => f.by[id].limit) ? 'Change limit' : 'Set limit') : null));
+      commandButton(iconText('note', 'Create project notes'), { projectNotes: f.path }),
+      el('button', { onclick: () => vscode.postMessage({ openFolder: f.path }) }, ...iconText('open', 'Open in new window')),
+      f.name === 'Temporary files' ? null : el('button', { onclick: () => vscode.postMessage({ exportFolder: f.path }) }, ...iconText('download', 'Export…')),
+      weekly.length ? el('button', { onclick: () => vscode.postMessage({ folderLimit: f.path, ...(weekly.length === 1 ? { tool: weekly[0] } : {}) }) }, ...iconText('gauge', weekly.some(id => f.by[id].limit) ? 'Change limit' : 'Set limit')) : null));
 }
 
 function folderSection(folders) {
   if (!folders.length) return section('Folders', null, el('p', { className: 'muted' }, 'No folders used in the last 30 days.'));
   const body = [];
   for (const f of allFolders ? folders : folders.slice(0, ROWS)) {
-    const open = openFolder === f.path;
-    body.push([el('button', { className: 'link name', title: f.path, 'aria-expanded': String(open), 'data-place': `folder-${f.path}`, onclick: () => { openFolder = open ? null : f.path; render(); } }, `${open ? '▾' : '▸'} ${f.name} `, el('span', { className: 'muted small' }, f.parent)),
+    const place = `folder-${f.path}`;
+    body.push([el('button', { className: 'link name', title: f.path, 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'data-place': place, onclick: () => openDetails(place, f.name, folderDetail(f)) }, `${f.name} `, el('span', { className: 'muted small' }, f.parent)),
       el('span', { className: 'who' }, ...f.tools.map(who)), fmt(total(f.today)), fmt(total(f.d7)), fmt(total(f.d30)),
       working(f) ? el('b', {}, '● Working now') : f.activeTools.length ? f.agoLabel : f.lastLabel]);
-    if (open) body.push(folderDetail(f));
   }
   return section('Folders, last 30 days', showAll(folders.length, allFolders, () => { allFolders = !allFolders; }, 'folders'),
     table(['Folder', 'Used by', 'Today', '7 days', '30 days', 'Last active'], body, 2),
@@ -389,12 +442,11 @@ const CLOUD = {
 let cleanup = null; // { items } or { error }, or null while looking
 let deleting = false;
 const picked = new Set();
-const opened = new Set();
 function lookAgain() { cleanup = null; vscode.postMessage('cleanup'); }
 function openCleanup() { picked.clear(); lookAgain(); go('cleanup'); }
 function cleanupPage() {
   const page = (...body) => section('Clean up', el('div', { className: 'row' },
-    el('button', { onclick: () => { lookAgain(); render(); } }, 'Check again'), el('button', { onclick: () => go('storage') }, 'Back to storage')), ...body);
+    el('button', { onclick: () => { lookAgain(); render(); } }, 'Check again'), el('button', { onclick: () => go('storage') }, ...iconText('back', 'Back'))), ...body);
   if (!cleanup) return [page(el('p', { className: 'muted' }, 'Checking files…'))];
   if (cleanup.error) return [page(el('p', {}, `Could not check: ${cleanup.error}`))];
   const { items } = cleanup;
@@ -405,15 +457,15 @@ function cleanupPage() {
   const pick = (i, on) => { if (on) picked.add(i.id); else picked.delete(i.id); render(); };
   const rows = list => list.flatMap(i => [
     [i.inUse ? el('span', { className: 'muted', title: 'In use' }, '–') : el('input', { type: 'checkbox', 'aria-label': `Delete ${i.name}`, ...(picked.has(i.id) ? { checked: '' } : {}), ...(deleting ? { disabled: '' } : {}), onchange: e => pick(i, e.currentTarget.checked) }),
-      el('button', { className: 'link', 'aria-expanded': opened.has(i.id), 'data-place': `open-${i.id}`, onclick: () => { if (!opened.delete(i.id)) opened.add(i.id); render(); } }, `${opened.has(i.id) ? '▾' : '▸'} ${i.name}`),
+      el('button', { className: 'link', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'data-place': `open-${i.id}`, onclick: () => openDetails(`open-${i.id}`, i.name, inside(i)) }, i.name),
       bytes(i.bytes), i.when, i.inUse ? el('span', { className: 'muted' }, i.inUse) : el('b', {}, 'No')],
-    ...(opened.has(i.id) ? [el('div', { className: 'inside small' },
+  ]);
+  const inside = i => el('div', { className: 'inside small' },
       ...i.paths.slice(0, 5).map(p => el('p', {}, el('code', {}, p))),
       i.paths.length > 5 ? el('p', { className: 'muted' }, `and ${i.paths.length - 5} more place${i.paths.length === 6 ? '' : 's'}`) : null,
       el('p', {}, `${i.files.toLocaleString()} file${i.files === 1 ? '' : 's'}: ${i.parts.map(p => `${p.name} (${bytes(p.bytes)})`).join(', ')}${i.more ? `, and ${i.more} more` : ''}`),
       i.repo ? el('p', { className: 'over' }, 'Contains a Git repository. Check for unsaved work.') : null,
-      el('button', { className: 'link', onclick: () => vscode.postMessage({ reveal: i.id }) }, 'Show in file manager'))] : []),
-  ]);
+      el('button', { className: 'link', onclick: () => vscode.postMessage({ reveal: i.id }) }, ...iconText('folder', 'Show in file manager')));
   const group = (title, kind, hint) => {
     const list = items.filter(i => i.kind === kind && (!only || i.tool === only));
     return section(title, null, el('p', { className: 'muted small' }, hint),
@@ -445,7 +497,7 @@ function oldText(old, settings) {
 }
 function closePage(sessions) {
   const old = sessions.filter(s => s.old).sort((a, b) => a.last - b.last);
-  const page = (...body) => [section('Close old chats', el('button', { onclick: () => go('overview') }, 'Back to overview'), ...body)];
+  const page = (...body) => [section('Close old chats', el('button', { onclick: () => go('overview') }, ...iconText('back', 'Back')), ...body)];
   if (!old.length) return page(el('p', { className: 'muted' }, 'No old chats are open.'));
   // What a chat started would stop with it, so those are left out until you tick them.
   for (const s of old) if (s.old.command && !noticed.has(chatKey(s))) { spared.add(chatKey(s)); noticed.add(chatKey(s)); }
@@ -522,13 +574,14 @@ const accountSorts = [['custom', 'Custom order'], ['name', 'Alphabetical'], ['mo
   ['least', 'Least remaining'], ['reset', 'Resetting soon'], ['recent', 'Recently used']];
 function moveAccount(order, id, direction, label, setting, all = order) {
   const i = order.indexOf(id) + direction;
-  return el('button', { 'aria-label': `Move ${label} ${direction < 0 ? 'up' : 'down'}`,
+  const text = `Move ${label} ${direction < 0 ? 'up' : 'down'}`;
+  return el('button', { className: 'only framed', title: text, 'aria-label': text,
     ...(i < 0 || i >= order.length ? { disabled: '' } : {}), onclick: () => {
       const next = [...order];
       const from = next.indexOf(id);
       [next[i], next[from]] = [next[from], next[i]];
       save(setting, [...next, ...all.filter(k => !next.includes(k))]);
-    } }, direction < 0 ? '↑' : '↓');
+    } }, icon(direction < 0 ? 'up' : 'down'));
 }
 // A line for each account. With many of them it scrolls inside its card.
 const scrolling = (name, ...lines) => el('div', { className: 'scrolling', 'data-list': name }, ...lines);
@@ -540,42 +593,45 @@ function accountLines({ accounts = [], foundAccounts = [], tools, settings }, { 
   const ids = [...new Set([...Object.keys(tools), ...accounts.map(a => a.key)])];
   const pinned = id => pins.includes(id);
   const preferred = (id, ai) => id === (defaults.find(k => providerOf(k) === ai) || ai);
+  const several = providers.some(ai => ids.filter(id => providerOf(id) === ai).length > 1);
+  const arrows = (...of) => [moveAccount(...of.toSpliced(2, 0, -1)), moveAccount(...of.toSpliced(2, 0, 1))];
   return [
-    line('Sort accounts', select('Sort accounts', settings.accountSort || 'custom', accountSorts, mode => save('accountSort', mode))),
+    arranging && several && line('Sort accounts', select('Sort accounts', settings.accountSort || 'custom', accountSorts, mode => save('accountSort', mode))),
+    arranging && several && !custom && hint('Choose Custom order to move the accounts of one AI.'),
     scrolling('accounts', ...providers.map(ai => {
       const siblings = ids.filter(id => {
         const t = tools[id], a = accounts.find(o => o.key === id);
         return providerOf(id) === ai && (t?.installed || t?.bin || a && !a.first);
       });
+      const order = arranging ? arrows(providers, ai, providerNames[ai], 'providerOrder') : [];
       const rows = siblings.map(id => {
         const t = tools[id], a = accounts.find(a => a.key === id);
         const name = t?.name || a?.name || providerNames[ai];
         const movable = siblings.filter(k => Boolean(tools[k]?.signedOut) === Boolean(t?.signedOut) &&
           pinned(k) === pinned(id) && preferred(k, ai) === preferred(id, ai));
+        const hidden = t?.own && settings[`show${t.own}`] === false;
+        const more = open ? [
+          a && ['edit', 'Rename…', () => vscode.postMessage({ renameAccount: id })],
+          siblings.length > 1 && ['star', preferred(id, ai) ? 'Default' : 'Set as default', () => save('accountDefaults', [...defaults.filter(k => providerOf(k) !== ai), id]),
+            { title: 'Shown in the status bar, and before the others', ...(preferred(id, ai) ? { disabled: '' } : {}) }],
+          siblings.length > 1 && ['pin', pinned(id) ? 'Unpin' : 'Pin', () => save('accountPins', pinned(id) ? pins.filter(k => k !== id) : [...pins, id]), { title: 'A pinned account stays at the top, however they are sorted' }],
+          a && !a.first && ['trash', 'Remove…', () => vscode.postMessage({ removeAccount: id }), { className: 'danger' }],
+        ].filter(Boolean) : [];
         // One line for each account, so that the card stays low: the two columns can't split it.
-        return line(el('span', { className: 'who-is' }, el('span', { className: 'name' }, key(id), name), t?.signedOut ? el('span', { className: 'warning' }, 'Signed out') : null,
-          t?.sameAs ? el('span', { className: 'muted small' }, `Same account as ${t.sameAs}`) : null), ...(open ? [
-          t?.bin && (t.signedOut ? commandButton('Sign in', { signIn: id }) : commandButton('New chat', { newChat: id })),
-          el('details', { className: 'account-options', ...(openAccount === id ? { open: '' } : {}), ontoggle: e => {
-            const details = e.currentTarget;
-            if (details.isConnected) openAccount = details.open ? id : openAccount === id ? null : openAccount;
-          } }, el('summary', { 'aria-label': `More for ${name}` }, 'More'), line(
-          a && commandButton('Rename', { renameAccount: id }),
-          siblings.length > 1 && el('button', { onclick: () => save('accountDefaults', [...defaults.filter(k => providerOf(k) !== ai), id]), ...(preferred(id, ai) ? { disabled: '' } : {}) }, preferred(id, ai) ? 'Default' : 'Set as default'),
-          siblings.length > 1 && el('button', { onclick: () => save('accountPins', pinned(id) ? pins.filter(k => k !== id) : [...pins, id]) }, pinned(id) ? 'Unpin' : 'Pin'),
-          t?.own && el('button', { onclick: () => save(`show${t.own}`, settings[`show${t.own}`] === false) }, settings[`show${t.own}`] === false ? 'Show' : 'Hide'),
-          custom && movable.length > 1 && moveAccount(movable, id, -1, name, 'accountOrder', ids),
-          custom && movable.length > 1 && moveAccount(movable, id, 1, name, 'accountOrder', ids),
-          a && !a.first && commandButton('Remove', { removeAccount: id })))] : []));
+        return line(el('span', { className: `who-is${hidden ? ' off' : ''}` }, el('span', { className: 'name' }, key(id), name), pinned(id) && el('span', { className: 'muted', title: 'Pinned' }, icon('pin')),
+          t?.sameAs ? el('span', { className: 'muted small' }, `Same account as ${t.sameAs}`) : siblings.length > 1 && preferred(id, ai) ? el('span', { className: 'muted small' }, 'Default') : null), ...(arranging ? [
+          ...(custom && movable.length > 1 ? arrows(movable, id, name, 'accountOrder', ids) : [])] : [
+          open && t?.bin && (t.signedOut ? commandButton('Sign in', { signIn: id }) : iconButton('newchat', 'New chat', () => vscode.postMessage({ newChat: id }))),
+          t?.installed && t.own && iconButton(hidden ? 'eyeoff' : 'eye', `${hidden ? 'Show' : 'Hide'} ${name}`, () => { save(`show${t.own}`, hidden); render(); }, { 'data-place': `show-${id}` }),
+          more.length ? menuButton(`more-${id}`, `More for ${name}`, more) : null]));
       });
-      const order = open ? [moveAccount(providers, ai, -1, providerNames[ai], 'providerOrder'), moveAccount(providers, ai, 1, providerNames[ai], 'providerOrder')] : [];
       // The only account of an AI needs no heading above it.
       if (rows.length === 1) rows[0].append(...order);
       else rows.unshift(line(el('h3', {}, providerNames[ai]), ...order));
       return el('div', { className: 'accounts' }, ...rows);
     })),
     ...foundAccounts.map(f => line(el('span', {}, `${f.name} uses ${f.home} in this window.`), commandButton('Add as an account', { addFound: f.ai }))),
-    open ? commandButton('Add account…', 'addAccount') : hint('Turn off Privacy mode to change accounts.'),
+    hint(open ? 'A hidden AI keeps its alerts, but is never suggested.' : 'Turn off Privacy mode to change accounts.'),
   ];
 }
 
@@ -588,7 +644,9 @@ function settingsPage(data) {
   const select = (name, value, options, onchange) => el('select', { 'aria-label': name, onchange: e => onchange(e.currentTarget.value) }, ...options.map(([v, label]) => el('option', { value: v, ...(v === value ? { selected: '' } : {}) }, label)));
   const line = (...kids) => el('div', { className: 'line' }, ...kids);
   const hint = text => el('p', { className: 'muted small' }, text);
+  // icons: buttons beside the title.
   const group = (title, ...kids) => el('section', { className: 'card settings' }, el('h2', {}, title), ...kids);
+  const headed = (title, icons, ...kids) => el('section', { className: 'card settings' }, el('div', { className: 'row head' }, el('h2', {}, title), el('span', { className: 'icons' }, ...icons)), ...kids);
   const part = title => el('h3', {}, title);
   const installed = Object.entries(tools).filter(([, t]) => t.installed);
   const budget = (id, name) => {
@@ -599,27 +657,25 @@ function settingsPage(data) {
     return line(el('span', { className: 'name' }, key(id), name),
       select(`${name} daily budget`, s[`budgetOff${tools[id].own}`] ? 'off' : s[k] === null ? 'auto' : 'own',
         [['off', 'Off'], ['auto', 'Automatic'], ['own', 'Manual']], mode => vscode.postMessage({ budgetMode: id, mode })),
-      s[`budgetOff${tools[id].own}`] ? null : s[k] === null ? el('span', { className: 'muted' }, week ? `${week.budget.budget}% today` : 'No weekly data yet') : el('span', {}, number(k, `${name} percent per day`), el('span', { className: 'muted' }, ` of ${live.some(l => l.short === 'mo') ? 'monthly' : 'weekly'} limit per day`)));
+      s[`budgetOff${tools[id].own}`] ? null : s[k] === null ? el('span', { className: 'muted' }, week ? `${week.budget.budget}% today` : 'No data yet') : el('span', {}, number(k, `${name} percent per day`), el('span', { className: 'muted' }, ` of ${live.some(l => l.short === 'mo') ? 'monthly' : 'weekly'} limit per day`)));
   };
   const shorten = (id, name) => {
     const a = autoCompact[id];
     if (!a || !tools[id].bin) return null;
     const send = value => vscode.postMessage({ autoCompact: id, value });
     return line(el('span', { className: 'name' }, key(id), name),
-      select(`${name} automatic compacting`, a.at === null ? 'tool' : 'own', [['tool', `${name} default`], ['own', 'At my own size']], v => send(v === 'tool' ? null : a.suggest || 200)),
+      select(`${name} automatic compacting`, a.at === null ? 'tool' : 'own', [['tool', 'Default'], ['own', 'At my own size']], v => send(v === 'tool' ? null : a.suggest || 200)),
       a.at !== null && el('span', { className: 'field' }, el('input', { type: 'number', value: a.at, 'aria-label': `${name} compacts at, in ${a.unit ? 'percent of the maximum chat size' : 'thousands of tokens'}`, onchange: typed(v => send(Number(v))) }), a.unit ? `% of the maximum${a.max ? `, about ${fmt(Math.round(a.max * a.at / 1e5) * 1e3)} tokens` : ''}` : 'K tokens'),
       a.now && el('span', { className: 'muted small' }, a.now));
   };
   const parts = {
     // In an order that fills both columns about equally.
     accounts: () => [
-      group('Accounts', ...accountLines(data, { line, hint, select })),
-      !s.privacy && group('Folder limits', folderLimits.length ? table(['Folder', 'AI', 'Limit', 'Used', 'At the limit', ''], folderLimits.map(f => [el('span', { title: f.path }, f.name), who(f.tool), `${f.percent}%`, `${f.used}%`, !f.stop ? 'Warns' : setup[f.tool] ? 'Blocks new prompts' : 'Only warns: add-on is off',
-        el('button', { className: 'link', onclick: () => vscode.postMessage({ folderLimit: f.path, tool: f.tool }) }, 'Change')]), 2) : hint('A share of one AI\'s weekly limit for a folder.'),
-        el('button', { onclick: () => vscode.postMessage('addFolderLimit') }, 'Add folder limit')),
-      group('Show', scrolling('show', ...Object.values(tools).filter(t => t.installed).map(t => check(`show${t.own}`, t.name))),
-        line('Limits in the status bar', select('Limits in the status bar', s.barLimits, [['both', '5-hour and weekly'], ['5h', '5-hour only'], ['wk', 'Weekly only']], v => save('barLimits', v))),
-        hint('Applies to the dashboard, status bar and popup. Alerts stay on, but an AI that is off is never suggested.')),
+      headed('Accounts', s.privacy ? [] : arranging ? [el('button', { 'data-place': 'arrange', onclick: () => { arranging = false; render(); } }, ...iconText('check', 'Done'))]
+        : [iconButton('plus', 'Add account…', () => vscode.postMessage('addAccount')), iconButton('edit', 'Change the order', () => { arranging = true; closeFloat(); render(); }, { 'data-place': 'arrange' })],
+      ...accountLines(data, { line, hint, select })),
+      !s.privacy && headed('Folder limits', [iconButton('plus', 'Add folder limit', () => vscode.postMessage('addFolderLimit'))], folderLimits.length ? table(['Folder', 'AI', 'Limit', 'Used', 'At the limit', ''], folderLimits.map(f => [el('span', { title: f.path }, f.name), who(f.tool), `${f.percent}%`, `${f.used}%`, !f.stop ? 'Warns' : setup[f.tool] ? 'Blocks new prompts' : 'Only warns: add-on is off',
+        iconButton('edit', 'Change', () => vscode.postMessage({ folderLimit: f.path, tool: f.tool }), { className: 'link' })]), 2) : hint('A share of one AI\'s weekly limit for a folder.')),
       group('Daily budget', scrolling('budget', ...installed.map(([id, t]) => budget(id, t.name))),
         hint('Automatic splits the remaining weekly limit across the days left.')),
     ],
@@ -657,6 +713,7 @@ function settingsPage(data) {
     general: () => [
       group('Appearance', line('Popup size', select('Popup size', s.popup, [['normal', 'Normal'], ['compact', 'Compact']], v => save('popup', v))),
         hint('Compact shows only limits and warnings.'),
+        line('Limits in the status bar', select('Limits in the status bar', s.barLimits, [['both', '5-hour and weekly'], ['5h', '5-hour only'], ['wk', 'Weekly only']], v => save('barLimits', v))),
         commandButton('Open desktop monitor', 'desktop'),
         startup !== undefined && el('label', {}, el('input', { type: 'checkbox', ...(startup ? { checked: '' } : {}), onchange: e => vscode.postMessage({ startup: e.currentTarget.checked }) }), el('span', {}, 'Start with the computer')),
         check('privacy', 'Privacy mode'),
@@ -672,14 +729,14 @@ function settingsPage(data) {
   if (!parts[chapter]) chapter = 'accounts';
   return [
     el('div', { className: 'row' }, el('div', { className: 'filter', role: 'group', 'aria-label': 'Settings for' },
-      ...[['accounts', 'Accounts'], ['alerts', 'Alerts'], ['chats', 'Chats'], ['general', 'General']].map(([id, name]) => toggle(name, chapter === id, () => { chapter = id; }, `settings-${id}`))),
+      ...[['accounts', 'Accounts', 'person'], ['alerts', 'Alerts', 'bell'], ['chats', 'Chats', 'chat'], ['general', 'General', 'sliders']].map(([id, name, shape]) => toggle(iconText(shape, name), chapter === id, () => { chapter = id; arranging = false; closeFloat(); }, `settings-${id}`))),
     hint('Changes save automatically.')),
     el('div', { className: 'flow' }, ...parts[chapter]()),
   ];
 }
 
 function toggle(label, on, fn, place) {
-  return el('button', { 'aria-pressed': String(on), ...(place ? { 'data-place': place } : {}), onclick: () => { fn(); remember(); render(); } }, label);
+  return el('button', { 'aria-pressed': String(on), ...(place ? { 'data-place': place } : {}), onclick: () => { fn(); remember(); render(); } }, ...[label].flat());
 }
 
 // A folder's figures for some of its AIs only.
@@ -707,10 +764,13 @@ function withoutHidden(data) {
     buddy: { ...data.buddy, all: data.buddy[ids.filter(id => data.buddy[id]).join('+')] || data.buddy.all } };
 }
 
+let hidesNames = false;
 function render() {
   if (!last) return;
   const { error } = last;
-  if (last.data?.settings.privacy) {
+  const hides = Boolean(last.data?.settings.privacy);
+  if (hides !== hidesNames) { hidesNames = hides; arranging = false; closeFloat(); } // an open window can show names
+  if (hides) {
     if (view === 'cleanup') view = 'storage';
     if (view === 'close') view = 'overview';
     query = ''; searching = false; results = null; cleanup = null;
@@ -761,6 +821,7 @@ function render() {
   app.replaceChildren(header(data, error, shown), tabs(sessions.length, data.storage && data.storage.disk && data.storage.disk.low),
     el('div', { className: 'page', role: 'tabpanel', 'aria-label': view }, ...pages[view]()));
   putBack();
+  placeFloat();
   refocus();
 }
 
@@ -794,7 +855,7 @@ function keyboardPlace() {
   };
 }
 
-const TABS = [['overview', 'Overview'], ['planner', 'Planner'], ['sessions', 'Sessions'], ['focus', 'Focus'], ['chats', 'Chats'], ['folders', 'Folders'], ['usage', 'Usage'], ['storage', 'Storage'], ['alerts', 'Alerts'], ['settings', 'Settings']];
+const TABS = [['overview', 'Overview', 'grid'], ['planner', 'Planner', 'calendar'], ['sessions', 'Sessions', 'terminal'], ['focus', 'Focus', 'target'], ['chats', 'Chats', 'chat'], ['folders', 'Folders', 'folder'], ['usage', 'Usage', 'chart'], ['storage', 'Storage', 'drive'], ['alerts', 'Alerts', 'bell'], ['settings', 'Settings', 'sliders']];
 function tabs(chats, diskLow) {
   const current = { cleanup: 'storage', setup: 'settings', close: 'overview' }[view] || view;
   const move = e => {
@@ -804,13 +865,13 @@ function tabs(chats, diskLow) {
     go(to);
     app.querySelector(`[data-place="tab-${to}"]`).focus();
   };
-  return el('div', { className: 'tabs', role: 'tablist', 'aria-label': 'Dashboard', onkeydown: move }, ...TABS.map(([id, name]) =>
-    el('button', { role: 'tab', 'aria-selected': String(id === current), 'data-place': `tab-${id}`, tabIndex: id === current ? 0 : -1, onclick: () => go(id) },
-      name, id === 'sessions' && chats ? el('span', { className: 'muted' }, ` ${chats}`) : null, id === 'storage' && diskLow ? el('span', { title: 'Disk almost full' }, ' (low)') : null)));
+  return el('div', { className: 'tabs', role: 'tablist', 'aria-label': 'Dashboard', onkeydown: move }, ...TABS.map(([id, name, shape]) =>
+    el('button', { role: 'tab', 'aria-selected': String(id === current), 'data-place': `tab-${id}`, title: name, tabIndex: id === current ? 0 : -1, onclick: () => go(id) },
+      ...iconText(shape, name), id === 'sessions' && chats ? el('span', { className: 'muted' }, ` ${chats}`) : null, id === 'storage' && diskLow ? el('span', { title: 'Disk almost full' }, ' (low)') : null)));
 }
 
 function header(data, error, shown) {
-  const pick = id => { only = id || null; openFolder = null; };
+  const pick = id => { only = id || null; closeFloat(); };
   const filters = [[null, 'All'], ...shown.map(([id, t]) => [id, t.name])];
   const several = shown.some(([id]) => providerOf(id) !== id);
   const picker = several ? el('select', { className: 'account-select', 'aria-label': 'Filter by account', onchange: e => {
@@ -821,9 +882,9 @@ function header(data, error, shown) {
     el('div', {}, el('h1', {}, 'QuotaBoo'), el('p', { className: 'muted small' }, `Updated ${data.updatedLabel}${last.old ? ' · refreshing…' : error ? ` · last refresh failed: ${error}` : ''}`)),
     el('div', { className: 'row' },
       shown.length > 1 && view !== 'settings' && view !== 'setup' ? picker : null,
-      data.phone && el('button', { onclick: () => vscode.postMessage('phone') }, 'Phone'), // only in the app
-      toggle('Privacy', data.settings.privacy, () => save('privacy', !data.settings.privacy)),
-      el('button', { onclick: e => { e.currentTarget.textContent = 'Refreshing…'; vscode.postMessage('refresh'); } }, 'Refresh')));
+      data.phone && iconButton('phone', 'Phone', () => vscode.postMessage('phone'), { className: 'framed' }), // only in the app
+      iconButton('shield', data.settings.privacy ? 'Privacy mode is on' : 'Privacy mode', () => { save('privacy', !data.settings.privacy); render(); }, { className: 'framed', 'aria-pressed': String(data.settings.privacy), 'data-place': 'privacy' }),
+      iconButton('refresh', 'Refresh', e => { e.currentTarget.className += ' busy'; vscode.postMessage('refresh'); }, { className: 'framed' })));
 }
 
 function overviewTab(data, tools, sessions, folders) {
@@ -888,7 +949,6 @@ function savingsSection({ autoCompact }, tools) {
 }
 
 // A picture of the last 7 days to share. It holds totals only: no folder, chat or account names.
-let picture = null; // the finished PNG
 const HEX = { claude: '#f07a3a', codex: '#4a9df5', grok: '#1fc09a', antigravity: '#a987f5' };
 function drawPicture(data, tools) {
   const text = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
@@ -915,18 +975,13 @@ function drawPicture(data, tools) {
   img.onload = () => {
     const c = el('canvas', { width: 1200, height: 675 });
     c.getContext('2d').drawImage(img, 0, 0);
-    picture = c.toDataURL('image/png');
-    render();
-    const box = app.querySelector('.picture');
-    if (box) box.scrollIntoView({ block: 'nearest' });
+    const picture = c.toDataURL('image/png');
+    openDetails('picture', 'Weekly picture', el('img', { className: 'picture', src: picture, alt: 'Your token use in the last 7 days, with Buddy' }),
+      el('div', { className: 'row' }, el('span', { className: 'muted small' }, 'Totals only. No folder, chat or account names.'),
+        el('button', { onclick: () => vscode.postMessage({ picture: picture.split(',')[1] }) }, ...iconText('download', 'Save picture'))));
   };
   img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
-function pictureSection() {
-  return section('Weekly picture', el('div', { className: 'row' }, el('button', { onclick: () => vscode.postMessage({ picture: picture.split(',')[1] }) }, 'Save picture'), el('button', { onclick: () => { picture = null; render(); } }, 'Close')),
-    el('img', { className: 'picture', src: picture, alt: 'Your token use in the last 7 days, with Buddy' }), el('p', { className: 'muted small note' }, 'Totals only. No folder, chat or account names.'));
-}
-
 function replyTime(ms) {
   const s = Math.round(ms / 1000);
   return s < 60 ? `${Math.round(ms / 100) / 10} s` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : minutesText(s / 60);
@@ -943,12 +998,11 @@ function usageTab(data, own) {
     return src.map(([n, u]) => `${n === 'cli' ? 'CLI' : 'Extension'} ${all ? Math.round(total(u) / all * 100) : 0}%`).join(', ') || '–';
   };
   return [
-    picture ? pictureSection() : null,
-    section('Tokens', el('div', { className: 'row' }, others.length ? toggle('All computers', allComputers, () => { allComputers = !allComputers; }) : null, toggle('Include cached tokens', withCache, () => { withCache = !withCache; }), el('button', { onclick: () => vscode.postMessage('export') }, 'Export CSV'), el('button', { onclick: () => drawPicture(data, own) }, 'Weekly picture')),
+    section('Tokens', el('div', { className: 'row' }, others.length ? toggle('All computers', allComputers, () => { allComputers = !allComputers; }) : null, toggle('Include cached tokens', withCache, () => { withCache = !withCache; }), el('button', { onclick: () => vscode.postMessage('export') }, ...iconText('download', 'Export CSV')), el('button', { 'data-place': 'picture', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: () => drawPicture(data, own) }, ...iconText('image', 'Weekly picture'))),
       table(['AI', 'Today', '7 days', 'Change', '30 days', ...(tools === own ? ['Used in'] : [])], tools.map(([id, t]) => [who(id), el('b', {}, fmt(total(t.today))), el('b', {}, fmt(total(t.d7))), el('span', { className: 'muted' }, change(t)), el('b', {}, fmt(total(t.d30))), ...(tools === own ? [from(t)] : [])])),
       el('p', { className: 'muted small note' }, `${tools === own ? 'This computer only.' : 'All your computers. The export and the picture hold this one only.'} The change compares 7 days with the 7 before.`)),
     others.length ? computersSection(data.sync, own) : null,
-    section('Tokens per day', toggle('Table', showTable, () => { showTable = !showTable; }),
+    section('Tokens per day', toggle(iconText('table', 'Table'), showTable, () => { showTable = !showTable; }),
       ...(showTable ? [table(['Day', ...tools.map(([, t]) => t.name)], days.map(([d, i]) => [d, ...tools.map(([, t]) => fmt(total(t.daily[i])))]))] : chart(tools))),
     whereSection(own),
     savingsSection(data, tools),
@@ -978,7 +1032,7 @@ let answered = false;
 addEventListener('visibilitychange', () => { if (!document.hidden && isNews(last?.data?.party)) render(); }); // it waited for you
 addEventListener('message', e => {
   answered = true;
-  if (e.data.view) { view = e.data.view; remember(); }
+  if (e.data.view) { view = e.data.view; arranging = false; remember(); }
   if ('progress' in e.data) { loading(e.data.progress); return; }
   if (e.data.search) { if (e.data.search.query !== searching) return; results = e.data.search; if (!results.searching) searching = false; }
   if (e.data.cleanup) { cleanup = e.data.cleanup; deleting = false; }

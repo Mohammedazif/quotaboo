@@ -299,7 +299,7 @@ Each account has its own card, limits, alerts, budget, folder limits and tokens.
 - **Exports and backups** include the chats of all your accounts, but not their names, folders or sign-ins. On this computer, imported chats go back into their own account. On another one, they go into the first account of that AI.
 - **Several computers:** usage is added up per AI, and limits are matched per account.
 - **⋯** beside an account has **Rename**, **Set as default**, **Pin** and **Remove**. A pinned account stays at the top of its AI, however the accounts are sorted. The default account is the one in the status bar.
-- **Order:** click the pencil at the top of **Accounts**, then use the arrows or **Sort accounts**.
+- **Order:** click the pencil at the top of **Accounts**, then use the arrows or **Sort accounts**. It works the same on the phone.
 - **Remove** takes an account out of QuotaBoo only. The folder stays, with its sign-in and chats. Add it again to get its totals back.
 - **Side panels** in VS Code use the usual account. For another one, open a chat in a terminal.
 - **Antigravity** can only stay signed in to one account.

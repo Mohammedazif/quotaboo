@@ -58,7 +58,7 @@ const icons = {
   sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2V4M12 20V22M2 12H4M20 12H22M5 5 6.5 6.5M17.5 17.5 19 19M5 19 6.5 17.5M17.5 6.5 19 5',
   moon: 'M21 14A9 9 0 0 1 10 3 9.2 9.2 0 1 0 21 14Z',
   system: 'M21 12A9 9 0 1 1 3 12 9 9 0 1 1 21 12Z',
-  check: 'M4 13 9 18 20 6', close: 'M6 6 18 18M6 18 18 6',
+  edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4', check: 'M4 13 9 18 20 6', close: 'M6 6 18 18M6 18 18 6',
   scan: 'M4 8V5.5Q4 4 5.5 4H8M16 4H18.5Q20 4 20 5.5V8M20 16V18.5Q20 20 18.5 20H16M8 20H5.5Q4 20 4 18.5V16M8 8H11V11H8ZM13.5 13.5H16V16H13.5Z',
   plus: 'M12 5V19M5 12H19',
   read: 'M6 3H15L19 7V21H6Q5 21 5 20V4Q5 3 6 3ZM9 9H13M9 13H15M9 17H15',
@@ -173,7 +173,9 @@ function showSheet(title, ...items) {
   };
   document.body.append(dialog);
   sheet = dialog;
+  dialog.tabIndex = -1;
   dialog.showModal();
+  dialog.focus({ preventScroll: true }); // not the Close button, which would stand out
 }
 function themes() {
   const buttons = schemes.map(name => {
@@ -207,13 +209,15 @@ function aiSwitches() {
       } catch (e) { mark(!on); failure(e); }
       finally { b.disabled = false; }
     }, 'ai ' + ai.id.split('-')[0]), 'Show ' + ai.name);
-    b.append(providerLogo(ai.id) || icon('Chats', 22), el('span', 'cut', ai.name), el('small', '', ai.on ? 'On' : 'Off'));
+    // The logo says which AI it is, so a further account only needs its own name.
+    const provider = providerNames[providerOf(ai.id)] + ' · ';
+    b.append(providerLogo(ai.id) || icon('Chats', 22), el('span', 'cut', ai.name.startsWith(provider) ? ai.name.slice(provider.length) : ai.name), el('small', '', ai.on ? 'On' : 'Off'));
     b.setAttribute('role', 'switch');
     b.setAttribute('aria-checked', String(ai.on));
     b.disabled = !data.control;
     return b;
   });
-  return [row(el('h3', '', 'AIs'), small(data.control ? 'Same as on your computer' : 'Change these on your computer')), div('ais', ...rows)];
+  return [row(el('h3', '', 'AIs'), small(data.control ? 'Same as on your computer' : 'Change these on your computer')), div(rows.length % 4 === 1 && rows.length > 4 || rows.length === 6 ? 'ais three' : 'ais', ...rows)];
 }
 // Another computer in the same app. The main one looks for it and asks it. You compare the number on both screens, and allow
 // it over there.
@@ -339,12 +343,24 @@ function accountPicker() {
   };
   return select;
 }
-function accountSettings() {
+// arranging: after a tap on the pencil. Only then are there arrows, and a choice how to sort.
+function accountSettings(arranging) {
+  arranging = arranging === true;
   const rows = accountRows();
   const providers = data.accountProviders || [...new Set(rows.map(a => a.ai))];
   showSheet('Accounts');
   const dialog = sheet, at = place;
   dialog.classList.add('account-settings');
+  const close = dialog.querySelector('.spread > .round'), corner = div('line');
+  close.replaceWith(corner);
+  corner.append(arranging ? button('Done', () => accountSettings(), 'second compact') : iconButton('edit', 'Change the order', () => accountSettings(true)), close);
+  // The same list again, where it was.
+  const again = () => {
+    const top = dialog.scrollTop;
+    accountSettings(true);
+    sheet.classList.add('still');
+    sheet.scrollTop = top;
+  };
   async function changeAccount(body, back = accountSettings) {
     const controls = [...dialog.querySelectorAll('button,select,input')].filter(n => n.getAttribute('aria-label') !== 'Close' && !n.disabled);
     for (const control of controls) control.disabled = true;
@@ -360,7 +376,7 @@ function accountSettings() {
     } catch (e) { if (sheet === dialog) failure(e); }
     finally { for (const control of controls) control.disabled = false; }
   }
-  const set = (key, value) => changeAccount({ do: 'setting', key, value });
+  const set = (key, value) => changeAccount({ do: 'setting', key, value }, arranging ? again : accountSettings);
   const sort = named(el('select', '', ...displaySorts.map(([id, text]) => option(id, text, data.accountSort))), 'Sort accounts');
   sort.onchange = () => set('accountSort', sort.value);
   function movement(order, id, key, name, rest = []) {
@@ -375,9 +391,9 @@ function accountSettings() {
       return move;
     });
   }
+  const movable = (a, siblings) => siblings.filter(o => Boolean(o.signedOut) === Boolean(a.signedOut) &&
+    Boolean(o.pinned) === Boolean(a.pinned) && Boolean(o.preferred) === Boolean(a.preferred)).map(o => o.id);
   function details(a, siblings) {
-    const movable = siblings.filter(o => Boolean(o.signedOut) === Boolean(a.signedOut) &&
-      Boolean(o.pinned) === Boolean(a.pinned) && Boolean(o.preferred) === Boolean(a.preferred));
     const field = named(Object.assign(el('input'), { value: a.label, maxLength: 30, placeholder: 'Account name' }), 'Account name');
     const pin = rows.filter(o => o.pinned && o.id !== a.id).map(o => o.id);
     dialog.replaceChildren(div('stack', row(el('h2', '', a.name), iconButton('close', 'Close', dismiss)), link('All accounts', accountSettings),
@@ -386,8 +402,7 @@ function accountSettings() {
         set('accountDefaults', [...rows.filter(o => o.preferred && o.ai !== a.ai).map(o => o.id), a.id]), 'second'), { disabled: a.preferred }),
         button(a.pinned ? 'Unpin' : 'Pin', () => set('accountPins', a.pinned ? pin : [...pin, a.id]), 'second')),
       button(a.on ? 'Hide account' : 'Show account', () => changeAccount({ do: 'visible', id: a.id, on: !a.on }), 'second'),
-      data.terminal?.available && (a.canStart || !a.first) && button('Sign in', () => newTerminal(a.id, true), 'second'),
-      data.accountSort === 'custom' && movable.length > 1 && div('line', ...movement(movable.map(o => o.id), a.id, 'accountOrder', a.name, rows.map(o => o.id)))));
+      data.terminal?.available && (a.canStart || !a.first) && button('Sign in', () => newTerminal(a.id, true), 'second')));
   }
   function add() {
     const ai = named(el('select', '', ...data.addAccounts.map(id => option(id, providerNames[id]))), 'Provider');
@@ -395,13 +410,18 @@ function accountSettings() {
     dialog.replaceChildren(div('stack', row(el('h2', '', 'Add account'), iconButton('close', 'Close', dismiss)), link('All accounts', accountSettings),
       ai, name, button('Add and sign in', () => changeAccount({ do: 'add', ai: ai.value, name: name.value }, result => newTerminal(result.id, true)), 'primary')));
   }
-  dialog.append(sort, ...providers.map(ai => {
-    const siblings = rows.filter(a => a.ai === ai);
-    return div('block', row(el('h3', '', providerNames[ai] || ai), div('line', ...movement(providers, ai, 'providerOrder', providerNames[ai] || ai))),
-      siblings.length > 0 && grouped(siblings.map(a => button(div('row', badge(a.id), label(a.name,
-        [a.signedOut && 'Signed out', !a.on && 'Hidden', a.preferred && 'Default', a.pinned && 'Pinned'].filter(Boolean).join(' · ')), chev()),
-      () => details(a, siblings), 'row'))));
-  }), ...(data.addAccounts?.length ? [button('Add account', add, 'primary')] : []));
+  const several = providers.some(ai => rows.filter(a => a.ai === ai).length > 1), custom = data.accountSort === 'custom';
+  dialog.append(...[arranging && several && sort, arranging && several && !custom && text('Choose Custom order to move the accounts of one AI.'), ...providers.map(ai => {
+    const siblings = rows.filter(a => a.ai === ai), name = providerNames[ai] || ai;
+    const line = a => [badge(a.id), label(a.name, [a.signedOut && 'Signed out', !a.on && 'Hidden',
+      siblings.length > 1 && a.preferred && 'Default', a.pinned && 'Pinned'].filter(Boolean).join(' · '))];
+    return div('block', row(el('h3', '', name), arranging ? div('line', ...movement(providers, ai, 'providerOrder', name)) : ''),
+      siblings.length > 0 && grouped(siblings.map(a => {
+        if (!arranging) return button(div('row', ...line(a), chev()), () => details(a, siblings), 'row');
+        const order = movable(a, siblings);
+        return div('row', ...line(a), custom && order.length > 1 && div('line', ...movement(order, a.id, 'accountOrder', a.name, rows.map(o => o.id))));
+      })));
+  }), !arranging && data.addAccounts?.length > 0 && button('Add account', add, 'primary')].filter(Boolean));
 }
 
 function settings() {

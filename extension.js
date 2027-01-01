@@ -13,7 +13,7 @@ const notices = require('./notifications.js');
 const accounts = require('./accounts.js');
 const { aiOf, nameOf } = accounts;
 const { command: chatCommand, codexPrograms, codexTerminals, openInWindow, writeDraft, resume, compact, ancestors, findLog, login, newChat, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
-const { WIN, findBin, socketOf, callOf, idle, launch, notifyCommand } = require('./platform.js');
+const { WIN, findBin, socketOf, callOf, idle, launch, notifyCommand, programsSoon } = require('./platform.js');
 const { KEPT } = require('./search.js');
 const net = require('net');
 const { setCompact, fileOf: compactFile, variable, VARIABLE } = require('./compact.js');
@@ -24,6 +24,7 @@ const alertArt = Object.entries({ info: 'working', success: 'celebrating', warni
 const backup = require('./backup.js');
 const sync = require('./sync.js');
 const openChats = require('./reopen.js');
+const shared = require('./shared-terminals.js');
 
 const APP = vscode.env.appName === 'QuotaBoo'; // in a window of its own, see app/
 const REFRESH_MS = 60e3;
@@ -413,6 +414,9 @@ function activate(context) {
   let closedChats = null; // for the page: { here, windows }
   const lineage = new Map(); // of each chat's program. It never changes, and asking for it is slow on Windows
   const chatsOf = new WeakMap(); // terminal -> the keys of the chats in it
+  const mux = shared.terminals({ projects: [] });
+  const reopening = new Set();
+  let detached = new Map(); // chat key -> running shared pane with no viewer
   const windowNow = () => {
     const { workspaceFile, workspaceFolders } = vscode.workspace;
     return { app: vscode.env.appName, workspace: workspaceFile?.scheme === 'file' ? workspaceFile.fsPath : null, folders: (workspaceFolders || []).map(f => f.uri.fsPath).sort() };
@@ -479,6 +483,21 @@ function activate(context) {
   async function lookAtChats() {
     const terminals = await terminalsByPid();
     const { sessions } = data;
+    // A failed check must not disable recovery of ordinary terminals. Shared panes are
+    // checked again by restore() before we attach or launch anything.
+    const panes = sessions.length ? await mux.list().catch(() => null) : [];
+    const viewers = new Map(), waiting = new Map();
+    let processes;
+    // The shell in VS Code runs a client, while the AI is a child of a separate server.
+    // Resolve the clients once per session, even if it has several panes.
+    async function shows(pane) {
+      if (!viewers.has(pane.session)) {
+        const clients = await mux.viewers(pane).catch(() => []);
+        if (clients.length && process.platform !== 'linux') processes ||= await programsSoon();
+        viewers.set(pane.session, clients.flatMap(pid => ancestors(pid, processes)));
+      }
+      return viewers.get(pane.session);
+    }
     for (const pid of lineage.keys()) if (!sessions.some(s => (s.pid || s.host) === pid)) lineage.delete(pid);
     const inWindow = pid => fs.existsSync(path.join(WINDOWS, `${pid}.sock`));
     const here = [];
@@ -487,21 +506,31 @@ function activate(context) {
       const program = s.pid || s.host;
       if (program && !lineage.has(program)) lineage.set(program, ancestors(program));
       const from = lineage.get(program) || [];
-      // An extension starts its programs itself, and a terminal's come from another part of VS Code.
-      const panel = from.includes(process.pid);
-      const pids = s.pid || panel || from.some(inWindow) ? from : aiOf(s.tool) === 'codex' ? codexTerminals(s.path, s.id) : [];
+      const key = openChats.keyOf(s);
+      // A shared shell started by this extension can also have our PID among its ancestors on Windows.
+      const direct = s.pid || from.includes(process.pid) || from.some(inWindow);
+      const codex = !direct && aiOf(s.tool) === 'codex' && codexPrograms(s.path, s.id);
+      const pids = direct ? from : codex ? codex.pids.flatMap(pid => ancestors(pid)) : [];
+      let pane;
+      if (!codex || codex.sure) pane = panes?.find(p => pids.includes(p.pid) || p.pids?.includes(s.pid));
+      if (!s.pid && !direct) pane ||= panes?.find(p => p.chat === key && p.program === aiOf(s.tool));
+      const panel = !pane && from.includes(process.pid);
+      const showing = pane ? await shows(pane) : pids;
+      if (!panes) waiting.set(key, null);
+      if (pane && !showing.length) waiting.set(key, pane.id);
       // Codex can keep a chat in its background program after the terminal is gone. That one isn't open.
-      if (pids.length || aiOf(s.tool) !== 'codex') open.add(openChats.keyOf(s));
-      const t = pids.map(p => terminals.get(p)).find(Boolean);
+      if (pane || pids.length || aiOf(s.tool) !== 'codex') open.add(key);
+      const t = showing.map(p => terminals.get(p)).find(Boolean);
       if (!s.path) continue;
       if (!t) {
         if (panel && PANELS[aiOf(s.tool)] && findLog(s.tool, s.id)) here.push({ ...s, panel });
         continue;
       }
       if (!chatsOf.has(t)) chatsOf.set(t, new Set());
-      chatsOf.get(t).add(openChats.keyOf(s));
-      if (findLog(s.tool, s.id)) here.push(s); // without a message there is nothing to come back to
+      chatsOf.get(t).add(key);
+      if (findLog(s.tool, s.id)) here.push(pane ? { ...s, pane: pane.id } : s); // without a message there is nothing to come back to
     }
+    detached = waiting;
     return { here, open };
   }
 
@@ -524,7 +553,7 @@ function activate(context) {
     if (first) { mine = openChats.keep(windowNow); mine.takeOver(); restored = new Set(vscode.window.terminals); }
     for (const c of mine.closed()) if (hasTab(c)) open.add(openChats.keyOf(c));
     for (const c of mine.chats()) if (c.panel && !open.has(openChats.keyOf(c)) && hasTab(c)) here.push(c);
-    mine.saw(here, open, when);
+    mine.saw(here, open, when, detached);
     listClosed(open);
     if (first) offerChats();
   }
@@ -533,7 +562,7 @@ function activate(context) {
   function listClosed(open = new Set()) {
     const row = c => ({ id: c.id, tool: c.tool, name: c.name, folder: path.basename(c.path || ''), at: c.at, problem: cantOpen(c) });
     const now = windowNow();
-    const windows = openChats.others().map(w => ({ ...w, chats: w.chats.filter(c => !open.has(openChats.keyOf(c))) })).filter(w => w.chats.length).map(w => {
+    const windows = openChats.others().map(w => ({ ...w, chats: w.chats.filter(c => !openChats.alreadyOpen(c, open, detached)) })).filter(w => w.chats.length).map(w => {
       const place = w.workspace || (w.folders.length === 1 ? w.folders[0] : null);
       return { key: w.file, at: w.at, name: place ? path.basename(place, '.code-workspace') : 'No project', place: w.app === now.app && !openChats.same(w, now) && place && fs.existsSync(place) ? place : null, chats: w.chats.map(row) };
     });
@@ -588,11 +617,16 @@ function activate(context) {
     const later = wanted.filter(c => only && c !== only && c.tool === 'antigravity' && panelOf(c));
     const order = [...wanted.filter(c => c !== only && !later.includes(c)), ...(only ? [only] : [])]; // it can take long to start
     const [moved, other] = [new Set(), new Set()];
+    const attached = new Map();
     for (const c of order) {
+      if (!mine || closing) break;
       const { bin } = data.tools[c.tool] || {};
       const extension = panelOf(c);
-      const problem = bin || extension ? cantOpen(c)?.toLowerCase() : `${nameOf(c.tool)} was not found on this computer`;
+      const problem = cantOpen(c)?.toLowerCase();
       if (problem) { failed.push(problem); continue; }
+      const key = openChats.keyOf(c);
+      if (reopening.has(key) || !mine.closed().some(x => openChats.keyOf(x) === key)) continue;
+      reopening.add(key);
       try {
         if (extension) {
           await within(20e3, showInPanel(c, extension)); // one that wants you to sign in first may not answer
@@ -600,14 +634,34 @@ function activate(context) {
           opened++;
           continue;
         }
-        const line = resume({ tool: c.tool, bin, id: c.id });
-        const t = tabs.get(c) || terminal(hidden() ? nameOf(c.tool) : tabName(c), c.path, line, opened > 0);
-        if (tabs.has(c)) { restored.delete(t); if (!opened) t.show(); t.sendText(line); }
-        chatsOf.set(t, new Set([openChats.keyOf(c)]));
+        const command = () => {
+          if (!bin) throw new Error(`${nameOf(c.tool)} was not found on this computer`);
+          return resume({ tool: c.tool, bin, id: c.id, shared: Boolean(c.pane) });
+        };
+        let pane;
+        if (c.pane) {
+          const check = () => {
+            if (closing || !mine?.closed().some(x => openChats.keyOf(x) === key)) throw new Error('The chat is no longer waiting to reopen.');
+          };
+          pane = await mux.restore(c.pane, c.path, key, command, check);
+          if (!pane || closing || !mine) continue;
+        }
+        let t = pane && attached.get(pane.session);
+        if (!t) {
+          const line = pane ? mux.attach(pane.session) : command();
+          t = tabs.get(c);
+          if (t && (!restored.has(t) || t.exitStatus || t.state?.isInteractedWith || !idle([await t.processId]).length)) t = null;
+          if (t) { restored.delete(t); if (!opened) t.show(); t.sendText(line); }
+          else t = terminal(hidden() ? nameOf(c.tool) : tabName(c), c.path, line, opened > 0);
+          if (pane) attached.set(pane.session, t);
+          chatsOf.set(t, new Set());
+        }
+        chatsOf.get(t).add(key);
         if (c.panel) (panelAccount(aiOf(c.tool)) === c.tool ? moved : other).add(nameOf(c.tool));
-        mine.opening(c);
+        mine.opening(pane ? { ...c, pane: pane.id } : c);
         opened++;
       } catch (e) { failed.push(e.message); }
+      finally { reopening.delete(key); }
     }
     listClosed();
     const notes = [
@@ -634,7 +688,8 @@ function activate(context) {
     if (isPrivate()) { vscode.window.showInformationMessage('Turn off Privacy to choose chats.'); return; }
     await noting;
     const windows = mine ? openChats.others() : [];
-    const all = mine ? [...mine.closed(), ...windows.flatMap(w => w.chats)].filter((c, i, list) => !cantOpen(c) && !data.sessions.some(s => openChats.keyOf(s) === openChats.keyOf(c)) && list.findIndex(x => openChats.keyOf(x) === openChats.keyOf(c)) === i) : [];
+    const open = new Set(data?.sessions.map(openChats.keyOf));
+    const all = mine ? [...mine.closed(), ...windows.flatMap(w => w.chats)].filter((c, i, list) => !cantOpen(c) && !openChats.alreadyOpen(c, open, detached) && list.findIndex(x => openChats.keyOf(x) === openChats.keyOf(c)) === i) : [];
     if (!all.length) { vscode.window.showInformationMessage(!data ? 'QuotaBoo is still reading your chats.' : data.settings.reopen === 'off' ? 'Reopening chats is off. Turn it on in Settings.' : 'No closed chats from the last 7 days.'); return; }
     const chosen = await chooseChats(all);
     if (!chosen.length || !mine) return;
@@ -1023,7 +1078,7 @@ function activate(context) {
     saveConfig(() => {});
   }
   async function openSharedTerminal() {
-    const bin = require('./shared-terminals.js').findTmux();
+    const bin = shared.findTmux();
     if (!bin) return vscode.window.showWarningMessage(WIN ? 'Shared terminals need a program that comes with the QuotaBoo desktop app. Open that app once, or run: winget install marlocarlo.psmux' : 'Shared terminals need tmux. Install it first.');
     if (isPrivate()) return vscode.window.showWarningMessage('Turn off Privacy mode to share a terminal.');
     const editor = vscode.window.activeTextEditor?.document?.uri;
@@ -1031,7 +1086,7 @@ function activate(context) {
     if (!folder) return;
     const yes = await vscode.window.showWarningMessage('Open a shared terminal?', { modal: true,
       detail: 'Phones that you allow everything can read this terminal and run commands in it as you. Closing its window leaves it running.' }, 'Open');
-    if (yes === 'Open' && !isPrivate()) terminal('Shared with your phone', folder, require('./shared-terminals.js').command(bin));
+    if (yes === 'Open' && !isPrivate()) terminal('Shared with your phone', folder, shared.command(bin));
   }
 
   async function openNew(key) {
@@ -1091,8 +1146,8 @@ function activate(context) {
     const from = programsOf(s);
     const codex = aiOf(s.tool) === 'codex' && !s.pid && !from.includes(process.pid) && codexPrograms(s.path, s.id);
     const pids = codex ? codex.pids.flatMap(p => ancestors(p)) : from;
-    const shared = await require('./shared-terminals.js').terminals({ projects: [] }).seenIn(pids).catch(() => null);
-    return { pids: [...pids, ...(shared?.viewers || []).flatMap(p => ancestors(p))], sure: codex ? codex.sure : true, session: shared?.session };
+    const place = await mux.seenIn(pids).catch(() => null);
+    return { pids: [...pids, ...(place?.viewers || []).flatMap(p => ancestors(p))], sure: codex ? codex.sure : true, session: place?.session };
   }
   async function jump(s) {
     try {
@@ -1108,7 +1163,7 @@ function activate(context) {
       if (where) { vscode.window.showInformationMessage(where === true ? 'This chat is open in another VS Code window.' : `This chat is open in the VS Code window "${where}".`); return; }
       const folder = [s.path, s.at].find(f => f && fs.existsSync(f));
       // A shared terminal goes on when no window shows it. Any terminal can show it again.
-      if (session) { terminal(tabName(s), folder || os.homedir(), require('./shared-terminals.js').attach(findBin('tmux'), session)); return; }
+      if (session) { terminal(tabName(s), folder || os.homedir(), mux.attach(session)); return; }
       if (folder && await vscode.window.showInformationMessage(APP ? 'This chat can\'t be shown from here. Open its project?' : 'No matching terminal. Open the project in VS Code?', 'Open project') === 'Open project')
         await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder), { forceNewWindow: true });
       else if (!folder) vscode.window.showInformationMessage('No matching terminal or folder found.');
@@ -1192,10 +1247,10 @@ function activate(context) {
     }
     // A phone carries on with the chat that ran in this terminal. Now it shows the shared one, so the chat is here too.
     if (r.attach !== undefined) {
-      const bin = terminal && /^\d+$/.test(r.attach) && findBin('tmux');
+      const bin = terminal && /^\d+$/.test(r.attach) && shared.findTmux();
       const shell = bin && await terminal.processId;
       for (let i = 0; bin && i < 10; i++) {
-        if (idle([shell]).length) { terminal.sendText(require('./shared-terminals.js').attach(bin, r.attach)); return 'opened'; }
+        if (idle([shell]).length) { terminal.sendText(shared.attach(bin, r.attach)); return 'opened'; }
         await new Promise(ok => setTimeout(ok, 100));
       }
       return 'no';

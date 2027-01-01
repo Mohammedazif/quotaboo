@@ -68,7 +68,7 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 | Open Dashboard | Opens the full view |
 | Refresh | Reads the latest numbers |
 | Open Desktop Monitor | Opens the small window |
-| Open Shared Terminal | Opens a terminal that your phone can use too, on Linux and macOS. See [Phone access](#phone-access) |
+| Open Shared Terminal | Opens a terminal that your phone can use too, using tmux on Linux and macOS or psmux on Windows. See [Phone access](#phone-access) |
 | Toggle Privacy Mode | Hides or shows names, for example before you share your screen |
 | Continue a Chat in Another Tool or Model | Starts a new chat from notes |
 | Search Old Chats | Finds saved chats |
@@ -174,11 +174,12 @@ Making the notes uses no tokens; the new chat uses some to read them. The notes 
 
 ## Reopen chats after VS Code closes
 
-When VS Code closes or crashes, or the computer shuts down, the AIs in its terminals and side panels end too. Their chats are saved, and QuotaBoo remembers which were open.
+QuotaBoo remembers which chats were open in your VS Code terminals and side panels when the window closed, crashed or the computer shut down.
 
 The next time you open the project, it asks: *3 chats were open when this window closed.*
 
 - **Reopen all** or **Choose…** opens the full chats, each in its own folder. A chat goes back into its old terminal tab if VS Code restored it and it's empty.
+- **Shared terminals** reconnect to the same running chat. If the computer restarted and the pane is gone, QuotaBoo resumes the saved chat in a new shared terminal. This works for chats seen in VS Code on QuotaBoo’s own tmux or psmux server (`-L quotaboo`). On Windows, open the desktop app once to set up psmux.
 - **Not now** keeps them in the **Sessions** tab for 7 days. Chats from other projects are listed there too.
 - Nothing is sent to the AI. If a reply was cut off, type `continue`.
 
@@ -487,7 +488,7 @@ Everything is in `~/.local/share/quotaboo`:
 | `timeline/` | Which chat was continued where. Up to 200, for 90 days |
 | `salt.json` | A random number that makes the mark below |
 | `backups.json` | When and where backups were made, never the password |
-| `open-chats/` | Ids, names and folders of the chats in each VS Code window, to reopen them. For 7 days, no messages |
+| `open-chats/` | Chat IDs, names, folders and shared pane IDs for each VS Code window. For 7 days, no messages |
 | `programs/` | Which program each Codex, Antigravity or Grok 2 chat runs in, from the add-on. Ids, program numbers and times, removed after the program has ended |
 | `checkpoints/` | Recent messages of your chats, for recovery. Up to 50 chats, for 7 days. Off by default |
 | `notifications/` | Your last 100 alerts, for 30 days |

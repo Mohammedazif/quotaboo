@@ -101,6 +101,9 @@ test('windows: a phone\'s terminal works with the real psmux', { skip: missing, 
   });
   await t.test('where it can be seen', async () => {
     assert.deepEqual(await terminal.seenIn([b.pid]), { session: b.session, viewers: [] });
+    const same = await terminal.restore(b.id, dir, CHAT, () => assert.fail('the AI is still there'), noCheck);
+    assert.equal(same.id, b.id);
+    assert.match(terminal.attach(same.session), /^& '.*psmux\.exe' -L quotaboo attach-session -t '/i);
   });
   await t.test('several lines are one message', async () => {
     await terminal.input({ id: b.id, program: 'claude', text: 'one\ntwo "three" ä', submit: true }, noCheck);
@@ -111,5 +114,12 @@ test('windows: a phone\'s terminal works with the real psmux', { skip: missing, 
     await terminal.close({ id: b.id, program: (await terminal.list()).find(p => p.id === b.id).program }, noCheck);
     await until('its end', a, async () => !(await terminal.list()).some(p => p.id === b.id));
     assert.ok((await terminal.list()).some(p => p.id === a.id));
+  });
+  await t.test('resume in a new PowerShell when the saved session is gone', async () => {
+    const fresh = await terminal.restore(b.id, dir, CHAT, () => 'Write-Output (40+2)', noCheck);
+    mine.push(fresh);
+    assert.notEqual(fresh.id, b.id);
+    await says('the new shell', fresh, /^42\s*$/m);
+    assert.equal((await terminal.list()).find(p => p.id === fresh.id).chat, CHAT);
   });
 });

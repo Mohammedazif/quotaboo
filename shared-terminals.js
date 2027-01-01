@@ -156,13 +156,15 @@ function terminals({ projects, execute = run, bin, system = process.platform, re
       throw problem('The shared terminals can\'t be read now.');
     }
   }
-  // Where one of these programs can be seen, when it runs in a shared terminal: its session, and the programs that show it.
-  async function seenIn(pids) {
-    const pane = (await list()).find(p => pids.includes(p.pid));
-    if (!pane) return null;
+  async function viewers(pane) {
     // psmux only tells the one that was used last.
     const out = await tmux(win ? ['display-message', '-p', '-t', pane.target, '#{client_pid}'] : ['list-clients', '-t', '$' + pane.session, '-F', '#{client_pid}']);
-    return { session: pane.session, viewers: out.split('\n').map(Number).filter(Boolean) };
+    return out.split('\n').map(Number).filter(p => Number.isInteger(p) && p > 0);
+  }
+  // Where one of these programs can be seen, when it runs in a shared terminal: its session, and the programs that show it.
+  async function seenIn(pids) {
+    const pane = (await list()).find(p => pids.includes(p.pid) || p.pids?.some(pid => pids.includes(pid)));
+    return pane ? { session: pane.session, viewers: await viewers(pane) } : null;
   }
   async function select(id) {
     const pane = (await list()).find(p => p.id === id);
@@ -323,6 +325,21 @@ function terminals({ projects, execute = run, bin, system = process.platform, re
     await tmux(['send-keys', '-t', pane.target, 'Enter']);
   }
   const end = pane => tmux(['kill-pane', '-t', pane.target]);
+  // Session numbers are reused after reboot. Only attach to a live pane with the saved identity.
+  // A resume command always goes to a brand new shell, never to an existing pane.
+  async function restore(id, folder, chat, resume, check) {
+    if (!program()) throw problem(`Install ${nameOf(system)} on the computer first.`);
+    const existing = (await list()).find(p => p.id === id);
+    if (existing) {
+      if ((await viewers(existing)).length) return null; // already back
+      return existing;
+    }
+    const line = resume();
+    const pane = await open(folder, check);
+    try { check(); await start(pane, line, chat); }
+    catch (e) { await end(pane).catch(() => {}); throw e; }
+    return pane;
+  }
   async function close({ id, program }, check) {
     const pane = await select(id);
     if (pane.program !== program) throw problem('Another program runs there now. Look at the screen before you close it.');
@@ -330,7 +347,8 @@ function terminals({ projects, execute = run, bin, system = process.platform, re
     await end(pane);
     return {};
   }
-  return { get available() { return Boolean(program()); }, name: nameOf(system), list, seenIn, screen, scroll, input, create, open, start, end, close };
+  return { get available() { return Boolean(program()); }, name: nameOf(system), list, viewers, seenIn, screen, scroll, input, create, open, start, end, close,
+    restore, attach: session => attach(program(), session, system) };
 }
 
 module.exports = { terminals, run, command, attach, findTmux, bringPsmux, PSMUX };

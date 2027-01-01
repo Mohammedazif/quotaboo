@@ -120,6 +120,27 @@ test('reopen: a chat you closed yourself leaves the list, one that ended with it
   assert.deepStrictEqual(names(r.at), []);
 });
 
+test('reopen: only the saved shared pane is offered again when its viewer is gone', () => {
+  const r = load('detached'), now = Date.now();
+  const a = { ...A, pane: 'pane-a' }, b = { ...B, pane: 'pane-b' };
+  const first = r.keep(() => shop);
+  first.saw([a, b, C], open(A, B, C), now);
+  first.saw([], open(A, B, C), now + SEC, new Map([[key(a), 'pane-a'], [key(b), 'different'], [key(C), 'pane-c']]));
+  first.leave(); // the final reading was after the client detached
+  const next = r.keep(() => shop);
+  next.takeOver();
+  next.saw([], open(a), now + 2 * SEC, new Map([[key(a), null]])); // a failed reading
+  assert.deepStrictEqual(next.closed().map(c => c.pane), ['pane-a']);
+  next.asked();
+  next.saw([], open(a), now + 3 * SEC, new Map([[key(a), 'pane-a']]));
+  assert.equal(next.closed()[0].asked, true);
+  next.saw([a], open(a), now + 4 * SEC, new Map()); // reattached manually
+  assert.equal(next.closed().length, 0);
+  next.ended(open(a));
+  next.leave();
+  assert.deepStrictEqual(r.others(), []);
+});
+
 test('reopen: a chat that is opened again counts as open, and comes back when it never started', () => {
   const r = load('again');
   crashed(r.at, `${gonePid}-00000001.json`, [A, B, C]);

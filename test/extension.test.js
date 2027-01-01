@@ -690,8 +690,9 @@ test('jump: of several Codex terminals in one folder, the one that has the chat'
   }
 });
 
-test('jump: a chat in a shared terminal is where tmux shows it, and can be shown again', { skip: !linux || !require('../platform.js').findBin('tmux') }, async () => {
-  const { dir, project } = home('shared');
+const needsTmux = { skip: !linux || !require('../platform.js').findBin('tmux') };
+async function withSharedChat(name, run) {
+  const { dir, project } = home(name);
   Object.assign(process.env, envOf(dir), { TERM: 'xterm' }); // with a tmux server of its own
   const tmux = (...args) => new Promise((ok, no) => execFile('tmux', ['-L', 'quotaboo', '-f', '/dev/null', ...args], (e, out) => (e ? no(e) : ok(out.trim()))));
   let viewer;
@@ -702,22 +703,27 @@ test('jump: a chat in a shared terminal is where tmux shows it, and can be shown
     viewer = Number(await new Promise(ok => shell.stdout.once('data', ok)));
     const viewers = async n => { for (let i = 0; i < 200; i++) { if ((await tmux('list-clients')).split('\n').filter(Boolean).length === n) return; await new Promise(ok => setTimeout(ok, 20)); } assert.fail(`not ${n} viewers`); };
     await viewers(1);
+    await run({ dir, project, tmux, viewer, detach: async () => { process.kill(viewer); viewer = null; await viewers(0); } });
+  } finally {
+    await tmux('kill-server').catch(() => {});
+    if (viewer) try { process.kill(viewer); } catch { /* ended */ }
+  }
+}
+
+test('jump: a chat in a shared terminal is where tmux shows it, and can be shown again', needsTmux, async () => {
+  await withSharedChat('shared', async ({ dir, project, viewer, detach }) => {
     const w = start(dir, { terminals: [1, viewer] });
     const page = await w.open();
     page.send({ jump: ID });
     await until(() => w.terminals[1].shown, 'the terminal that shows it');
     assert.deepStrictEqual([w.terminals.length, w.terminals[0].shown, w.asked], [2, 0, []]);
-    process.kill(viewer);
-    await viewers(0);
+    await detach();
     w.terminals.length = 0;
     page.send({ jump: ID });
     await until(() => w.terminals[0]?.sent.length, 'a terminal that shows it again');
     assert.deepStrictEqual([w.terminals[0].name, w.terminals[0].cwd, w.asked], ['Claude: Zebra checkout', project, []]);
     assert.match(w.terminals[0].sent[0], /tmux'? -L quotaboo attach-session -t '\$0'$/);
-  } finally {
-    await tmux('kill-server').catch(() => {});
-    if (viewer) try { process.kill(viewer); } catch { /* ended */ }
-  }
+  });
 });
 
 test('recovery: a saved point opens for review and becomes a new chat, also when its log is gone', async () => {
@@ -908,6 +914,43 @@ async function closedWindow(name, more) {
   return h;
 }
 const questions = w => w.asked.filter(a => /open when this window closed/.test(a.text));
+
+test('reopen: reconnect a detached chat, then resume in a new shared pane after the tmux server restarts', needsTmux, async () => {
+  await withSharedChat('reopen-shared', async ({ dir, project, viewer, detach, tmux }) => {
+    const options = { folders: [project], choose: (kind, text, items) => items.find(i => i === 'Reopen') };
+    const saved = () => listsIn(dir).flatMap(r => r.chats).find(c => c.id === ID)?.pane;
+    start(dir, { ...options, terminals: [viewer] });
+    const original = await until(saved, 'the shared chat, by the viewer of its pane');
+    await stop();
+    const reload = start(dir, { ...options, terminals: [viewer] });
+    await reload.open();
+    await moment();
+    assert.equal(questions(reload).length, 0); // VS Code already reconnected
+    assert.strictEqual(saved(), original);
+    await stop();
+    await detach();
+    const next = start(dir, options);
+    await until(() => next.terminals[0]?.sent.length, 'the attachment');
+    assert.match(next.terminals[0].sent[0], /attach-session -t '\$0'$/);
+    assert.equal(await tmux('list-panes', '-a', '-F', '#{pane_current_command}'), 'sleep');
+    assert.strictEqual(saved(), original);
+    await stop();
+    closesWith(dir);
+    await tmux('kill-server');
+    // Session zero now belongs to somebody else. Never paste a command into it.
+    await tmux('new-session', '-d', '-c', project, 'exec sleep 60');
+    put(`${dir}/data/config.json`, JSON.stringify({ setupDone: true, reopen: 'always' }));
+    const boot = start(dir, options);
+    await until(() => boot.terminals[0]?.sent.length, 'a new shared session');
+    assert.equal(questions(boot).length, 0);
+    assert.match(boot.terminals[0].sent[0], /attach-session -t '\$1'$/);
+    assert.notStrictEqual(saved(), original);
+    assert.equal(await tmux('display-message', '-p', '-t', '$1', '#{@quotaboo-chat}'), 'claude:' + ID);
+    const screen = (await tmux('capture-pane', '-t', '$1', '-p')).replace(/\n/g, '');
+    assert.ok(screen.includes(`--resume '${ID}'`), screen);
+    assert.equal(await tmux('capture-pane', '-t', '$0', '-p'), '');
+  });
+});
 
 test('reopen: the next window offers the chat, and opens it in full in its own folder', async () => {
   const { dir, project } = await closedWindow('reopen');

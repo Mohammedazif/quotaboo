@@ -68,9 +68,7 @@ async function continueHere({ s, open, bin, terminal, check, patience = 8000, as
   const program = bin || findBin(s.tool === 'antigravity' ? 'agy' : accounts.aiOf(s.tool));
   if (!program) throw problem('This AI was not found on the computer.');
   let line;
-  try { line = resume({ tool: s.tool, bin: program, id: s.id, copy: how === 'copy' }); } catch (e) { throw problem(e.message); }
-  // In a shared terminal, leave previous replies in tmux history for native phone scrolling.
-  if (['codex', 'grok'].includes(accounts.aiOf(s.tool))) line += ' --no-alt-screen';
+  try { line = resume({ tool: s.tool, bin: program, id: s.id, copy: how === 'copy', shared: true }); } catch (e) { throw problem(e.message); }
   // First the new terminal, so nothing has ended if that fails.
   const pane = await terminal.open([s.path, os.homedir()].find(f => f && fs.existsSync(f)), check);
   let left;

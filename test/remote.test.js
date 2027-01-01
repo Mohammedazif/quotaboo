@@ -245,6 +245,39 @@ test('real tmux can create, read and type in an isolated server', { skip: !linux
 const winLine = ({ server = 50, session = '0', pane = 1, pid = 700, chat = '', program = 'pwsh', folder = 'C:\\work\\my project' }) =>
   [server, '@1', '%' + pane, pid, '/dev/pty1', chat, program, folder, session].join('|') + '\r\n';
 
+test('windows: reconnect with psmux, skip an attached session and resume only in a fresh PowerShell after a restart', async () => {
+  const bin = "C:\\Program Files\\QuotaBoo\\psmux.exe", folder = 'C:\\work\\my project';
+  const chat = 'claude:' + logId, line = `& 'C:\\bin\\claude.cmd' --resume '${logId}'`;
+  let server = 50, viewer = 0;
+  const calls = [], terminal = terminals({ bin, projects: [], system: 'win32', read: async () => new Map(),
+    execute: async (program, args, input) => {
+      assert.equal(program, bin);
+      assert.deepEqual(args.slice(0, 2), ['-L', 'quotaboo']);
+      calls.push([args[2], args.slice(3), input]);
+      switch (args[2]) {
+        case 'list-panes': return winLine({ server, session: "Sam's PC", program: 'claude' });
+        case 'display-message': return viewer + '\r\n';
+        case 'new-session': return winLine({ server: 99, pid: 800, session: '1' });
+        case 'capture-pane': return 'PS ' + folder + '> ';
+        default: return '';
+      }
+    } });
+  const [old] = await terminal.list();
+  const reconnect = () => terminal.restore(old.id, folder, chat, () => assert.fail('a live session needs no command'), noCheck);
+  assert.equal(terminal.attach((await reconnect()).session), `& '${bin}' -L quotaboo attach-session -t 'Sam''s PC'`);
+  viewer = 123;
+  assert.equal(await reconnect(), null);
+  assert.ok(calls.every(([cmd]) => ['list-panes', 'display-message'].includes(cmd)));
+  server++; // the same session name and pane number now mean another session
+  const fresh = await terminal.restore(old.id, folder, chat, () => line, noCheck);
+  assert.equal(terminal.attach(fresh.session), `& '${bin}' -L quotaboo attach-session -t '1'`);
+  assert.equal(calls.find(([cmd]) => cmd === 'new-session')[1].at(-1), folder);
+  assert.equal(calls.find(([cmd]) => cmd === 'load-buffer')[2], line);
+  assert.equal(calls.find(([cmd]) => cmd === 'set-option')[1].at(-1), chat);
+  for (const [cmd, args] of calls.filter(([cmd]) => ['set-option', 'load-buffer', 'paste-buffer', 'send-keys'].includes(cmd)))
+    assert.equal(args[args.indexOf('-t') + 1], '1:@1.%1', cmd);
+});
+
 test('windows: terminals of several psmux servers have the same numbers and stay apart', async () => {
   const calls = [];
   const out = winLine({}) + winLine({ server: 51, session: 'my work', pid: 800, folder: 'D:\\' }) + 'psmux: something else\r\n';

@@ -398,7 +398,7 @@ async function compact({ pid, busy }) {
 
 // The command that opens an old chat again.
 // copy: carry on in a copy, which is what the tools offer for a chat from another account.
-function resume({ tool, bin, id, copy }) {
+function resume({ tool, bin, id, copy, shared }) {
   if (!/^[\w-]{8,}$/.test(id)) throw new Error('This chat can\'t be opened from here.');
   if (tool === 'antigravity') {
     // The app, the extension and the command line each keep their own chats.
@@ -406,7 +406,9 @@ function resume({ tool, bin, id, copy }) {
     return [withSize(callOf(bin)), ...(c && c.root !== 'antigravity-cli' ? [`--app_data_dir=${c.root}`] : []), '--resume', quote(id)].join(' ');
   }
   const codex = aiOf(tool) === 'codex';
-  return [inAccount(tool, callOf(bin)), ...(codex ? [copy ? 'fork' : 'resume'] : ['--resume']), quote(id), ...(copy && !codex ? ['--fork-session'] : [])].join(' ');
+  // Keep previous replies in shared terminal history for phone scrolling.
+  const inline = shared && (codex || aiOf(tool) === 'grok');
+  return [inAccount(tool, callOf(bin)), ...(codex ? [copy ? 'fork' : 'resume'] : ['--resume']), quote(id), ...(copy && !codex ? ['--fork-session'] : []), ...(inline ? ['--no-alt-screen'] : [])].join(' ');
 }
 
 // A new, empty chat.

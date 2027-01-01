@@ -1,6 +1,6 @@
 'use strict';
 // The chats in the terminals and side panels of a VS Code window, so they can be opened again after it closed. The chats themselves stay in
-// each AI's own files; here are only their ids, names and folders.
+// each AI's own files; here are only their ids, names, folders and, for shared chats, the identity of the pane.
 // Every window has a file of its own, and only that window writes to it. Once the window is gone, the next one with the same
 // folders takes the file over. A lock beside it makes sure that only one does.
 const fs = require('fs');
@@ -30,7 +30,15 @@ function read(file) {
 const isGone = r => Boolean(r.left) || !stillRuns(r);
 const same = (r, w) => r.app === w.app && r.workspace === w.workspace && JSON.stringify(r.folders) === JSON.stringify(w.folders);
 // panel: it was in a side panel or an editor tab, not in a terminal.
-const plain = ({ id, tool, name, path: folder, panel, at, asked }) => ({ id, tool, name, path: folder, panel: Boolean(panel), at, asked: Boolean(asked) });
+const plain = ({ id, tool, name, path: folder, panel, pane, at, asked }) => ({ id, tool, name, path: folder, panel: Boolean(panel), pane, at, asked: Boolean(asked) });
+// Closing VS Code detaches its viewer. The AI in that exact pane can still be running.
+function alreadyOpen(c, open, detached) {
+  const key = keyOf(c);
+  if (!open.has(key)) return false;
+  if (!c.pane) return true;
+  const pane = detached?.get(key);
+  return pane !== null && pane !== c.pane; // null means the server was unreadable. Keep the saved entry.
+}
 // One list without doubles, the newest first. Each chat counts from when it was closed.
 function merge(...lists) {
   const all = new Map();
@@ -103,21 +111,21 @@ function keep(where) {
     take,
     takeOver() { const w = where(); take(others().filter(r => same(r, w)).map(r => r.file)); },
     // list: the chats in this window. open: the keys of all chats that are open anywhere. when: of the reading.
-    saw(list, open, when) {
+    saw(list, open, when, detached) {
       if (left || when <= at) return;
       at = when;
       const here = new Set(list.map(keyOf));
       const pids = new Set(list.map(c => c.pid).filter(Boolean)); // the same program with another chat, as after /clear
-      const missing = chats.filter(c => !here.has(keyOf(c)) && !open.has(keyOf(c)) && !(c.pid && pids.has(c.pid))).map(c => ({ ...c, missing: c.missing || at }));
+      const missing = chats.filter(c => !here.has(keyOf(c)) && !alreadyOpen(c, open, detached) && !(c.pid && pids.has(c.pid))).map(c => ({ ...c, missing: c.missing || at }));
       const over = missing.filter(c => at - c.missing >= SURE);
-      closed = merge(closed.filter(c => !open.has(keyOf(c))), over.filter(c => c.opening).map(c => ({ ...c, at: c.opening, asked: true }))); // it never started, so it isn't lost
-      chats = [...list.map(({ id, tool, name, path: folder, panel, pid }) => ({ id, tool, name, path: folder, panel, pid })), ...missing.filter(c => !over.includes(c))];
+      closed = merge(closed.filter(c => !alreadyOpen(c, open, detached)), over.filter(c => c.opening).map(c => ({ ...c, at: c.opening, asked: true }))); // it never started, so it isn't lost
+      chats = [...list.map(({ id, tool, name, path: folder, panel, pid, pane }) => ({ id, tool, name, path: folder, panel, pid, pane })), ...missing.filter(c => !over.includes(c))];
       save();
     },
     opening(c) {
       const now = Date.now();
       closed = closed.filter(x => keyOf(x) !== keyOf(c));
-      chats = [...chats.filter(x => keyOf(x) !== keyOf(c)), { id: c.id, tool: c.tool, name: c.name, path: c.path, panel: c.panel, missing: now, opening: now }];
+      chats = [...chats.filter(x => keyOf(x) !== keyOf(c)), { id: c.id, tool: c.tool, name: c.name, path: c.path, panel: c.panel, pane: c.pane, missing: now, opening: now }];
       save();
     },
     ended(keys) { if (!left && chats.some(c => keys.has(keyOf(c)))) { chats = chats.filter(c => !keys.has(keyOf(c))); save(); } },
@@ -130,4 +138,4 @@ function keep(where) {
 // Turned off: what other windows left goes too.
 function forgetAll() { for (const r of others()) remove(path.join(DIR, r.file)); }
 
-module.exports = { keep, others, same, keyOf, forgetAll, DIR, START };
+module.exports = { keep, others, same, keyOf, alreadyOpen, forgetAll, DIR, START };

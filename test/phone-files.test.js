@@ -50,7 +50,31 @@ test('reject hidden paths, links outside the project, traversal, devices and ove
   assert.equal((await open(folder)).entries.length, 100);
   assert.equal((await open(folder, { offset: 100 })).entries.length, 1);
   fs.truncateSync(path.join(folder, '0.txt'), 6 * 1024 * 1024);
-  await assert.rejects(open(path.join(folder, '0.txt')), /5 MB/);
+  await assert.rejects(open(path.join(folder, '0.txt')), /5 MB/); // in one answer, for an older phone page
+  fs.truncateSync(path.join(folder, '0.txt'), 100 * 1024 * 1024 + 1);
+  await assert.rejects(open(path.join(folder, '0.txt'), { from: 0 }), /100 MB/);
+});
+
+test('a larger file comes in parts that fit one answer, and all of them are of the same file', async () => {
+  const big = path.join(project, 'big.bin'), all = require('node:crypto').randomBytes(5 * 1024 * 1024 + 7);
+  put(big, all);
+  const parts = [];
+  let stamp, size;
+  do {
+    const from = parts.reduce((n, p) => n + p.length, 0);
+    const r = await open(big, { from, stamp });
+    assert.ok(r.bytes.length < 4e6);
+    parts.push(Buffer.from(r.bytes, 'base64'));
+    ({ stamp, size } = r);
+  } while (parts.reduce((n, p) => n + p.length, 0) < size);
+  assert.deepEqual([parts.length, size, Buffer.concat(parts).equals(all)], [3, all.length, true]);
+  for (const from of [-1, 1.5, '0', null]) await assert.rejects(open(big, { from, stamp }), { public: true });
+  for (const wrong of [{ from: 7 }, { from: 7, stamp: 'other' }, { from: size, stamp }]) await assert.rejects(open(big, wrong), /changed/);
+  fs.appendFileSync(big, 'x');
+  await assert.rejects(open(big, { from: 7, stamp }), /changed/);
+  put(big, '');
+  assert.deepEqual((({ bytes, size }) => [bytes, size])(await open(big, { from: 0 })), ['', 0]);
+  fs.rmSync(big);
 });
 
 test('a revoked phone receives no preview and privacy blocks directory listings', async () => {

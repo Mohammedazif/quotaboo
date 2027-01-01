@@ -1623,41 +1623,82 @@ function openFiles(start = '') {
   const home = () => load('');
   const back = parent => div('spread', button(div('line', icon('back', 16), 'Back'), () => load(parent), 'link'),
     parent && link('All folders', home));
-  function preview(r) {
-    const raw = atob(r.bytes);
-    const bytes = new Uint8Array(raw.length);
+  const shown = request => sheet === dialog && version === request && place === at && data?.control && data.files;
+  const refused = e => [401, 403, 423].includes(e.status);
+  const sized = n => (n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + ' MB');
+  const decoded = s => {
+    const raw = atob(s), bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return bytes;
+  };
+  // A file comes in parts, as one answer can't be large. Up to 10 MB they follow by themselves, and a larger file waits for a tap.
+  function preview(r) {
+    const request = version, first = decoded(r.bytes);
+    const whole = r.size ?? first.length; // an older QuotaBoo on another computer sends all of a small file at once
+    const parts = [new Blob([first])]; // blobs, which the phone doesn't have to keep in memory
+    let got = first.length;
     const ext = r.name.split('.').pop().toLowerCase();
     const image = /^(png|jpe?g|gif|webp|avif|heic|heif|bmp)$/.test(ext);
     const type = image ? 'image/' + (ext === 'jpg' ? 'jpeg' : ext) : 'application/octet-stream';
-    const file = new File([bytes], r.name, { type });
-    url = URL.createObjectURL(file);
-    const save = Object.assign(el('a', 'primary', 'Download'), { href: url, download: r.name });
+    const actions = div('line file-actions'), view = div('stack');
     const help = text('Download this file to open it in another app.');
-    const share = Boolean(navigator.canShare?.({ files: [file] })) && button('Share', async () => {
-      try { await navigator.share({ files: [file] }); }
-      catch (e) { if (e.name !== 'AbortError') body.append(text('Use Download to save a copy.')); }
-    }, 'second');
-    let view = help;
-    if (image) {
-      view = Object.assign(el('img', 'file-picture'), { alt: r.name, onerror: () => view.replaceWith(help), src: url });
-    } else if (!bytes.includes(0) && ext !== 'pdf') {
-      try {
-        const part = bytes.subarray(0, 128 * 1024);
-        const clipped = bytes.length > part.length;
-        const content = new TextDecoder('utf-8', { fatal: true }).decode(part, { stream: clipped });
-        view = div('stack', el('pre', 'file-text', content || 'Empty file'), clipped && text('Showing the first 128 KB.'));
-      } catch { /* keep the download option for other formats */ }
+    function complete() {
+      const file = new File(parts, r.name, { type });
+      url = URL.createObjectURL(file);
+      const share = Boolean(navigator.canShare?.({ files: [file] })) && button('Share', async () => {
+        try { await navigator.share({ files: [file] }); }
+        catch (e) { if (e.name !== 'AbortError') body.append(text('Use Download to save a copy.')); }
+      }, 'second');
+      actions.replaceChildren(...[Object.assign(el('a', 'primary', 'Download'), { href: url, download: r.name }), share].filter(Boolean));
+      if (image) view.replaceChildren(Object.assign(el('img', 'file-picture'), { alt: r.name, onerror: () => view.replaceChildren(help), src: url }));
     }
-    body.replaceChildren(back(r.parent), el('h3', '', r.name), small(r.path), div('line file-actions', save, share), view);
+    const more = button('Get file · ' + sized(whole), async () => {
+      more.disabled = true;
+      let tries = 0;
+      while (got < whole) {
+        more.textContent = 'Getting file… ' + Math.floor(got / whole * 100) + '%';
+        try {
+          const next = decoded((await api('files', { path: r.path, from: got, stamp: r.stamp }, at)).bytes);
+          if (!shown(request)) return;
+          if (!next.length) throw Error('Empty part');
+          parts.push(new Blob([next]));
+          got += next.length;
+          tries = 0;
+        } catch (e) {
+          if (!shown(request)) return;
+          if (refused(e)) { dismiss(); return failure(e); }
+          if (e.status) { actions.replaceChildren(text(e.message)); return; } // it changed, or is gone
+          if (!tries++) { await new Promise(done => setTimeout(done, 1000)); if (shown(request)) continue; return; }
+          more.disabled = false; // what arrived is kept
+          more.textContent = 'Connection lost. Continue';
+          return;
+        }
+      }
+      complete();
+    }, 'primary');
+    actions.append(more);
+    if (image) view.append(text(whole > 1e7 ? 'The picture shows when all of it is here.' : 'Opening…'));
+    else {
+      view.append(help);
+      if (!first.includes(0) && ext !== 'pdf') {
+        try {
+          const part = first.subarray(0, 128 * 1024), clipped = whole > part.length;
+          const content = new TextDecoder('utf-8', { fatal: true }).decode(part, { stream: clipped });
+          view.replaceChildren(...[el('pre', 'file-text', content || 'Empty file'), clipped && text('Showing the first 128 KB.')].filter(Boolean));
+        } catch { /* keep the download option for other formats */ }
+      }
+    }
+    body.replaceChildren(back(r.parent), el('h3', '', r.name), small(r.path + ' · ' + sized(whole)), actions, view);
+    if (got >= whole) complete();
+    else if (whole <= 1e7) more.click();
   }
   async function load(path, offset = 0) {
     const request = ++version;
-    const current = () => sheet === dialog && version === request && place === at && data?.control && data.files;
+    const current = () => shown(request);
     release();
     if (!offset) { body.replaceChildren(text('Opening…')); dialog.scrollTop = 0; }
     try {
-      const r = await api('files', { path, id, offset }, at);
+      const r = await api('files', { path, id, offset, from: 0 }, at);
       if (!current()) return;
       if (!r.entries) return preview(r);
       if (!offset) {
@@ -1666,7 +1707,7 @@ function openFiles(start = '') {
         field.setAttribute('autocorrect', 'off');
         const form = el('form', '', field, Object.assign(button('Open', null, 'primary compact'), { type: 'submit' }));
         form.onsubmit = e => { e.preventDefault(); field.blur(); load(field.value.trim()); };
-        body.replaceChildren(...[r.path && back(r.parent), form, small(r.path || 'Choose a folder on this computer. Files up to 5 MB.')].filter(Boolean));
+        body.replaceChildren(...[r.path && back(r.parent), form, small(r.path || 'Choose a folder on this computer. Files up to 100 MB.')].filter(Boolean));
       }
       const rows = r.entries.map(entry => button(div('row', icon(entry.directory ? 'folder' : 'read', 20),
         div('grow', el('b', '', entry.name), !r.path && el('small', 'cut', entry.path)), chev()), () => load(entry.path), 'row file-row'));
@@ -1677,7 +1718,7 @@ function openFiles(start = '') {
       }
     } catch (e) {
       if (!current()) return;
-      if ([401, 403, 423].includes(e.status)) { dismiss(); return failure(e); }
+      if (refused(e)) { dismiss(); return failure(e); }
       body.replaceChildren(text(e.status ? e.message : 'Couldn’t open this file. Try again.'), path ? link('All folders', home) : link('Try again', home));
     }
   }

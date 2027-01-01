@@ -48,7 +48,7 @@ function dashboard(d, settings = {}) {
       ...usage(t), cached: t.d30?.cached || 0,
       limits: (t.limits || []).map(l => ({
         ...pick(l, ['label', 'name', 'percent', 'resetsAt', 'resetLabel', 'expired', 'idle', 'level']),
-        forecast: l.forecast?.text, budget: l.budget?.text,
+        forecast: l.forecast?.text, budget: l.budget && `Used today ${l.budget.used}% · Budget ${l.budget.budget}%`,
       })),
       daily: (t.daily || []).map(u => ({ date: u.date, tokens: tokens(u) })),
       models: Object.entries(t.models || {}).map(([name, u]) => ({ name, tokens: tokens(u) })).sort((a, b) => b.tokens - a.tokens),

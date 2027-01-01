@@ -41,6 +41,8 @@ test('remote view has usage and reset percentages, no raw metadata or chat ident
   const view = await remote.state(false);
   assert.equal(view.tools[0].today, 29);
   assert.equal(view.tools[0].limits[0].percent, 14);
+  const weekly = { budget: { used: 2, budget: 1, over: true } };
+  assert.equal(dashboard({ ...reading, tools: { claude: { limits: [weekly] } } }).tools[0].limits[0].budget, 'Used today 2% · Budget 1%');
   assert.equal(view.sessions[0].name, 'New chat');
   assert.equal(view.terminal, undefined);
   assert.equal(view.sessions[0].id, undefined);

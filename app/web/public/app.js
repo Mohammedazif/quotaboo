@@ -871,7 +871,8 @@ function limits(id) {
   const tools = id ? data.tools.filter(t => t.id === id) : data.tools;
   const cards = tools.map(t => {
     const lines = t.limits.map(l => div('window', row(l.name || l.label, el('b', '', left(l) === null ? '—' : left(l) + '% left')),
-      left(l) !== null && meter(left(l)), text([reset(l), l.forecast, l.budget].filter(Boolean).join(' · '))));
+      left(l) !== null && meter(left(l)), text([reset(l), l.forecast].filter(Boolean).join(' · ')),
+      l.budget && text(l.budget)));
     return div('panel limit ' + t.id.split('-')[0], div('line', badge(t.id), label(t.name, [t.plan, t.planEndsLabel && 'Ends ' + t.planEndsLabel].filter(Boolean).join(' · '))),
       ...(t.signedOut ? [text('Signed out')] : t.sameAs ? [text('Shares limits with ' + tool(t.sameAs))] : lines.length ? lines : [text('Not known now')]),
       row('Tokens today', num(t.today)), !!t.reserve && row('Reserve', t.reserve + '%'), t.room && text(t.room), t.limitsAt && text('Updated ' + age(t.limitsAt)));

@@ -103,7 +103,7 @@ function create(host) {
     MarkdownString: class { constructor(value = '') { this.value = value; } appendMarkdown(t) { this.value += t; return this; } },
     TabInputWebview: class {},
     window: {
-      activeTextEditor: undefined, terminals: [],
+      activeTextEditor: undefined, terminals: [], activeTerminal: null, onDidChangeActiveTerminal: () => gone, onDidChangeWindowState: () => gone,
       state: { get focused() { return host.focused(); } },
       tabGroups: { all: [], close: async () => true, onDidChangeTabs: () => gone },
       showInformationMessage: message('info'), showWarningMessage: message('warning'), showErrorMessage: message('error'),

@@ -207,6 +207,67 @@ test('alerts: a Linux notification only acts on a recent local entry and a butto
   assert.equal(w.terminals[0].shown, 1);
   put(dir + '/bin/notify-send', '#!/bin/sh\nexit 1\n');
   assert.equal(await send('three'), 'no'); // normal notification fallback
+  // One that waits for a click is taken back when a newer one is about the same chat. A question isn't, unless it was answered.
+  const waiting = group => `${dir}/waiting-${group}`, ended = group => `${dir}/ended-${group}`;
+  const left = () => require('../notifications.js').open().map(e => e.kind).sort();
+  const wait = async (group, kind) => {
+    put(dir + '/bin/notify-send', `#!/bin/sh\ntrap 'echo > "${ended(group)}"; exit 0' INT\necho > "${waiting(group)}"\nwhile :; do sleep 0.05; done\n`);
+    add(group, kind, { chat: 'other' });
+    assert.equal(await send(group), 'opened');
+    await until(() => fs.existsSync(waiting(group)), group);
+  };
+  await wait('four', 'done');
+  await wait('five', 'done');
+  await until(() => fs.existsSync(ended('four')), 'the older one to go');
+  assert.ok(!fs.existsSync(ended('five')));
+  await until(() => left().length === 1, 'one left');
+  await wait('six', 'limit');
+  await until(() => fs.existsSync(ended('five')), 'the next to go');
+  assert.deepEqual(left(), ['limit']);
+  const notices = require('../notifications.js');
+  notices.takeBack(notices.open());
+  await until(() => fs.existsSync(ended('six')), 'the last one');
+});
+
+test('alerts: which notifications are over', () => {
+  const { over, tagOf } = require('../notifications.js');
+  const now = Date.now(), MIN = 60e3, e = (kind, min, chat = 'a') => ({ kind, at: now - min * MIN, tool: 'claude', chat });
+  const gone = (list, session, read = now) => over(list, session ? [{ id: 'a', tool: 'claude', last: 0, ...session }] : [], read, now).map(x => list.indexOf(x));
+  assert.deepEqual(gone([e('done', 5), e('done', 2), e('done', 3, 'b')]), [0]); // one for each chat
+  assert.deepEqual(gone([e('limit', 61, undefined), e('limit', 59, undefined)]), [0]); // an hour
+  assert.deepEqual(gone([e('done', 5)], { last: now - 4 * MIN }), [0]); // used again
+  assert.deepEqual(gone([e('done', 5)], { busy: true }), [0]);
+  assert.deepEqual(gone([e('done', 5)], { last: now - 5 * MIN + 2000 }), []); // its own last lines
+  assert.deepEqual(gone([e('done', 5)], { busy: true }, now - 6 * MIN), []); // that reading is older
+  assert.deepEqual(gone([e('longChat', 5)], { busy: true }), []); // it comes while the chat works
+  assert.deepEqual(gone([e('input', 300), e('done', 2)], { waiting: now }), []); // still waiting for you, however long
+  assert.deepEqual(gone([e('input', 30)], { waiting: false }), [0]); // answered
+  assert.deepEqual(gone([e('input', 30), e('input', 2)], { waiting: now }), [0]);
+  const tags = [e('done', 1), e('limit', 1), e('input', 1), e('done', 1, 'b'), { kind: 'limit', tool: 'claude' }].map(tagOf);
+  assert.ok(tags[0] === tags[1] && new Set(tags).size === 4 && tags[4] === undefined && /^[a-f0-9]{16}$/.test(tags[0]));
+});
+
+test('alerts: on Windows each chat has one, and an answered question is taken back', { skip: linux ? false : 'needs a stand-in for PowerShell' }, async () => {
+  const dir = path.join(root, 'windows-tray');
+  put(`${dir}/system.js`, `Object.defineProperty(process, 'platform', { value: 'win32' });`);
+  put(`${dir}/bin/powershell.exe`, `#!/bin/sh\necho "tag=$QUOTABOO_TAG hours=$QUOTABOO_HOURS away=$QUOTABOO_TAGS" >> '${dir}/calls'\n`);
+  fs.chmodSync(`${dir}/bin/powershell.exe`, 0o755);
+  const code = `const p = require(${JSON.stringify(path.join(SOURCE, 'platform.js'))}), n = require(${JSON.stringify(path.join(SOURCE, 'notifications.js'))});
+    const tell = (title, kind, chat) => new Promise(r => p.notify(title, 'b', { meta: { kind, tool: 'codex', chat } }, r));
+    (async () => {
+      await tell('1', 'done', 'x'); await tell('2', 'done', 'x'); await tell('3', 'input', 'x'); await tell('4', 'limit');
+      const list = n.open(), t = Date.now() + 1000;
+      console.log(JSON.stringify([list.map(e => e.kind).sort(), n.tagOf({ tool: 'codex', chat: 'x', kind: 'input' })]));
+      n.takeBack(n.over(list, [{ id: 'x', tool: 'codex', last: 0, waiting: false }], t, t));
+      console.log(JSON.stringify(n.open().map(e => e.kind)));
+    })();`;
+  const { QUOTABOO_SILENT, ...env } = process.env;
+  const out = require('child_process').execFileSync(process.execPath, ['-r', `${dir}/system.js`, '-e', code], { encoding: 'utf8', timeout: 20e3, env: { ...env, QUOTABOO_DATA_DIR: `${dir}/data`, HOME: dir, PATH: `${dir}/bin:/usr/bin:/bin` } });
+  const [[kinds, question], left] = out.trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual([kinds, left], [['done', 'input'], []]); // the question was newer than the finished reply
+  const calls = fs.readFileSync(`${dir}/calls`, 'utf8').trim().split('\n').map(l => Object.fromEntries(l.split(' ').map(x => x.split('='))));
+  assert.deepEqual(calls.map(c => c.hours), ['1', '1', '', '1', '']);
+  assert.ok(calls[0].tag && calls[0].tag === calls[1].tag && calls[2].tag === question && calls[3].tag === '' && calls[4].away.split(',').sort().join() === [question, calls[0].tag].sort().join());
 });
 
 test('dashboard: a page asked for before the window is ready still opens', async () => {

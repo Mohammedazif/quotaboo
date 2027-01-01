@@ -13,7 +13,7 @@ const notices = require('./notifications.js');
 const accounts = require('./accounts.js');
 const { aiOf, nameOf } = accounts;
 const { command: chatCommand, codexPrograms, codexTerminals, openInWindow, writeDraft, resume, compact, ancestors, findLog, login, newChat, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
-const { WIN, findBin, socketOf, callOf, idle, launch, notifyCommand, programsOnlyFor, programsSoon, runsOnly } = require('./platform.js');
+const { WIN, findBin, socketOf, callOf, idle, launch, notifyCommand, programsOnlyFor, programsSoon, runsOnly, startOf } = require('./platform.js');
 const { KEPT } = require('./search.js');
 const net = require('net');
 const { setCompact, fileOf: compactFile, variable, VARIABLE } = require('./compact.js');
@@ -156,7 +156,7 @@ function activate(context) {
         updateStatus();
         publish();
         resolve();
-        if (data && !error) afterRefresh();
+        if (data && !error) { afterRefresh(); tidyTray(); }
         if (data && !data.storage && !measured) { measured = true; refresh(false, true); }
         outdated();
       });
@@ -1187,6 +1187,7 @@ function activate(context) {
     return { pids: [...pids, ...(place?.viewers || []).flatMap(p => ancestors(p))], sure: codex ? codex.sure : true, session: place?.session };
   }
   async function jump(s) {
+    tidyTray(s);
     try {
       const { pids, sure, session } = await placesOf(s);
       // Codex writes the chat's name on its tab, so that can still tell which of several it is.
@@ -1223,6 +1224,24 @@ function activate(context) {
     catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${e.message}`); }
   }
 
+  // Takes back notifications that are over. seen: { tool, id } of a chat that you just looked at.
+  function tidyTray(seen) {
+    const list = notices.open();
+    if (!list.length) return;
+    const past = notices.over(list, data?.sessions, Date.parse(data?.generatedAt) || 0);
+    notices.takeBack(list.filter(e => past.includes(e) || (seen && e.kind !== 'input' && e.chat === seen.id && e.tool === seen.tool)));
+  }
+  // You turned to a terminal: a notification about the chat in it has done its job.
+  async function lookedAt() {
+    const t = vscode.window.state.focused && vscode.window.activeTerminal;
+    if (!t || !data) return;
+    for (const e of notices.open()) {
+      const s = e.chat && e.kind !== 'input' && data.sessions.find(isChat(e.chat, e.tool));
+      if (!s) continue;
+      const { pids, sure } = await placesOf(s);
+      if (sure && await terminalOf(pids) === t) tidyTray(s);
+    }
+  }
   // Only accept a reference to a recent local alert. Text and actions never come from the socket.
   function desktopAlert(group) {
     if (process.platform !== 'linux' || !group || process.env.QUOTABOO_SILENT) return 'no';
@@ -1255,11 +1274,15 @@ function activate(context) {
     // its ordinary notification and retry path. Never hold the collector for a click.
     return new Promise(resolve => {
       const pending = setTimeout(() => resolve('opened'), 250);
-      execFile(file, args, (error, out) => {
+      const child = execFile(file, args, (error, out) => {
         clearTimeout(pending);
         resolve(error ? 'no' : 'opened');
         if (!error && out.trim()) clicked(out).catch(() => {});
       });
+      const start = child.pid && startOf(child.pid);
+      if (!start) return;
+      notices.showing({ pid: child.pid, start, at: Date.now(), tool, chat, kind });
+      tidyTray();
     });
   }
 
@@ -1605,6 +1628,8 @@ function activate(context) {
     listen(),
     ...(APP ? [] : [vscode.window.onDidCloseTerminal(t => { if (mine && t.exitStatus?.reason === vscode.TerminalExitReason.User) mine.ended(chatsOf.get(t) || new Set()); }),
       { dispose: () => { closing = true; mine?.leave(); } },
+      vscode.window.onDidChangeActiveTerminal(() => { lookedAt().catch(() => {}); }),
+      vscode.window.onDidChangeWindowState(s => { if (s.focused) lookedAt().catch(() => {}); }),
       vscode.commands.registerCommand('quotaboo.reopenChats', pickClosed)]),
     vscode.commands.registerCommand('quotaboo.desktop', desktop),
     vscode.commands.registerCommand('quotaboo.sharedTerminal', openSharedTerminal),

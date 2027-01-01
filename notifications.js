@@ -78,4 +78,55 @@ function record(title, body, id = title + '\n' + body, meta = {}) {
   } catch { /* delivery can still work */ }
   return { ...event, failed() { try { fs.renameSync(file, path.join(folder, event.at + failed)); } catch { /* the history was cleared */ } } };
 }
-module.exports = { quiet, history, record, since, grouped, present };
+
+// ---- Notifications that are on your desktop now, so that any window can take back those nobody needs any more. Their entries
+// under Alerts stay. On Linux each has a program that waits for a click on its button. On Windows each has a tag.
+const shown = path.join(dir, 'shown');
+const LONGEST = 3600e3, SETTLES = 15e3; // the log of a finished reply can still grow for a moment
+const fileOf = e => path.join(shown, `${e.tag || e.pid}.json`);
+const drop = e => fs.rmSync(fileOf(e), { force: true });
+// What a notification about a chat is known by on Windows, where a new one takes the place of one with the same tag.
+// A question has its own, so that nothing else replaces it.
+const tagOf = e => (e.chat ? createHash('sha256').update([e.tool, e.chat, e.kind === 'input'].join('\n')).digest('hex').slice(0, 16) : undefined);
+// e: { pid, start } or { tag }, with at, tool, chat and kind
+function showing(e) {
+  try { fs.mkdirSync(shown, { recursive: true, mode: 0o700 }); fs.writeFileSync(fileOf(e), JSON.stringify(e), { mode: 0o600 }); } catch { /* then it waits for a click */ }
+}
+function open(now = Date.now()) {
+  const { alive } = require('./platform.js');
+  let names = [];
+  try { names = fs.readdirSync(shown).filter(n => /^[a-f0-9]+\.json$/.test(n)); } catch { /* none yet */ }
+  return names.flatMap(n => {
+    let e;
+    try { e = JSON.parse(fs.readFileSync(path.join(shown, n), 'utf8')); } catch { return []; } // being written
+    // Windows takes them away by itself: after an hour, and a question after three days.
+    if (e.tag ? now - e.at < (e.kind === 'input' ? 72 * LONGEST : LONGEST) : e.start && alive(e.pid, e.start)) return [e];
+    drop(e);
+    return [];
+  });
+}
+// Which of them are over. A question stays until it is answered. Any other goes when a newer one is about the same chat, when a
+// finished chat was used again, or after an hour. read: when the sessions were read, as an older reading knows nothing about it.
+function over(list, sessions = [], read = 0, now = Date.now()) {
+  return list.filter(e => {
+    const s = e.chat && sessions.find(o => o.id === e.chat && o.tool === e.tool);
+    const newer = list.filter(o => e.chat && o.chat === e.chat && o.tool === e.tool && o.at > e.at);
+    if (e.kind === 'input' && s?.waiting) return newer.some(o => o.kind === 'input');
+    if (e.kind === 'input' && s && read > e.at) return true;
+    if (e.kind === 'done' && s && read > e.at + SETTLES && (s.busy || s.last > e.at + SETTLES)) return true;
+    return now - e.at > LONGEST || newer.length > 0;
+  });
+}
+function takeBack(list) {
+  const { removeCommand } = require('./platform.js');
+  const tags = list.flatMap(e => e.tag || []);
+  for (const e of list) {
+    // Asked to stop like this, notify-send takes its notification away first.
+    if (!e.tag) try { process.kill(e.pid, 'SIGINT'); } catch { /* it just ended */ }
+    drop(e);
+  }
+  if (!tags.length) return;
+  const [file, args, more] = removeCommand(tags);
+  require('child_process').execFile(file, args, { windowsHide: true, timeout: 20e3, env: { ...process.env, ...more } }, () => {});
+}
+module.exports = { quiet, history, record, since, grouped, present, tagOf, showing, open, over, takeBack };

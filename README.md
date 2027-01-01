@@ -143,6 +143,8 @@ In **Alerts**, each message has a priority label and a matching Buddy expression
 
 VS Code, the desktop app or the widget must be running. Reply alerts also need the [add-ons](#add-ons), and so do input alerts, except for Antigravity.
 
+On Linux and Windows, notifications don't pile up: a chat has one at a time, and it goes when you use that chat again, or after an hour. A question stays until you answer it.
+
 The **Alerts** tab lists the last 100 alerts from the last 30 days. You can also snooze alerts there, or set quiet hours. Muted alerts only go to the list and aren't shown later. The same start and end hour mutes the whole day.
 
 ## Use fewer tokens
@@ -512,6 +514,7 @@ Everything is in `~/.local/share/quotaboo`:
 | `programs/` | Which program each Codex, Antigravity or Grok 2 chat runs in, from the add-on. Ids, program numbers and times, removed after the program has ended |
 | `checkpoints/` | Recent messages of your chats, for recovery. Up to 50 chats, for 7 days. Off by default |
 | `notifications/` | Your last 100 alerts, for 30 days |
+| `shown/` | Which notifications are on your desktop now, to take old ones away. Linux and Windows |
 | `kept/` | Notes from Claude chats about to expire. Off by default |
 | `imported/` | Notes from imported chats |
 

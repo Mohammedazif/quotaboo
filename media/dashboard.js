@@ -595,7 +595,7 @@ function settingsPage(data) {
         el('button', { onclick: () => vscode.postMessage('addFolderLimit') }, 'Add folder limit')),
       group('Show', ...Object.values(tools).filter(t => t.installed).map(t => check(`show${t.own}`, t.name)),
         line('Limits in the status bar', select('Limits in the status bar', s.barLimits, [['both', '5-hour and weekly'], ['5h', '5-hour only'], ['wk', 'Weekly only']], v => save('barLimits', v))),
-        hint('Applies to the dashboard, status bar and popup. Alerts stay on.')),
+        hint('Applies to the dashboard, status bar and popup. Alerts stay on, but an AI that is off is never suggested.')),
       group('Accounts', ...accountLines(data, { line, hint, select })),
       group('Appearance', line('Popup size', select('Popup size', s.popup, [['normal', 'Normal'], ['compact', 'Compact']], v => save('popup', v))),
         hint('Compact shows only limits and warnings.'),

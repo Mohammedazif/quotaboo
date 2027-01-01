@@ -282,7 +282,7 @@ Each account has its own card, limits, alerts, budget, folder limits and tokens.
 - **Side panels** in VS Code use the usual account. For another one, open a chat in a terminal.
 - **Antigravity** can only stay signed in to one account.
 
-QuotaBoo never switches accounts for you, and doesn't suggest another account of the same AI when one runs out. OpenAI's terms forbid getting around its limits.
+QuotaBoo never switches accounts for you, and doesn't suggest another account of the same AI when one runs out. OpenAI's terms forbid getting around its limits. It also never suggests an AI that is off under **Settings > Show**, or one you haven't used for 30 days.
 
 ## Several computers
 

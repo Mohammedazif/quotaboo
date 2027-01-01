@@ -135,14 +135,15 @@ function planFit(weeks, name, free) {
 }
 
 // When a tool is nearly used up and another has room: where the work could go. Never to another account of the same AI,
-// because accounts are for keeping things apart, and the AIs don't allow using them to get around a limit.
-function switchTo(tools, id, urgentAt) {
+// because accounts are for keeping things apart, and the AIs don't allow using them to get around a limit. Nor to one that
+// you have switched off in the settings or don't use: Antigravity reports its limits as soon as it is installed.
+function switchTo(tools, id, urgentAt, settings = {}) {
   const live = t => t.limits.filter(l => l.short && !l.expired);
   const full = live(tools[id]).filter(l => l.percent >= urgentAt).sort((a, b) => b.resetsAt - a.resetsAt)[0];
   if (!full) return null;
   // The one that lasts longest. Where that isn't known yet, a paid plan counts as two hours and a free one as half an hour.
   const hours = t => (t.lasts ? t.lasts.hours : t.free ? 0.5 : 2);
-  const best = Object.entries(tools).filter(([k, t]) => aiOf(k) !== aiOf(id) && t.bin && live(t).length && !(t.service && t.service.down) && roomIn(t) >= 20 && roomIn(t) > (t.reserve || 0) && hours(t) >= 0.5)
+  const best = Object.entries(tools).filter(([k, t]) => aiOf(k) !== aiOf(id) && t.bin && !t.dormant && settings[`show${t.own}`] !== false && live(t).length && !(t.service && t.service.down) && roomIn(t) >= 20 && roomIn(t) > (t.reserve || 0) && hours(t) >= 0.5)
     .sort(([, a], [, b]) => hours(b) - hours(a) || roomIn(b) - roomIn(a)).map(([k, t]) => ({ to: k, name: t.name, left: roomIn(t), lasts: t.lasts ? t.lasts.text : null }))[0];
   return best ? { from: id, limit: { '5h': '5h limit', wk: 'week', mo: 'month' }[full.short] || 'limit', percent: Math.round(full.percent), resetsAt: full.resetsAt, ...best } : null;
 }

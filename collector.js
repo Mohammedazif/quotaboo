@@ -882,7 +882,7 @@ function alertLimit(id, t, l, h, tools, batch) {
   const level = dueAlert(l.percent);
   if (!level || !settings.limits) return;
   const reset = t.extras.find(x => x.expiresAt);
-  const other = level === settings.urgentAt && settings.switch ? insights.switchTo(tools, id, settings.urgentAt) : null;
+  const other = level === settings.urgentAt && settings.switch ? insights.switchTo(tools, id, settings.urgentAt, settings) : null;
   const slug = l.label.toLowerCase().replace(/[^a-z0-9]+/g, '-');
   const left = Math.max(0, 100 - Math.round(l.percent));
   const urgent = level === settings.urgentAt;
@@ -1095,6 +1095,7 @@ function aged(r, now = Date.now()) {
     }
     t.lasts = insights.staying(t, now);
   }
+  if (r.move && (!settings.switch || settings[`show${r.tools[r.move.to]?.own}`] === false)) r.move = null;
   if (now - Date.parse(r.generatedAt) > ACTIVE_MS) {
     r.move = null;
     r.party = null;
@@ -1681,7 +1682,7 @@ async function collect({ force = false, showProgress = false } = {}) {
     if (t.fit && t.fit.fit !== 'good' && settings.planCheck) notifyOnce(`plan-${id}-${dayOf(now).slice(0, 7)}`, 'Monthly plan check', t.fit.text, { kind: 'plan', severity: 'info', tool: id });
   }
   // Offered only for chats in use, so a limit reached hours ago doesn't come up again.
-  const move = !settings.switch ? null : Object.keys(tools).map(id => insights.switchTo(tools, id, settings.urgentAt)).find(Boolean) || null;
+  const move = !settings.switch ? null : Object.keys(tools).map(id => insights.switchTo(tools, id, settings.urgentAt, settings)).find(Boolean) || null;
   if (move) Object.assign(move, { key: `switch-${move.from}-${move.resetsAt}`, chats: sessions.filter(s => s.tool === move.from && (s.busy || now - s.last < 3600e3)).map(s => s.id) });
   const first = !fs.existsSync(LATEST); // adding up all sizes takes seconds, so the very first result doesn't wait for it
   const hooks = Object.fromEntries(all.map(a => [a.key, hooked(a.key)]));

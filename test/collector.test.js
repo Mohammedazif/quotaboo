@@ -1105,6 +1105,11 @@ test('switch: only when one is nearly used up and another has room', () => {
   assert.strictEqual(go([l('5h', 96)], [l('5h', 3, true)]), null); // no current reading
   assert.strictEqual(go([l('5h', 96)], [l('5h', 3)], { service: { down: true } }), null);
   assert.strictEqual(go([l('5h', 96)], [l('5h', 3)], { bin: null }), null);
+  assert.strictEqual(go([l('5h', 96)], [l('5h', 3)], { dormant: true }), null); // installed, but not in use
+  // One that is off in the settings is passed over, for the next best or for none. Each account has its own switch.
+  const own = { ...tools([l('5h', 96)], [l('5h', 40)], { own: 'Codex' }), antigravity: { name: 'Antigravity', own: 'Antigravity', bin: 'x', limits: [l('5h', 0)] } };
+  const off = (...names) => insights.switchTo(own, 'claude', 95, Object.fromEntries(names.map(n => [`show${n}`, false])))?.to;
+  assert.deepStrictEqual([off(), off('Antigravity'), off('Antigravity', 'Codex'), off('Codex-2')], ['antigravity', 'codex', undefined, 'antigravity']);
   // By how long it lasts, not by percentage: 95% of a small plan can be less than 40% of a big one.
   const t = (name, percent, hours, free) => ({ name, bin: 'x', free, limits: [l('wk', percent)], lasts: hours && { hours, text: `about ${hours} h of work` } });
   const to = o => { const m = insights.switchTo({ claude: t('Claude', 96), ...o }, 'claude', 95); return m && [m.to, m.left, m.lasts]; };

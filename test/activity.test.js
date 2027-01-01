@@ -424,6 +424,35 @@ test('an alert that could not be shown stays one entry while its numbers change'
   assert.deepStrictEqual(entries(collectIn(dir, { now: t0 + 6 * MIN, env })), ['Codex has 8% of the weekly limit left']);
 });
 
+test('an AI that is switched off, or only installed, is never suggested in an alert or an offer', { skip: !linux }, () => {
+  const now = Date.now();
+  const of = (used_percent, resets_at) => ({ at: new Date(now).toISOString(), windows: [{ name: '', used_percent, window_minutes: 300, resets_at }] });
+  const end = Math.round((now + 240 * MIN) / 1000);
+  const told = (name, { used, config }) => {
+    const dir = `${root}/suggest-${name}`;
+    put(`${dir}/codex/sessions/r.jsonl`, lines([...codex.begin(ago(30 * MIN)), codex.tokens(ago(29 * MIN), 100)]));
+    fs.mkdirSync(`${dir}/gemini/antigravity`, { recursive: true });
+    if (used) put(`${dir}/gemini/antigravity/brain/abababab-1111-4222-8333-444444444444/.system_generated/logs/transcript.jsonl`,
+      lines([{ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', created_at: ago(60 * MIN), model: 'gemini-9-test-high', input_tokens: 100, output_tokens: 7, content: 'Done.' }]));
+    for (const bin of ['agy', 'codex']) { put(`${dir}/bin/${bin}`, '#!/bin/sh\nexit 1\n'); fs.chmodSync(`${dir}/bin/${bin}`, 0o755); }
+    put(`${dir}/data/config.json`, JSON.stringify(config));
+    const r = collectIn(dir, { now, limits: { codex: of(95, end), antigravity: of(0, end) } });
+    const alert = r.notifications.find(n => n.kind === 'limit');
+    assert.match(alert.title, /^Codex has only 5% of the 5-hour limit left$/); // the alert itself always comes
+    return [r.move?.to, alert.target, /Antigravity/.test(alert.body + sent(dir).join())];
+  };
+  assert.deepStrictEqual(told('on', { used: true, config: {} }), ['antigravity', 'antigravity', true]);
+  assert.deepStrictEqual(told('off', { used: true, config: { showAntigravity: false } }), [undefined, undefined, false]);
+  assert.deepStrictEqual(told('unused', { used: false, config: {} }), [undefined, undefined, false]);
+  // An offer from before it was switched off goes away with the saved reading.
+  const kept = config => {
+    put(`${process.env.QUOTABOO_DATA_DIR}/config.json`, JSON.stringify(config));
+    return aged({ generatedAt: ago(0), move: { from: 'codex', to: 'antigravity' }, tools: { antigravity: { own: 'Antigravity', limits: [] } }, folders: [], sessions: [] }).move;
+  };
+  assert.deepStrictEqual([kept({})?.to, kept({ showAntigravity: false }), kept({ switch: false })], ['antigravity', null, null]);
+  fs.rmSync(`${process.env.QUOTABOO_DATA_DIR}/config.json`);
+});
+
 test('a chat gets a score from ten calls on, and its signals from the first', () => {
   const at = Date.now();
   const chat = count => ({ [`grok:chat-${count}`]: { rows: {}, last: { '/srv/boat': at }, activity: { at, reads: [], edits: [], count, repeats: 0, failures: 1, large: 0 } } });

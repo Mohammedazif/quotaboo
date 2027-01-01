@@ -199,7 +199,12 @@ nav [aria-current] svg { fill: var(--selected) }
   margin: auto auto 0; height: fit-content; padding: 11px 19px calc(18px + var(--safe-bottom)); border: none;
   color: var(--ink); background: var(--bg); border-radius: 26px 26px 0 0; overscroll-behavior: contain;
 }
-.sheet[open] { display: grid; grid-template-columns: minmax(0,1fr); align-content: start; gap: 13px; animation: rise .2s ease-out }
+/* Rows as high as what is in them. Otherwise Safari squeezes the lists and choices of a long sheet instead of scrolling. */
+.sheet[open] { display: grid; grid-template-columns: minmax(0,1fr); grid-auto-rows: max-content; align-content: start; gap: 13px; animation: rise .2s ease-out }
+.sheet.still[open] { animation: none }
+.sheet:focus { outline: none }
+.sheet .block > .spread:first-child { margin: 0 0 -4px }
+.sheet .second.compact { min-height: 44px }
 .sheet::backdrop { background: #10162861; -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px) }
 .sheet .handle { justify-self: center; width: 40px; height: 5px; margin-bottom: -10px; border-radius: 5px; background: var(--soft); opacity: .5 }
 .sheet h2 { font-size: 22px }
@@ -207,7 +212,7 @@ nav [aria-current] svg { fill: var(--selected) }
 .sheet .equipment { padding: 12px 14px }
 .leave { flex: none; font-size: 14px; font-weight: 620 }
 .sheet .equipment .badge { color: var(--good) }
-.sheet select { background: var(--card); border: 1px solid var(--edge) }
+.sheet select { min-height: 48px; background: var(--card); border: 1px solid var(--edge) }
 @keyframes rise { from { opacity: .65; transform: translateY(20px) } }
 .segments { padding: 4px; background: var(--edge); border-radius: 15px; gap: 3px }
 .segments button { flex: 1 1 auto; padding: 0 7px; border-radius: 11px; min-height: 40px; font-size: 13px; color: var(--muted); white-space: nowrap }
@@ -458,6 +463,7 @@ nav [aria-current] svg { fill: var(--selected) }
 .toggle[aria-checked=true] .knob { background: var(--good) }
 .toggle[aria-checked=true] .knob::after { transform: translateX(19px) }
 .ais { display: grid; grid-template-columns: repeat(auto-fill,minmax(68px,1fr)); gap: 8px }
+.ais.three { grid-template-columns: repeat(3,minmax(0,1fr)) } /* no single one left on a line */
 .ai { flex-direction: column; gap: 3px; min-width: 0; padding: 9px 4px 7px; border: 1.5px solid transparent; border-radius: 15px; background: var(--card); font-size: 12px; letter-spacing: -.2px }
 .ai .provider-logo { height: 24px; width: auto }
 .ai .cut { max-width: 100% }

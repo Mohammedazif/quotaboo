@@ -1460,6 +1460,7 @@ function oldSheet() {
   const keep = button('Keep all', () => send(keep, 'Keeping…', { do: 'keep', chats: list }, () => 'They stay open.'), 'second');
   const draw = () => { close.textContent = chosen.size ? 'Close ' + chosen.size : 'Close'; close.disabled = !chosen.size; };
   const rows = list.map(s => {
+    // A chat that was continued is listed at once, so the reason comes before its age.
     const why = s.old.to ? 'Continued in ' + tool(s.old.to) : s.old.command ? 'Something it started is still running' : s.folder;
     const b = button(null, () => {
       if (!chosen.delete(s)) chosen.add(s);
@@ -1468,7 +1469,7 @@ function oldSheet() {
     }, 'row');
     b.setAttribute('role', 'checkbox');
     b.setAttribute('aria-checked', String(chosen.has(s)));
-    b.append(badge(s.tool), label(s.name, [age(s.last), why].filter(Boolean).join(' · ')), div('tick', icon('check', 17)));
+    b.append(badge(s.tool), label(s.name, (s.old.to ? [why, age(s.last)] : [age(s.last), why]).filter(Boolean).join(' · ')), div('tick', icon('check', 17)));
     return b;
   });
   draw();

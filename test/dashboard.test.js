@@ -12,7 +12,7 @@ const { problem } = require('../settings.js');
 const insights = require('../insights.js');
 
 const [MIN, HOUR, DAY] = [60e3, 3600e3, 864e5];
-const TABS = ['overview', 'planner', 'sessions', 'focus', 'chats', 'folders', 'usage', 'storage', 'alerts', 'settings', 'setup'];
+const TABS = ['overview', 'planner', 'sessions', 'focus', 'chats', 'folders', 'usage', 'storage', 'alerts', 'settings:accounts', 'settings:alerts', 'settings:chats', 'settings:general', 'setup'];
 const copy = o => JSON.parse(JSON.stringify(o));
 
 // ---- The planner. One percent is worth `per` hours of work: with 0.1, a full limit lasts 10 hours.
@@ -230,6 +230,7 @@ class Node {
   setAttribute(k, v) { this.attrs[k] = String(v); if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v); }
   getAttribute(k) { return this.attrs[k] ?? null; }
   querySelector() { return null; }
+  querySelectorAll(q) { return q === '[data-list]' ? this.all.filter(n => n.attrs['data-list']) : []; }
   contains() { return false; }
   matches() { return this.tag === 'input' && !['checkbox', 'search'].includes(this.attrs.type); }
   remove() {}
@@ -252,7 +253,13 @@ function pages() {
   const page = {
     app, document, pictures, sent: () => sent.splice(0),
     later(ms) { vm.runInContext(`{ const { now } = Date; Date.now = () => now() + ${ms}; }`, context); },
-    show(data, view, more) { listen({ data: { data: display(copy(data), [data.folders[0]?.path || root]), error: null, ...(view ? { view } : {}), ...more } }); return app.text; },
+    // view: a tab, or a part of the Settings, as in settings:chats.
+    show(data, view, more) {
+      const [tab, part] = (view || '').split(':');
+      listen({ data: { data: display(copy(data), [data.folders[0]?.path || root]), error: null, ...(tab ? { view: tab } : {}), ...more } });
+      if (part) app.all.find(n => n.attrs['data-place'] === `settings-${part}`).onclick();
+      return app.text;
+    },
     find: name => app.all.filter(n => ['button', 'input', 'select'].includes(n.tag) && [n.text, n.attrs['aria-label']].includes(name)),
     one(name) { const [n] = page.find(name); assert.ok(n, `no "${name}" on the page`); return n; },
     click(name) { page.one(name).onclick(); },
@@ -366,7 +373,7 @@ test('pages: chats that a limit has stopped can continue after the reset', () =>
   assert.strictEqual(page.find('Continue').length, 0);
   page.show(hidden, 'sessions');
   assert.strictEqual(page.find('Send "continue"').length, 0);
-  assert.match(page.show(d, 'settings'), /When a limit resets/);
+  assert.match(page.show(d, 'settings:chats'), /When a limit resets/);
   assert.doesNotMatch(page.app.text, /three times a day/);
   d.settings.continueAfter = 'always';
   assert.match(page.show(d, 'settings'), /three times a day/);
@@ -376,17 +383,35 @@ test('pages: chats that a limit has stopped can continue after the reset', () =>
 test('settings: reopening chats, and closing with a question, which only VS Code has', () => {
   const page = pages();
   const d = reading();
-  assert.match(page.show(d, 'settings'), /When VS Code closes/);
+  assert.match(page.show(d, 'settings:chats'), /When VS Code closes/);
   page.click('Ask before closing');
   assert.deepStrictEqual(page.sent().at(-1), 'warnBeforeClose');
   d.warnsBeforeClose = true;
   page.show(d, 'settings');
   assert.strictEqual(page.find('Ask before closing').length, 0);
   delete d.warnsBeforeClose; // the desktop app
-  assert.doesNotMatch(page.show(d, 'settings'), /When VS Code closes|Start with the computer/);
+  for (const part of ['chats', 'general']) assert.doesNotMatch(page.show(d, `settings:${part}`), /When VS Code closes|Start with the computer/);
   d.startup = false; // only the app can say this
   assert.match(page.show(d, 'settings'), /Start with the computer/);
   assert.deepStrictEqual(['ask', 'always', 'off', 'never', null].map(v => Boolean(problem({}, 'reopen', v))), [false, false, false, true, true]);
+});
+
+test('settings: four parts, it stays on the one you chose, and a link opens the right one', () => {
+  const page = pages();
+  const d = reading();
+  const on = () => page.app.all.filter(n => /^settings-/.test(n.attrs['data-place']) && n.attrs['aria-pressed'] === 'true').map(n => n.text);
+  const cards = part => { page.show(d, `settings:${part}`); return page.app.all.filter(n => n.tag === 'h2').map(n => n.text); };
+  assert.deepStrictEqual(['accounts', 'alerts', 'chats', 'general'].map(cards), [
+    ['Accounts', 'Folder limits', 'Show', 'Daily budget'], ['Limits', 'Chats', 'Other'],
+    ['Long chats', 'Old chats', 'When a limit resets', 'When VS Code closes', 'Continue in a new chat'], ['Appearance', 'Several computers', 'Extras', 'Backups']]);
+  page.show(d, 'overview');
+  page.show(d, 'settings');
+  assert.deepStrictEqual(on(), ['General']);
+  const over = d.tools.claude.limits.find(l => l.budget) || d.tools.claude.limits[0];
+  over.budget = { budget: 10, used: 30, over: true };
+  page.show(d, 'overview');
+  page.click('Change');
+  assert.deepStrictEqual(on(), ['Accounts']);
 });
 
 test('pages: Setup says that a program was found, without its path in Privacy mode', () => {
@@ -445,7 +470,6 @@ test('pages: a long list on the Overview scrolls inside its card, and a new read
   d.sessions = Array.from({ length: 9 }, (_, i) => ({ ...d.sessions[0], id: `long-${i}`, name: `Chat ${i}`, stall: 'No answer for 20 min' }));
   d.folders = Array.from({ length: 7 }, (_, i) => ({ ...d.folders[0], name: `folder-${i}`, path: `${d.folders[0].path}-${i}`, activeTools: ['claude'], working: [] }));
   const list = () => page.app.all.find(n => n.className === 'todo');
-  page.app.querySelector = () => list();
   const text = page.show(d, 'overview');
   assert.ok(text.includes(`${list().kids.length} in total`) && list().kids.length >= 9);
   list().scrollTop = 70;
@@ -552,7 +576,7 @@ test('pages: saving one field leaves alone what is being typed in the next', () 
 test('pages: both switches for checkpoints say that turning them off deletes them', () => {
   const page = pages();
   assert.match(page.show(reading(), 'sessions'), /Save checkpoints[\s\S]*Turning it off deletes them\./);
-  assert.match(page.show(reading(), 'settings'), /Save chat checkpoints for 7 days[\s\S]*Turning this off deletes them\./);
+  assert.match(page.show(reading(), 'settings:general'), /Save chat checkpoints for 7 days[\s\S]*Turning this off deletes them\./);
 });
 
 test('Buddy: every mood has its own face, at any level', () => {
@@ -579,6 +603,20 @@ test('accounts: the settings show them, and each has its own card, budget and sw
   page.click('Add as an account');
   page.click('Add account…');
   assert.deepStrictEqual(page.sent(), [{ addFound: 'grok' }, 'addAccount']);
+  // An AI with one account takes one line, without a heading that repeats its name. Its arrows are still there.
+  const lines = () => page.app.all.filter(n => n.className === 'accounts').map(n => [n.kids.length, n.all.filter(k => k.tag === 'h3').length, n.all.filter(k => /^Move (Claude|Codex|Grok|Antigravity) (up|down)$/.test(k.attrs['aria-label'])).length]);
+  assert.deepStrictEqual(lines(), [[3, 1, 2], [3, 1, 2], [3, 1, 2], [1, 0, 2]]);
+  page.show(reading(), 'settings');
+  assert.deepStrictEqual(lines(), Array(4).fill([1, 0, 2]));
+  // With many accounts these scroll inside their cards, and a new reading leaves them where they were.
+  const lists = () => page.app.all.filter(n => n.className === 'scrolling');
+  assert.deepStrictEqual(lists().map(n => n.attrs['data-list']).sort(), ['accounts', 'budget', 'show']);
+  lists().forEach((n, i) => { n.scrollTop = i * 20; });
+  page.show(reading());
+  assert.deepStrictEqual(lists().map(n => n.scrollTop || 0), [0, 20, 40]);
+  page.show(reading(), 'planner');
+  page.show(reading(), 'settings');
+  assert.deepStrictEqual(lists().map(n => n.scrollTop || 0), [0, 0, 0]); // another page starts at the top
   // With one account for each AI there is only the button.
   assert.deepStrictEqual([page.show(reading(), 'settings') && page.find('Rename').length, page.find('Add account…').length], [0, 1]);
   assert.strictEqual(page.show(inPrivate(d), 'settings') && page.find('Rename').length, 0);

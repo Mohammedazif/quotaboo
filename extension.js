@@ -1447,7 +1447,7 @@ function activate(context) {
     status.backgroundColor = high ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
   }
 
-  function attach(webview) {
+  function attach(webview, side) {
     const media = vscode.Uri.joinPath(context.extensionUri, 'media');
     webview.options = { enableScripts: true, localResourceRoots: [media] };
     // The content hash stops VS Code from reusing a cached copy of an older version.
@@ -1537,7 +1537,7 @@ function activate(context) {
     webview.html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'">
 <meta name="viewport" content="width=device-width"><link rel="stylesheet" href="${uri('dashboard.css')}"><style>${alertArt}</style></head>
-<body><main id="app"><div class="loading"><div class="buddy">${buddySvg({ level: 100, mood: 'happy' })}</div><p>Reading your usage…</p></div></main>
+<body><main id="app"${side ? ' class="side"' : ''}><div class="loading"><div class="buddy">${buddySvg({ level: 100, mood: 'happy' })}</div><p>Reading your usage…</p></div></main>
 <script nonce="${nonce}" src="${uri('planner.js')}"></script>
 <script nonce="${nonce}" src="${uri('features.js')}"></script>
 <script nonce="${nonce}" src="${uri('dashboard.js')}"></script></body></html>`;
@@ -1630,7 +1630,7 @@ function activate(context) {
       resolveWebviewView(view) {
         const { webview } = view;
         view.onDidDispose(() => webviews.delete(webview));
-        attach(webview);
+        attach(webview, true);
       },
     }),
   );

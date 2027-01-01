@@ -10,8 +10,9 @@ let openFolder = null, openAccount = null;
 let only = saved.only || null; // tool id when filtered, otherwise null
 let last = null;
 let view = saved.view && saved.view !== 'home' ? saved.view : 'overview'; // a tab, or 'cleanup'
-const remember = () => vscode.setState({ withCache, showTable, only, view });
-const go = to => { view = to; openFolder = null; remember(); render(); scrollTo(0, 0); };
+let chapter = saved.chapter || 'accounts'; // of the Settings
+const remember = () => vscode.setState({ withCache, showTable, only, view, chapter });
+const go = (to, of) => { view = to; chapter = of || chapter; openFolder = null; remember(); render(); scrollTo(0, 0); };
 
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
@@ -121,7 +122,7 @@ function attention(data, shown, sessions) {
     if (l.forecast && l.forecast.over) add(since('forecast', key), `${name}: ${l.forecast.text.replace(/^R/, 'r')}`);
     else if (l.level) add(since(l.level, key), `${name} · ${Math.max(0, 100 - Math.round(l.percent))}% left`, 'View usage', () => go('usage'), l.level === 'urgent' ? 'critical' : 'warning');
   }
-  for (const [t, l, , key] of limits) if (l.budget && l.budget.over) add(since('budget', key), `${t.name} today: ${l.budget.used}% used, daily budget is ${l.budget.budget}%`, 'Change', () => go('settings'));
+  for (const [t, l, , key] of limits) if (l.budget && l.budget.over) add(since('budget', key), `${t.name} today: ${l.budget.used}% used, daily budget is ${l.budget.budget}%`, 'Change', () => go('settings', 'accounts'));
   if (data.move && tools.some(([id]) => id === data.move.from)) add(since('move', data.move.from), `${data.tools[data.move.from].name} is nearly used up. ${data.move.name} has ${data.move.left}% left${data.move.lasts ? `, ${data.move.lasts}` : ''}.`, open && `Continue in ${data.move.name}`, () => vscode.postMessage('move'));
   if (data.left && !only && data.left.note) add(since('left'), `${data.left.note}.`);
   if (data.storage && data.storage.disk && data.storage.disk.low) add(since('disk'), `Disk almost full: ${freeText(data.storage.disk)}`, open && 'Clean up', openCleanup);
@@ -133,7 +134,7 @@ function attention(data, shown, sessions) {
   const out = found.sort((a, b) => b.at - a.at).map(f => f.row);
   // It is as high as what is left beside it, and a longer list scrolls inside.
   const card = section('Needs attention', out.length > 4 ? el('span', { className: 'muted small' }, `${out.length} in total`) : null,
-    out.length ? el('ul', { className: 'todo' }, ...out) : el('p', { className: 'muted' }, 'All good.'));
+    out.length ? el('ul', { className: 'todo', 'data-list': 'attention' }, ...out) : el('p', { className: 'muted' }, 'All good.'));
   card.className += ' needs';
   return card;
 }
@@ -202,7 +203,7 @@ function chart(tools) {
 
 // A row that is an element instead of a list of cells spans the whole table.
 // texts: how many of the first columns are words, which line up on the left. Numbers line up on the right.
-const table = (head, rows, texts = 1) => el('div', { className: 'scroll' }, el('table', { className: `num t${texts}` },
+const table = (head, rows, texts = 1) => el('div', { className: 'scroll', 'data-list': head.join('|') }, el('table', { className: `num t${texts}` },
   el('thead', {}, el('tr', {}, ...head.map(h => el('th', {}, h)))),
   el('tbody', {}, ...rows.map(r => el('tr', {}, ...(Array.isArray(r) ? r.map(c => el('td', {}, c)) : [el('td', { colspan: head.length }, r)]))))));
 
@@ -225,7 +226,7 @@ function searchSection(data) {
       el('input', { type: 'search', 'data-place': 'search', placeholder: 'Search, e.g. login page', 'aria-label': 'Words to find', value: query, oninput: e => { query = e.currentTarget.value; } }),
       el('button', { type: 'submit' }, 'Search')),
     el('p', { className: 'muted small note', role: 'status' }, status),
-    items.length ? el('ul', { className: 'found' }, ...items.map(c => {
+    items.length ? el('ul', { className: 'found', 'data-list': 'found' }, ...items.map(c => {
       const open = data.sessions.some(s => s.id === c.id);
       return el('li', {}, el('div', { className: 'row' }, el('b', {}, key(c.tool), c.name), el('span', { className: 'muted small' }, [c.folder, c.label].filter(Boolean).join(' · '))),
         el('p', { className: 'muted small' }, c.text),
@@ -457,7 +458,7 @@ function closePage(sessions) {
     el('div', { className: 'row start' },
       el('button', { ...(chosen.length ? off : { disabled: '' }), 'data-place': 'close-old', onclick: () => { closing = true; send(chosen, true); render(); } }, closing ? 'Closing…' : chosen.length ? `Close ${chosen.length}` : 'Close'),
       el('button', { ...off, onclick: () => { send(old, false); go('overview'); } }, 'Keep all')),
-    el('div', { className: 'words clean' }, table(['', 'Chat', 'Last used', 'AI', 'Folder'], old.map(s => [
+    el('div', { className: 'words clean tall' }, table(['', 'Chat', 'Last used', 'AI', 'Folder'], old.map(s => [
       el('input', { type: 'checkbox', 'aria-label': `Close ${s.name}`, ...(spared.has(chatKey(s)) ? {} : { checked: '' }), ...off, onchange: e => { if (e.currentTarget.checked) spared.delete(chatKey(s)); else spared.add(chatKey(s)); render(); } }),
       el('div', {}, el('span', { className: 'clip', title: s.name }, s.name), ...[s.old.to && `Continued in ${last.data.tools[s.old.to]?.name || 'another AI'}`, s.old.command && 'Something it started is still running'].filter(Boolean).map(t => el('div', { className: 'muted small' }, t))),
       ago(s), who(s.tool), s.folder]))),
@@ -529,6 +530,8 @@ function moveAccount(order, id, direction, label, setting, all = order) {
       save(setting, [...next, ...all.filter(k => !next.includes(k))]);
     } }, direction < 0 ? '↑' : '↓');
 }
+// A line for each account. With many of them it scrolls inside its card.
+const scrolling = (name, ...lines) => el('div', { className: 'scrolling', 'data-list': name }, ...lines);
 function accountLines({ accounts = [], foundAccounts = [], tools, settings }, { line, hint, select }) {
   const open = !settings.privacy;
   const providers = [...new Set([...Object.keys(tools).map(providerOf), ...Object.keys(providerNames)])];
@@ -539,7 +542,7 @@ function accountLines({ accounts = [], foundAccounts = [], tools, settings }, { 
   const preferred = (id, ai) => id === (defaults.find(k => providerOf(k) === ai) || ai);
   return [
     line('Sort accounts', select('Sort accounts', settings.accountSort || 'custom', accountSorts, mode => save('accountSort', mode))),
-    ...providers.map(ai => {
+    scrolling('accounts', ...providers.map(ai => {
       const siblings = ids.filter(id => {
         const t = tools[id], a = accounts.find(o => o.key === id);
         return providerOf(id) === ai && (t?.installed || t?.bin || a && !a.first);
@@ -549,26 +552,28 @@ function accountLines({ accounts = [], foundAccounts = [], tools, settings }, { 
         const name = t?.name || a?.name || providerNames[ai];
         const movable = siblings.filter(k => Boolean(tools[k]?.signedOut) === Boolean(t?.signedOut) &&
           pinned(k) === pinned(id) && preferred(k, ai) === preferred(id, ai));
-        const header = line(
-          el('span', { className: 'name' }, key(id), name), t?.signedOut ? el('span', { className: 'warning' }, 'Signed out') : null,
-          t?.sameAs ? el('span', { className: 'muted small' }, `Same account as ${t.sameAs}`) : null);
-        return el('div', { className: 'account stack' }, header, open && line(
+        // One line for each account, so that the card stays low: the two columns can't split it.
+        return line(el('span', { className: 'who-is' }, el('span', { className: 'name' }, key(id), name), t?.signedOut ? el('span', { className: 'warning' }, 'Signed out') : null,
+          t?.sameAs ? el('span', { className: 'muted small' }, `Same account as ${t.sameAs}`) : null), ...(open ? [
           t?.bin && (t.signedOut ? commandButton('Sign in', { signIn: id }) : commandButton('New chat', { newChat: id })),
           el('details', { className: 'account-options', ...(openAccount === id ? { open: '' } : {}), ontoggle: e => {
             const details = e.currentTarget;
             if (details.isConnected) openAccount = details.open ? id : openAccount === id ? null : openAccount;
-          } }, el('summary', {}, 'Account actions'), line(
+          } }, el('summary', { 'aria-label': `More for ${name}` }, 'More'), line(
           a && commandButton('Rename', { renameAccount: id }),
           siblings.length > 1 && el('button', { onclick: () => save('accountDefaults', [...defaults.filter(k => providerOf(k) !== ai), id]), ...(preferred(id, ai) ? { disabled: '' } : {}) }, preferred(id, ai) ? 'Default' : 'Set as default'),
           siblings.length > 1 && el('button', { onclick: () => save('accountPins', pinned(id) ? pins.filter(k => k !== id) : [...pins, id]) }, pinned(id) ? 'Unpin' : 'Pin'),
           t?.own && el('button', { onclick: () => save(`show${t.own}`, settings[`show${t.own}`] === false) }, settings[`show${t.own}`] === false ? 'Show' : 'Hide'),
           custom && movable.length > 1 && moveAccount(movable, id, -1, name, 'accountOrder', ids),
           custom && movable.length > 1 && moveAccount(movable, id, 1, name, 'accountOrder', ids),
-          a && !a.first && commandButton('Remove', { removeAccount: id })))));
-      }).filter(Boolean);
-      return el('div', { className: 'account-group stack' }, line(el('h3', {}, providerNames[ai]),
-        open && moveAccount(providers, ai, -1, providerNames[ai], 'providerOrder'), open && moveAccount(providers, ai, 1, providerNames[ai], 'providerOrder')), ...rows);
-    }),
+          a && !a.first && commandButton('Remove', { removeAccount: id })))] : []));
+      });
+      const order = open ? [moveAccount(providers, ai, -1, providerNames[ai], 'providerOrder'), moveAccount(providers, ai, 1, providerNames[ai], 'providerOrder')] : [];
+      // The only account of an AI needs no heading above it.
+      if (rows.length === 1) rows[0].append(...order);
+      else rows.unshift(line(el('h3', {}, providerNames[ai]), ...order));
+      return el('div', { className: 'accounts' }, ...rows);
+    })),
     ...foundAccounts.map(f => line(el('span', {}, `${f.name} uses ${f.home} in this window.`), commandButton('Add as an account', { addFound: f.ai }))),
     open ? commandButton('Add account…', 'addAccount') : hint('Turn off Privacy mode to change accounts.'),
   ];
@@ -605,32 +610,51 @@ function settingsPage(data) {
       a.at !== null && el('span', { className: 'field' }, el('input', { type: 'number', value: a.at, 'aria-label': `${name} compacts at, in ${a.unit ? 'percent of the maximum chat size' : 'thousands of tokens'}`, onchange: typed(v => send(Number(v))) }), a.unit ? `% of the maximum${a.max ? `, about ${fmt(Math.round(a.max * a.at / 1e5) * 1e3)} tokens` : ''}` : 'K tokens'),
       a.now && el('span', { className: 'muted small' }, a.now));
   };
-  return [
-    hint('Changes save automatically.'),
-    el('div', { className: 'flow' },
-      group('Alerts',
-        part('Limits'), check('limits', 'Limit is running low or has reset'),
+  const parts = {
+    // In an order that fills both columns about equally.
+    accounts: () => [
+      group('Accounts', ...accountLines(data, { line, hint, select })),
+      !s.privacy && group('Folder limits', folderLimits.length ? table(['Folder', 'AI', 'Limit', 'Used', 'At the limit', ''], folderLimits.map(f => [el('span', { title: f.path }, f.name), who(f.tool), `${f.percent}%`, `${f.used}%`, !f.stop ? 'Warns' : setup[f.tool] ? 'Blocks new prompts' : 'Only warns: add-on is off',
+        el('button', { className: 'link', onclick: () => vscode.postMessage({ folderLimit: f.path, tool: f.tool }) }, 'Change')]), 2) : hint('A share of one AI\'s weekly limit for a folder.'),
+        el('button', { onclick: () => vscode.postMessage('addFolderLimit') }, 'Add folder limit')),
+      group('Show', scrolling('show', ...Object.values(tools).filter(t => t.installed).map(t => check(`show${t.own}`, t.name))),
+        line('Limits in the status bar', select('Limits in the status bar', s.barLimits, [['both', '5-hour and weekly'], ['5h', '5-hour only'], ['wk', 'Weekly only']], v => save('barLimits', v))),
+        hint('Applies to the dashboard, status bar and popup. Alerts stay on, but an AI that is off is never suggested.')),
+      group('Daily budget', scrolling('budget', ...installed.map(([id, t]) => budget(id, t.name))),
+        hint('Automatic splits the remaining weekly limit across the days left.')),
+    ],
+    alerts: () => [
+      group('Limits', check('limits', 'Limit is running low or has reset'),
         line('First at', number('warnAt', 'First alert percent'), 'and again at', number('urgentAt', 'Second alert percent')), hint('Also sets the yellow and red bar levels.'),
         check('budget', 'Daily budget exceeded'),
         check('unusual', 'Unexpected usage or rapid quota drops'),
         check('unused', 'Unused weekly limit before reset'), line('Alert when unused is at least', number('unusedLeft', 'Unused percent')),
         check('resetReminders', 'Free reset expiring'),
         check('switch', 'Suggest another AI when one runs low'),
-        part('Chats'), check('done', 'Reply finished'), line('Only if it took at least', number('doneMinutes', 'Shortest reply in minutes', 'min')),
+        check('coach', 'Saving tips'), check('planCheck', 'Monthly plan check')),
+      group('Chats', check('done', 'Reply finished'), line('Only if it took at least', number('doneMinutes', 'Shortest reply in minutes', 'min')),
         check('ask', 'An AI needs your input'),
         check('longChat', 'Long chat'), line('Alert from', number('longChatAt', 'Long chat size in thousands of tokens', 'K tokens')),
-        check('sessionAlerts', 'Possible edit conflict or stalled reply'), line('A reply is stalled after', number('stallMinutes', 'Long reply in minutes', 'min')),
-        part('Other'), check('status', 'Service outage'), check('weekly', 'Weekly summary'), check('coach', 'Saving tips'), check('planCheck', 'Monthly plan check'),
+        check('sessionAlerts', 'Possible edit conflict or stalled reply'), line('A reply is stalled after', number('stallMinutes', 'Long reply in minutes', 'min'))),
+      group('Other', check('status', 'Service outage'), check('weekly', 'Weekly summary'),
         action('Alert history and quiet hours', () => go('alerts'))),
-      group('Daily budget', ...installed.map(([id, t]) => budget(id, t.name)),
-        hint('Automatic splits the remaining weekly limit across the days left.')),
-      !s.privacy && group('Folder limits', folderLimits.length ? table(['Folder', 'AI', 'Limit', 'Used', 'At the limit', ''], folderLimits.map(f => [el('span', { title: f.path }, f.name), who(f.tool), `${f.percent}%`, `${f.used}%`, !f.stop ? 'Warns' : setup[f.tool] ? 'Blocks new prompts' : 'Only warns: add-on is off',
-        el('button', { className: 'link', onclick: () => vscode.postMessage({ folderLimit: f.path, tool: f.tool }) }, 'Change')]), 2) : hint('A share of one AI\'s weekly limit for a folder.'),
-        el('button', { onclick: () => vscode.postMessage('addFolderLimit') }, 'Add folder limit')),
-      group('Show', ...Object.values(tools).filter(t => t.installed).map(t => check(`show${t.own}`, t.name)),
-        line('Limits in the status bar', select('Limits in the status bar', s.barLimits, [['both', '5-hour and weekly'], ['5h', '5-hour only'], ['wk', 'Weekly only']], v => save('barLimits', v))),
-        hint('Applies to the dashboard, status bar and popup. Alerts stay on, but an AI that is off is never suggested.')),
-      group('Accounts', ...accountLines(data, { line, hint, select })),
+    ],
+    chats: () => [
+      group('Long chats', part('Auto-compact'), scrolling('compact', ...installed.map(([id, t]) => shorten(id, t.name))),
+        hint('Replaces older messages with a summary, so some detail is lost. About 200K tokens is recommended. Applies to new and resumed chats.')),
+      group('Old chats', line('Suggest closing after', select('Suggest closing old chats after', s.closeAfter, [['1', '1 day'], ['3', '3 days'], ['7', '7 days'], ['off', 'Off']], v => save('closeAfter', v))),
+        hint('Also asks when you continue a chat in a new one. QuotaBoo never closes a chat by itself.')),
+      group('When a limit resets', line('Continue stopped chats', select('Continue stopped chats', s.continueAfter, [['ask', 'Ask me'], ['always', 'Automatically'], ['off', 'Off']], v => save('continueAfter', v))),
+        hint('Sends "continue" to open Claude and Codex chats in terminals. Claude often continues by itself, and those chats are left alone.'),
+        s.continueAfter === 'always' && hint('Chats can use up the new limit while you\'re away. Each one continues at most three times a day.')),
+      warnsBeforeClose !== undefined && group('When VS Code closes', line('Reopen its chats', select('Reopen chats', s.reopen, [['ask', 'Ask me'], ['always', 'Always'], ['off', 'Off']], v => save('reopen', v))),
+        hint('Chats in terminals and side panels end with the window. QuotaBoo remembers which were open.'),
+        warnsBeforeClose ? hint('VS Code asks before it closes with programs in its terminals.') : commandButton('Ask before closing', 'warnBeforeClose'),
+        !warnsBeforeClose && hint('Changes the VS Code setting "Confirm On Exit".')),
+      group('Continue in a new chat', line('Notes size', select('Size of the notes', s.notesSize, [['short', 'Short, up to 6K tokens'], ['normal', 'Normal, up to 15K tokens'], ['long', 'Long, up to 22K tokens']], v => save('notesSize', v))),
+        hint('Notes are sent to the AI you choose. In a chat, type /continue-in (Claude) or continue-in (Codex, Grok and Antigravity).')),
+    ],
+    general: () => [
       group('Appearance', line('Popup size', select('Popup size', s.popup, [['normal', 'Normal'], ['compact', 'Compact']], v => save('popup', v))),
         hint('Compact shows only limits and warnings.'),
         commandButton('Open desktop monitor', 'desktop'),
@@ -638,24 +662,19 @@ function settingsPage(data) {
         check('privacy', 'Privacy mode'),
         check('party', 'Confetti on weekly reset'),
         hint('Desktop widget and panel: right-click > Configure.')),
+      group('Several computers', ...syncLines(sync, { line, hint })),
       group('Extras', check('keepNotes', 'Save notes from expiring Claude chats'), hint('Saved on this computer before Claude deletes the chat.'),
         check('recovery', 'Save chat checkpoints for 7 days'), hint('Recent messages, kept on this computer. Turning this off deletes them.'),
         el('div', { className: 'filter' }, el('button', { onclick: () => go('setup') }, 'Open setup'), hiddenTips ? el('button', { onclick: () => vscode.postMessage('showTips') }, `Restore hidden tips (${hiddenTips})`) : null)),
-      warnsBeforeClose !== undefined && group('When VS Code closes', line('Reopen its chats', select('Reopen chats', s.reopen, [['ask', 'Ask me'], ['always', 'Always'], ['off', 'Off']], v => save('reopen', v))),
-        hint('Chats in terminals and side panels end with the window. QuotaBoo remembers which were open.'),
-        warnsBeforeClose ? hint('VS Code asks before it closes with programs in its terminals.') : commandButton('Ask before closing', 'warnBeforeClose'),
-        !warnsBeforeClose && hint('Changes the VS Code setting "Confirm On Exit".')),
-      group('When a limit resets', line('Continue stopped chats', select('Continue stopped chats', s.continueAfter, [['ask', 'Ask me'], ['always', 'Automatically'], ['off', 'Off']], v => save('continueAfter', v))),
-        hint('Sends "continue" to open Claude and Codex chats in terminals. Claude often continues by itself, and those chats are left alone.'),
-        s.continueAfter === 'always' && hint('Chats can use up the new limit while you\'re away. Each one continues at most three times a day.')),
-      group('Several computers', ...syncLines(sync, { line, hint })),
       group('Backups', ...backupLines(s, backup, { line, hint, number, select })),
-      group('Old chats', line('Suggest closing after', select('Suggest closing old chats after', s.closeAfter, [['1', '1 day'], ['3', '3 days'], ['7', '7 days'], ['off', 'Off']], v => save('closeAfter', v))),
-        hint('Also asks when you continue a chat in a new one. QuotaBoo never closes a chat by itself.')),
-      group('Long chats', part('Auto-compact'), ...installed.map(([id, t]) => shorten(id, t.name)),
-        hint('Replaces older messages with a summary, so some detail is lost. About 200K tokens is recommended. Applies to new and resumed chats.'),
-        part('Continue in a new chat'), line('Notes size', select('Size of the notes', s.notesSize, [['short', 'Short, up to 6K tokens'], ['normal', 'Normal, up to 15K tokens'], ['long', 'Long, up to 22K tokens']], v => save('notesSize', v))),
-        hint('Notes are sent to the AI you choose. In a chat, type /continue-in (Claude) or continue-in (Codex, Grok and Antigravity).'))),
+    ],
+  };
+  if (!parts[chapter]) chapter = 'accounts';
+  return [
+    el('div', { className: 'row' }, el('div', { className: 'filter', role: 'group', 'aria-label': 'Settings for' },
+      ...[['accounts', 'Accounts'], ['alerts', 'Alerts'], ['chats', 'Chats'], ['general', 'General']].map(([id, name]) => toggle(name, chapter === id, () => { chapter = id; }, `settings-${id}`))),
+    hint('Changes save automatically.')),
+    el('div', { className: 'flow' }, ...parts[chapter]()),
   ];
 }
 
@@ -712,7 +731,7 @@ function render() {
   if (!installed.length) { app.replaceChildren(el('p', {}, 'No Claude, Codex, Grok or Antigravity data found.')); return; }
   const chosen = installed.filter(([, t]) => data.settings[`show${t.own}`] !== false);
   const shown = installed.some(([, t]) => !t.dormant) ? chosen.filter(([, t]) => !t.dormant) : chosen;
-  const nothing = () => [section('Nothing to show', null, el('p', {}, 'Every AI is switched off.'), el('button', { onclick: () => go('settings') }, 'Choose AIs'))];
+  const nothing = () => [section('Nothing to show', null, el('p', {}, 'Every AI is switched off.'), el('button', { onclick: () => go('settings', 'accounts') }, 'Choose AIs'))];
   if (only && !shown.some(([id]) => id === only)) only = null;
   const tools = only ? shown.filter(([id]) => id === only) : shown;
   const folders = (only ? data.folders.filter(f => f.by[only]).map(f => ({
@@ -737,12 +756,22 @@ function render() {
   };
   if (!shown.length) for (const p of ['overview', 'planner', 'sessions', 'focus', 'chats', 'folders', 'usage']) pages[p] = nothing;
   if (!pages[view]) view = 'overview';
+  const putBack = listPlaces();
   const refocus = keyboardPlace();
-  const down = app.querySelector?.('.needs .todo')?.scrollTop;
   app.replaceChildren(header(data, error, shown), tabs(sessions.length, data.storage && data.storage.disk && data.storage.disk.low),
     el('div', { className: 'page', role: 'tabpanel', 'aria-label': view }, ...pages[view]()));
-  if (down) { const list = app.querySelector('.needs .todo'); if (list) list.scrollTop = down; } // a new reading leaves the list where it was
+  putBack();
   refocus();
+}
+
+// Long lists scroll inside their cards. A new reading leaves them where they were, and another page starts at the top.
+function listPlaces() {
+  if (drawn !== view) return () => {};
+  const all = () => [...app.querySelectorAll('[data-list]')];
+  const named = (list, name) => list.filter(l => l.getAttribute('data-list') === name);
+  const before = all();
+  const places = before.filter(l => l.scrollTop || l.scrollLeft).map(l => { const name = l.getAttribute('data-list'); return [name, named(before, name).indexOf(l), l.scrollTop, l.scrollLeft]; });
+  return () => { for (const [name, n, top, left] of places) { const list = named(all(), name)[n]; if (list) { list.scrollTop = top; list.scrollLeft = left; } } };
 }
 
 // Redrawing must not lose the keyboard's place. The same control has the same name, and the same number among those with that
@@ -849,7 +878,7 @@ function savingsSection({ autoCompact }, tools) {
   const each = x => (x && x.replies ? fmt(x.each) : '–');
   const rows = list.map(([id]) => {
     const { at, savings: s } = autoCompact[id];
-    const result = !s.on ? el('button', { className: 'link', onclick: () => go('settings') }, 'Turn on')
+    const result = !s.on ? el('button', { className: 'link', onclick: () => go('settings', 'chats') }, 'Turn on')
       : s.change === null ? (s.before.replies < s.need ? 'Not enough earlier data' : `Collecting data (${s.after.replies} of ${s.need})`)
         : el('b', {}, s.change < 0 ? `${-s.change}% less` : s.change > 0 ? `${s.change}% more` : 'No change');
     return [who(id), at === null ? 'Off' : `${at}${autoCompact[id].unit || 'K'}`, each(s.before), s.on ? each(s.after) : '–', result];

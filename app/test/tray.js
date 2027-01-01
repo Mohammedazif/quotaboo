@@ -26,6 +26,7 @@ async function run() {
   const send = m => ipcMain.emit('page', { sender: w.webContents, senderFrame: w.webContents.mainFrame }, m);
   const box = () => w.webContents.executeJavaScript("(() => { const l = [...document.querySelectorAll('label')].find(l => /Start with the computer/.test(l.textContent)); return l ? l.querySelector('input').checked : null; })()");
   await w.webContents.executeJavaScript("[...document.querySelectorAll('.tabs button')].find(b => /Settings/.test(b.textContent)).click()");
+  await until('the part of Settings with it', () => w.webContents.executeJavaScript("(() => { const b = document.querySelector('[data-place=settings-general]'); if (b) b.click(); return Boolean(b); })()"));
   await until('the setting', async () => await box() === false);
   if (process.platform === 'linux') {
     send({ startup: true });

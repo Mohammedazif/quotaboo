@@ -35,7 +35,13 @@ button:focus-visible,.col:focus-visible { outline:1px solid var(--vscode-focusBo
 .axis { display:flex; justify-content:space-between; margin-left:44px; }
 .tip { position:fixed; z-index:9; pointer-events:none; background:var(--vscode-editorHoverWidget-background); border:1px solid var(--vscode-editorHoverWidget-border,var(--line)); border-radius:4px; padding:6px 9px; }
 .tip div { display:flex; justify-content:space-between; gap:16px; }
-tr:last-child td { border-bottom:0; } .scroll { overflow-x:auto; }
+tr:last-child td { border-bottom:0; }
+/* The dashboard in VS Code's side bar, which has a colour of its own. */
+.side { --bg:var(--vscode-sideBar-background); }
+/* A list that can get long scrolls inside its card, under its headings. */
+.scroll,.found,.sessionGrid,.alert-list { overflow:auto; max-height:430px; scrollbar-width:thin; }
+.scroll thead th { position:sticky; top:0; z-index:1; background:var(--bg); box-shadow:inset 0 -1px var(--line); border-bottom:0; }
+.sessionGrid,.alert-list,.tall .scroll { max-height:max(430px,calc(100vh - 290px)); } .hero .scroll { max-height:330px; }
 table { border-collapse:collapse; width:100%; margin-top:8px; } th,td { padding:4px 12px 4px 0; text-align:right; border-bottom:1px solid var(--line); white-space:nowrap; font-weight:400; }
 th { color:var(--muted); } th:first-child,td:first-child { text-align:left; }
 .facts { display:grid; gap:4px; }
@@ -130,7 +136,6 @@ button[aria-disabled=true] { opacity:.35; cursor:default; }
 .buddy.celebrating svg { animation:celebrate 1.4s ease-in-out infinite; }
 @keyframes celebrate { 30%{ transform:translateY(-6px) rotate(-8deg) } 70%{ transform:rotate(8deg) } }
 @media (prefers-reduced-motion:reduce) { .buddy * { animation:none !important; transition:none !important; } }
-.account { justify-self:stretch; width:100%; } .account + .account { border-top:1px solid var(--line); padding-top:8px; } .account p { overflow-wrap:anywhere; }
 
 /* Keep the alert's priority legible with or without colour. */
 .alert-list { display:grid; gap:12px; list-style:none; margin:12px 0; padding:0; }
@@ -153,8 +158,10 @@ button[aria-disabled=true] { opacity:.35; cursor:default; }
 
 .account-group { min-width: 0 }
 .account-group > h2 { margin: 4px 0 }
-.account-group .account { padding: 10px 0 }
-.account-group .line { flex-wrap: wrap }
+.scrolling { display: grid; gap: 9px; align-content: start; width: calc(100% + 12px); max-width: none !important; max-height: 330px; margin: -3px -10px -3px -2px; padding: 3px 10px 3px 2px; overflow-y: auto; scrollbar-width: thin; }
+.scrolling:is([data-list=show],[data-list=budget]) { max-height: 190px; }
+.accounts { display: grid; gap: 6px; width: 100%; } .accounts + .accounts { border-top: 1px solid var(--line); padding-top: 9px; }
+.accounts h3, .who-is { flex: 1 1 auto; margin: 0; } .who-is { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; } .who-is .name { overflow-wrap: anywhere; }
 
 .settings > *, .settings .line > *, .settings select { min-width: 0; max-width: 100%; }
 .settings .line > .name { overflow-wrap: anywhere; }

@@ -94,7 +94,7 @@ Press `Ctrl+Shift+P` (`Cmd+Shift+P` on a Mac) and type `QuotaBoo` for all comman
 | **Usage** | Tokens per day, usage breakdown, auto-compact savings, busy hours, weekly peaks, models, CSV and weekly picture |
 | **Storage** | Disk space used by each AI, cloud storage rules and **Clean up** |
 | **Alerts** | Earlier alerts, snooze and quiet hours |
-| **Settings** | Alerts, budgets, folder limits, which AIs to show, and long chats |
+| **Settings** | In four parts: accounts and budgets, alerts, chats, and general |
 
 The buttons at the top show one AI or all of them. **Privacy** hides names, see [Privacy mode](#privacy-mode).
 
@@ -147,7 +147,7 @@ The **Alerts** tab lists the last 100 alerts from the last 30 days. You can also
 
 ## Use fewer tokens
 
-- **Auto-compact:** **Settings > Long chats** sets the size at which an AI summarizes a chat by itself. It's off by default. About 200K tokens is recommended; Grok uses a percentage of the model's maximum. In Antigravity it only works for `agy` in a terminal.
+- **Auto-compact:** **Settings > Chats > Long chats** sets the size at which an AI summarizes a chat by itself. It's off by default. About 200K tokens is recommended; Grok uses a percentage of the model's maximum. In Antigravity it only works for `agy` in a terminal.
 - **Compact:** the link beside a long Claude, Grok or Antigravity chat types `/compact` in its terminal. You press Enter. In Codex and in side panels, type `/compact` yourself.
 - **Daily budget:** splits the remaining weekly or monthly limit across the days left, or uses your own percentage.
 - **Folder limits:** warn, or block new prompts, when a folder uses too much of an AI's weekly or monthly limit. Each AI has its own.
@@ -180,7 +180,7 @@ Open chats take memory, also when you no longer use them. **Needs attention** sa
 - **Review** lists them with a tick. Untick what you need, then click **Close**. **Keep all** leaves them open, and they aren't suggested again until you have used them.
 - **After you continue a chat in another one**, QuotaBoo asks whether to close the old one.
 - **On the phone** with full access, the same list is under **Terminals**.
-- Under **Settings > Suggest closing after** you can choose 1, 3 or 7 days, or turn this off.
+- Under **Settings > Chats > Suggest closing after** you can choose 1, 3 or 7 days, or turn this off.
 
 Good to know:
 
@@ -201,7 +201,7 @@ The next time you open the project, it asks: *3 chats were open when this window
 - **Not now** keeps them in the **Sessions** tab for 7 days. Chats from other projects are listed there too.
 - Nothing is sent to the AI. If a reply was cut off, type `continue`.
 
-Under **Settings > When VS Code closes** you can reopen chats without being asked, or turn this off. **Ask before closing** makes VS Code warn you first when something still runs in a terminal.
+Under **Settings > Chats > When VS Code closes** you can reopen chats without being asked, or turn this off. **Ask before closing** makes VS Code warn you first when something still runs in a terminal.
 
 Good to know:
 
@@ -223,7 +223,7 @@ When a limit runs out in the middle of a task, the chat stops. Once the limit ha
 - **Half-typed messages** aren't sent with it. Claude sets yours aside and brings it back, and Codex takes the message without touching it.
 - **Claude often continues by itself** in an open terminal. Those chats are left alone, unless they still haven't continued 10 minutes after the reset.
 
-Under **Settings > When a limit resets** you can choose **Automatically** or **Off**. Automatically is off by default, because a long chat can use up the new limit while you're away. It only sends within an hour of the reset, and at most three times a day for each chat. Otherwise it asks.
+Under **Settings > Chats > When a limit resets** you can choose **Automatically** or **Off**. Automatically is off by default, because a long chat can use up the new limit while you're away. It only sends within an hour of the reset, and at most three times a day for each chat. Otherwise it asks.
 
 Good to know:
 
@@ -269,7 +269,7 @@ Full Antigravity chats open with `agy` in a terminal, and can't be continued in 
 
 ### Scheduled backups
 
-Off by default. Under **Settings > Backups**, click **Set up backups…** and choose a folder and a password. Then choose how often, how many to keep, and whether project files are included.
+Off by default. Under **Settings > General > Backups**, click **Set up backups…** and choose a folder and a password. Then choose how often, how many to keep, and whether project files are included.
 
 - **What is saved:** all your full chats and notes, and project files if you want. Each backup is complete, so the settings show how much space they need together.
 - **When:** every day or week, while VS Code or the desktop app is open. A missed one is made the next time you open either.
@@ -291,22 +291,22 @@ Each account has its own card, limits, alerts, budget, folder limits and tokens.
 
 - **What an account is:** a folder, such as `~/.claude-work`, with its own sign-in, chats and settings. A new one starts with the AI's usual settings, without your own instructions, skills or connectors.
 - **You already have one:** choose **Use a folder I already have…**. That's the folder you set as `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `GROK_HOME`.
-- **Alerts and status line:** add them to each account under **Settings > Open setup**. They use that account's own limits, reserve and folder limits.
+- **Alerts and status line:** add them to each account under **Settings > General > Open setup**. They use that account's own limits, reserve and folder limits.
 - **In a chat:** `/continue-in claude work` continues in the account named "Work". Without a name, a Claude chat stays in its own account, and one from another AI goes to your first Claude account.
-- **Widget, panel icon and monitor** show every account. To hide one, switch it off under **Settings > Show**.
+- **Widget, panel icon and monitor** show every account. To hide one, switch it off under **Settings > Accounts > Show**.
 - **Exports and backups** include the chats of all your accounts, but not their names, folders or sign-ins. On this computer, imported chats go back into their own account. On another one, they go into the first account of that AI.
 - **Several computers:** usage is added up per AI, and limits are matched per account.
 - **Remove** takes an account out of QuotaBoo only. The folder stays, with its sign-in and chats. Add it again to get its totals back.
 - **Side panels** in VS Code use the usual account. For another one, open a chat in a terminal.
 - **Antigravity** can only stay signed in to one account.
 
-QuotaBoo never switches accounts for you, and doesn't suggest another account of the same AI when one runs out. OpenAI's terms forbid getting around its limits. It also never suggests an AI that is off under **Settings > Show**, or one you haven't used for 30 days.
+QuotaBoo never switches accounts for you, and doesn't suggest another account of the same AI when one runs out. OpenAI's terms forbid getting around its limits. It also never suggests an AI that is off under **Settings > Accounts > Show**, or one you haven't used for 30 days.
 
 ## Several computers
 
 Off by default. Adds up your usage from all your computers, through a folder you already sync, such as Dropbox or Syncthing. There is no server and no new account.
 
-On each computer, go to **Settings > Several computers > Set up sharing…**, choose the same folder and give the computer a name. The **Usage** tab then shows all computers together, or only this one.
+On each computer, go to **Settings > General > Several computers > Set up sharing…**, choose the same folder and give the computer a name. The **Usage** tab then shows all computers together, or only this one.
 
 - **What is shared:** tokens per day and model for each AI, your plan names, latest limits, and the name you gave the computer. Never messages, or names of chats, folders or projects. The file isn't encrypted.
 - **Limits:** a newer reading from another computer is used when plan and reset time show that it is the same account.
@@ -434,7 +434,7 @@ The packages aren't signed by a known developer. Windows warns you the first tim
 
 ## Desktop monitor
 
-A small window with what's left in each AI. Open it with the command **QuotaBoo: Open Desktop Monitor**, or under **Settings**. It stays on top of other windows; you can turn that off.
+A small window with what's left in each AI. Open it with the command **QuotaBoo: Open Desktop Monitor**, or under **Settings > General**. It stays on top of other windows; you can turn that off.
 
 It shows only AI names and what's left in percent (the status bar shows what's used), so it can stay open in Privacy mode. There is one at a time, and it closes with the VS Code window that opened it.
 

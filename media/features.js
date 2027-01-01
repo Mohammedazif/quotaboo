@@ -69,31 +69,31 @@ function plannerPage(data, tools) {
         hintText('One AI at a time, earliest reset first. An AI at its limit or reserve counts again after its reset. Actual use varies.')),
       section('Quota calendar', null, calendar.length ? table(['Reset', 'AI', 'Limit', 'Left'], calendar.map(c => [dateLabel(c.at), who(c.id), c.name.replace(/ limit$/i, ''), `${Math.round(c.left)}%`]), 3) : hintText('No upcoming resets reported.')),
       section('Reserve quota', null,
-        el('div', { className: 'settings' }, ...tools.map(([id, t]) => lineOf(el('span', { className: 'name' }, who(id)),
+        el('div', { className: 'settings' }, scrolling('reserve', ...tools.map(([id, t]) => lineOf(el('span', { className: 'name' }, who(id)),
           settingField(s, `reserve${t.own}`, `${t.name} reserve percentage`, { max: 99 }), '%',
-          tickBox(s, `block${t.own}`, 'Block new prompts'), s[`block${t.own}`] && !data.setup[id] ? action('Add-on needed', () => go('setup')) : null))),
+          tickBox(s, `block${t.own}`, 'Block new prompts'), s[`block${t.own}`] && !data.setup[id] ? action('Add-on needed', () => go('setup')) : null)))),
         hintText('Applies to each main limit. Set 0 to turn it off. Blocking needs the add-on and a recent reading. Turn blocking off to spend your reserve.')),
       section('Subscriptions', priced.length ? el('b', {}, `${s.currency} ${priced.reduce((sum, [, t]) => sum + s[`price${t.own}`], 0).toFixed(2)} / month`) : null,
         el('div', { className: 'settings' }, lineOf(el('span', { className: 'name' }, 'Currency'), settingField(s, 'currency', 'Three-letter currency code', { type: 'text', maxlength: 3, size: 4 })),
-          ...tools.map(([id, t]) => {
+          scrolling('prices', ...tools.map(([id, t]) => {
             const renewal = s[`renew${t.own}`];
             const limits = t.limits.filter(l => l.short && !l.expired).map(l => `${l.name} ${Math.round(l.percent)}%`);
             return el('div', { className: 'sub' }, lineOf(el('span', { className: 'name' }, who(id)), 'Monthly price', settingField(s, `price${t.own}`, `${t.name} monthly price`, { max: 1e7, step: '0.01', placeholder: t.free ? 'Free' : '–' })),
               lineOf('Next renewal', settingField(s, `renew${t.own}`, `${t.name} renewal date`, { type: 'date' }),
               renewal ? mutedText(daysText(daysUntil(renewal))) : t.planEnds ? mutedText(`Plan ends ${t.planEndsLabel}, ${daysText(t.planDaysLeft)}`) : null),
               limits.length ? mutedText(`${limits.join(' · ')} used`) : null);
-          })),
+          }))),
         hintText('Total of the prices entered here, in one currency. Changing the code does not convert them.'))),
   ];
 }
 
 function alertActions(e, data) {
-  const visit = (label, tab) => action(label, () => { only = e.tool || null; go(tab); });
+  const visit = (label, tab, of) => action(label, () => { only = e.tool || null; go(tab, of); });
   if (e.chat && data.sessions.some(s => s.id === e.chat && s.tool === e.tool))
     return commandButton('Open chat', { jump: e.chat, tool: e.tool });
   if (['input', 'done', 'longChat', 'stall', 'conflict'].includes(e.kind)) return visit('View sessions', 'sessions');
   if (e.kind === 'folder') return visit('View folders', 'folders');
-  if (e.kind === 'backup') return visit('Review settings', 'settings');
+  if (e.kind === 'backup') return visit('Review settings', 'settings', 'general');
   if (e.kind === 'reset' && data.sessions.some(s => s.tool === e.tool && s.stopped?.ready)) return visit('View sessions', 'sessions');
   if (['tip', 'outage', 'recovery', 'freeReset'].includes(e.kind)) return visit('View overview', 'overview');
   if (!['limit', 'unused', 'reset', 'budget', 'reserve', 'surge', 'summary', 'plan'].includes(e.kind)) return null;
@@ -124,7 +124,7 @@ function alertsPage(data) {
       el('div', { className: 'settings note' }, lineOf(tickBox(s, 'quiet', 'Quiet hours'), 'From', settingField(s, 'quietStart', 'Start hour', { max: 23 }), 'to', settingField(s, 'quietEnd', 'End hour', { max: 23 }), mutedText('o\'clock, 0 to 23'))),
       hintText('Muted alerts are only listed here. The same hour twice mutes the whole day.')),
     section('History', !s.privacy && data.notifications.length ? commandButton('Clear history', 'clearNotifications') : null,
-      s.privacy ? hintText('Hidden in Privacy mode.') : data.notifications.length ? el('ul', { className: 'alert-list' }, ...data.notifications.map(e => alertItem(e, data))) : hintText('No alerts yet.'),
+      s.privacy ? hintText('Hidden in Privacy mode.') : data.notifications.length ? el('ul', { className: 'alert-list', 'data-list': 'alerts' }, ...data.notifications.map(e => alertItem(e, data))) : hintText('No alerts yet.'),
       hintText('Up to 100 alerts from the last 30 days.')),
   ];
 }
@@ -144,7 +144,7 @@ function liveSessions(data, sessions) {
   const conflicts = conflictsFor(data, sessions);
   return section('Live sessions', null,
     ...conflicts.map(c => el('p', { className: 'warning' }, `Possible conflict in ${c.file}: ${c.sessions.map(id => cutName(sessions.find(s => s.id === id).name)).join(' and ')}`)),
-    sessions.length ? el('div', { className: 'sessionGrid' }, ...sessions.map(s => el('div', { className: 'session' },
+    sessions.length ? el('div', { className: 'sessionGrid', 'data-list': 'sessions' }, ...sessions.map(s => el('div', { className: 'session' },
       el('div', { className: 'row' }, who(s.tool), el('span', { className: s.stall || s.waiting ? 'warning' : 'muted' }, [s.action || (s.waiting ? 'Needs input' : s.busy ? 'Working' : 'Idle'), s.stall].filter(Boolean).join(' · '))),
       el('b', { className: 'title', title: s.name }, s.name), el('p', { className: 'muted small' }, s.folder),
       lineOf(s.started ? el('span', { className: 'num', 'data-started': s.started }, elapsed(s.started)) : !s.busy && s.lastLabel,
@@ -175,7 +175,7 @@ function continuity(data, tools) {
   const groups = data.timeline.filter(g => g.every(r => ids.includes(r.tool) && ids.includes(r.to)));
   const saved = data.recovery.filter(s => ids.includes(s.tool));
   return [
-    section('Handoff timeline', allButton('timeline', groups), groups.length ? el('ul', { className: 'found' }, ...firstRows('timeline', groups).map(group =>
+    section('Handoff timeline', allButton('timeline', groups), groups.length ? el('ul', { className: 'found', 'data-list': 'handoffs' }, ...firstRows('timeline', groups).map(group =>
       el('li', {}, el('b', {}, group[0].name || 'Untitled'), ...group.map(r => lineOf(dateLabel(r.at), who(r.tool), '→', who(r.to), r.model || null, !r.confirmed && mutedText('Launch requested')))))) : hintText('New handoffs will appear here.')),
     section('Recovery', el('div', { className: 'line' }, el('span', { className: 'settings' }, tickBox(data.settings, 'recovery', 'Save checkpoints')), allButton('recovery', saved)), saved.length ? table(['Chat', 'Saved', ''], firstRows('recovery', saved).map(s =>
       [el('span', { className: 'clip', title: s.name }, who(s.tool), ` ${s.name}`), dateLabel(s.at), commandButton('Review and resume', { recover: s.id, tool: s.tool })])) : null,

@@ -31,7 +31,7 @@ const DIRS = {
   antigravity: antigravity.HOME,
   data: process.env.QUOTABOO_DATA_DIR || path.join(HOME, '.local', 'share', 'quotaboo'),
 };
-const APP = '0.1.2'; // keep in step with package.json
+const APP = '0.1.1'; // keep in step with package.json
 // Tells apart copies of the same version, so one never shows results that another one worded or counted differently.
 const BUILD = require('crypto').createHash('sha256').update(['collector', 'insights', 'compact', 'storage', 'antigravity', 'activity', 'settings', 'journal', 'notifications', 'grok', 'accounts'].map(f => fs.readFileSync(path.join(__dirname, `${f}.js`), 'utf8')).join('')).digest('hex').slice(0, 12);
 const VERSION = 9;

@@ -644,7 +644,8 @@ test('phone: two computers can use each other with one question, and each is one
   main.phone.act({ do: 'agree', both: true });
   office.phone.act({ do: 'control', id: waiting });
   const rows = b => b.phone.state().others.list.map(c => [c.name, Boolean(c.id), c.on, c.control, c.here?.control, c.note]);
-  await until(() => !main.phone.state().others.joining && rows(main)[0]?.[4] && rows(office)[0]?.[1]);
+  // Each one has said by now what it calls itself.
+  await until(() => !main.phone.state().others.joining && rows(main)[0]?.[4] && rows(main)[0][0] === 'office' && rows(office)[0]?.[0] === 'main');
   assert.deepStrictEqual([rows(main), rows(office)], [[['office', true, true, true, true, '']], [['main', true, true, true, true, '']]]);
   // One direction ends, the other stays. Then it is given again from the list.
   const [row] = main.phone.state().others.list;

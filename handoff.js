@@ -14,7 +14,7 @@ const grokFiles = require('./grok.js');
 const antigravity = require('./antigravity.js');
 const accounts = require('./accounts.js');
 const { aiOf } = accounts;
-const { WIN, findBin, launch, ancestors, startOf, socketOf, quote, callOf, openTerminal } = require('./platform.js');
+const { WIN, findBin, launch, ancestors, codexPrograms, socketOf, quote, callOf, openTerminal } = require('./platform.js');
 const { variable, VARIABLE } = require('./compact.js');
 
 const DIR = path.join(DIRS.data, 'handoffs');
@@ -340,7 +340,7 @@ function askWindow(sock, request) {
   return new Promise(resolve => {
     let answer = '';
     const c = net.connect(socketOf(sock), () => c.write(`${JSON.stringify(request)}\n`));
-    c.setTimeout(2000, () => c.destroy());
+    c.setTimeout(request.close === undefined ? 2000 : 8000, () => c.destroy()); // on Windows, looking at a terminal takes a while
     c.on('data', d => { answer += d; }).on('close', () => resolve(/^opened\b/.test(answer) && (answer.slice(7).trim() || true)))
       .on('error', e => { if (e.code === 'ECONNREFUSED' || (e.code === 'ENOENT' && socketOf(sock) !== sock)) fs.rmSync(sock, { force: true }); });
   });
@@ -351,27 +351,6 @@ async function openInWindow(request) {
   return false;
 }
 
-// Codex chats run in a shared background program, which doesn't say in which terminal a chat is. How Codex was started there
-// does: with the chat's id, or moments before the chat began, which its id tells. When none fits, it can be any in the folder.
-const CHAT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const beganAt = id => (/^[0-9a-f]{8}-[0-9a-f]{4}-7/i.test(id) ? parseInt(id.slice(0, 8) + id.slice(9, 13), 16) : NaN);
-// sure: whether these really show the chat.
-function codexPrograms(cwd, id) {
-  const all = [];
-  for (const p of fs.existsSync('/proc') ? fs.readdirSync('/proc') : []) {
-    try {
-      if (!/^\d+$/.test(p) || fs.readFileSync(`/proc/${p}/comm`, 'utf8').trim() !== 'codex' || !fs.readlinkSync(`/proc/${p}/fd/0`).startsWith('/dev/pts/')) continue;
-      const args = fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').split('\0');
-      all.push({ pid: Number(p), folder: fs.readlinkSync(`/proc/${p}/cwd`), chat: args.includes('resume') ? args.find(a => CHAT.test(a)) : undefined,
-        start: Date.now() - (os.uptime() - Number(startOf(p)) / 100) * 1000 });
-    } catch { /* not ours, or gone */ }
-  }
-  const here = all.filter(p => p.folder === cwd);
-  const after = p => beganAt(id) - p.start;
-  const [fresh] = here.filter(p => !p.chat && after(p) > -2000 && after(p) < 60e3).sort((a, b) => Math.abs(after(a)) - Math.abs(after(b)));
-  const found = [...all.filter(p => id && p.chat === id), ...(fresh ? [fresh] : [])]; // one chat can be on several screens
-  return { pids: (found.length ? found : here).map(p => p.pid), sure: found.length > 0 || !here.length || (here.length === 1 && !here[0].chat) };
-}
 const codexTerminals = (cwd, id) => codexPrograms(cwd, id).pids.flatMap(p => ancestors(p));
 
 // Everything in one step, for the panel icon and for /continue-in: notes, then the new chat.
@@ -383,7 +362,7 @@ async function start({ tool, id, name, busy, cwd, to, model }) {
   const chosen = findModel(offer.models, model, to);
   const made = handoff({ tool, id, name, busy, size: readSettings(readJson(path.join(DIRS.data, 'config.json'), {})).notesSize });
   const folder = [cwd, made.cwd].find(d => d && fs.existsSync(d)) || os.homedir();
-  const opened = await openInWindow({ pids: [...ancestors(), ...(aiOf(tool) === 'codex' ? codexTerminals(folder, id) : [])], to, model: chosen.id, file: made.file, cwd: folder, name });
+  const opened = await openInWindow({ pids: [...ancestors(), ...(aiOf(tool) === 'codex' ? codexTerminals(folder, id) : [])], to, model: chosen.id, file: made.file, cwd: folder, name, chat: { tool, id } });
   if (!opened) openTerminal(folder, command({ tool: to, bin, model: chosen.id, file: made.file }));
   require('./journal.js').link({ tool, id, name, cwd: folder }, to, made.file, chosen.id);
   return { ...made, text: `Continuing in ${accounts.nameOf(to)}${chosen.label ? ` (${chosen.label})` : ''} in a new ${opened ? 'VS Code terminal' : 'terminal window'}. This chat is kept.` };

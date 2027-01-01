@@ -11,6 +11,7 @@ QuotaBoo shows your Claude Code, Codex, Grok and Google Antigravity (Gemini) lim
 - [Alerts](#alerts)
 - [Use fewer tokens](#use-fewer-tokens)
 - [Continue a chat](#continue-a-chat)
+- [Close old chats](#close-old-chats)
 - [Reopen chats after VS Code closes](#reopen-chats-after-vs-code-closes)
 - [Export and import](#export-and-import)
 - [Clean up](#clean-up)
@@ -171,6 +172,23 @@ The panel icon and the typed commands start the new chat at once, without showin
 **After a crash:** turn on **Sessions > Save checkpoints** to keep recent messages of your chats for 7 days. **Review and resume** then starts a new chat from them. It's off by default, and turning it off deletes the saved checkpoints.
 
 Making the notes uses no tokens; the new chat uses some to read them. The notes cover recent messages, earlier requests and changed files, but not images or command output.
+
+## Close old chats
+
+Open chats take memory, also when you no longer use them. **Needs attention** says when some of them can be closed: *3 chats not used for a day, 1 continued in a new chat.*
+
+- **Review** lists them with a tick. Untick what you need, then click **Close**. **Keep all** leaves them open, and they aren't suggested again until you have used them.
+- **After you continue a chat in another one**, QuotaBoo asks whether to close the old one.
+- **On the phone** with full access, the same list is under **Terminals**.
+- Under **Settings > Suggest closing after** you can choose 1, 3 or 7 days, or turn this off.
+
+Good to know:
+
+- QuotaBoo never closes a chat by itself. One that is working or waiting for you isn't suggested.
+- The chats are kept, and you can open them again from **Chats**. Text that you typed but didn't send is lost.
+- The terminal closes too, in VS Code, tmux or psmux. If something else runs in it, only the chat ends. In another terminal program, only the chat ends on Linux, and on Windows and macOS you close it by hand.
+- A chat that started a command which still runs has a note and no tick, because that command may stop with it. Only Linux shows this.
+- Chats in side panels aren't suggested, and neither are Codex chats when QuotaBoo can't tell which terminal they are in.
 
 ## Reopen chats after VS Code closes
 
@@ -535,6 +553,7 @@ cd app && npm ci && npm test   # the desktop app, in a real window
 | `notifications.js` | Alert history, snooze and quiet hours |
 | `journal.js` | Handoff timeline and recovery |
 | `reopen.js` | Which chats were open when a window closed |
+| `close-chats.js` | Closes the old chats that you chose, with their terminals |
 | `settings.js` | Settings and their defaults |
 | `compact.js` | Auto-compact |
 | `handoff.js` | Notes and continuing chats |

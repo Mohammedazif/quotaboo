@@ -32,7 +32,7 @@ const TOOL = ['name', 'ai', 'own', 'signedOut', 'sameAs', 'installed', 'dormant'
   'daily', 'today', 'd7', 'prev7', 'd30', 'all', 'models', 'sources', 'hours'];
 const USE = ['models', 'daily', 'today', 'd7', 'd30', 'last', 'lastLabel', 'agoLabel', 'weekShare', 'limit'];
 const FOLDER = [...USE, 'tools', 'activeTools', 'working'];
-const CHAT = ['tool', 'busy', 'waiting', 'started', 'last', 'lastLabel', 'context', 'contextMax', 'long', 'share', 'tokens', 'compact', 'score', 'issues', 'action', 'stall', 'stalledAt', 'stopped'];
+const CHAT = ['tool', 'busy', 'waiting', 'started', 'last', 'lastLabel', 'context', 'contextMax', 'long', 'share', 'tokens', 'compact', 'score', 'issues', 'action', 'stall', 'stalledAt', 'stopped', 'old'];
 const BUDDY = ['level', 'mood', 'text', 'alerts', 'svg'];
 const MOVE = ['from', 'to', 'name', 'limit', 'percent', 'resetsAt', 'left', 'lasts'];
 const only = (o, keys) => o && Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));

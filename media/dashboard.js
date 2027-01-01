@@ -125,6 +125,8 @@ function attention(data, shown, sessions) {
   if (data.move && tools.some(([id]) => id === data.move.from)) add(since('move', data.move.from), `${data.tools[data.move.from].name} is nearly used up. ${data.move.name} has ${data.move.left}% left${data.move.lasts ? `, ${data.move.lasts}` : ''}.`, open && `Continue in ${data.move.name}`, () => vscode.postMessage('move'));
   if (data.left && !only && data.left.note) add(since('left'), `${data.left.note}.`);
   if (data.storage && data.storage.disk && data.storage.disk.low) add(since('disk'), `Disk almost full: ${freeText(data.storage.disk)}`, open && 'Clean up', openCleanup);
+  const old = sessions.filter(s => s.old);
+  if (old.length) add(since('old'), oldText(old, data.settings), open && 'Review', () => { spared.clear(); noticed.clear(); go('close'); }, 'info');
   const long = sessions.filter(s => s.long).length;
   if (long) add(Math.max(...shown.map(([id]) => since('long', id))), `${long} long chat${long === 1 ? '' : 's'} using extra tokens`, 'See chats', () => go('chats'));
   for (const [, t] of tools) for (const x of t.extras) if (x.canDismiss && x.expiresAt - Date.now() < SOON) add(x.expiresAt - SOON, `${t.name} free reset: ${x.value}`, null, null, 'success');
@@ -430,6 +432,38 @@ function cleanupPage() {
     el('p', { className: 'muted small note' }, 'Chats, settings and projects are never deleted. Items under 1 MB are hidden.')];
 }
 
+// The open chats that you may be done with. Nothing is closed until you say so.
+const spared = new Set(); // the ones without a tick
+const noticed = new Set(); // the ones that lost their tick, because something still runs in them. You can tick them again
+let closing = false;
+const chatKey = s => `${s.tool}:${s.id}`;
+function oldText(old, settings) {
+  const moved = old.filter(s => s.old.to).length, unused = old.length - moved;
+  const days = Number(settings.closeAfter);
+  return [unused && `${unused} chat${unused === 1 ? '' : 's'} not used for ${days === 1 ? 'a day' : `${days} days`}`, moved && `${moved}${unused ? '' : ` chat${moved === 1 ? '' : 's'}`} continued in a new chat`].filter(Boolean).join(', ');
+}
+function closePage(sessions) {
+  const old = sessions.filter(s => s.old).sort((a, b) => a.last - b.last);
+  const page = (...body) => [section('Close old chats', el('button', { onclick: () => go('overview') }, 'Back to overview'), ...body)];
+  if (!old.length) return page(el('p', { className: 'muted' }, 'No old chats are open.'));
+  // What a chat started would stop with it, so those are left out until you tick them.
+  for (const s of old) if (s.old.command && !noticed.has(chatKey(s))) { spared.add(chatKey(s)); noticed.add(chatKey(s)); }
+  const chosen = old.filter(s => !spared.has(chatKey(s)));
+  const send = (chats, close) => vscode.postMessage({ oldChats: chats.map(({ id, tool }) => ({ id, tool })), close });
+  const off = closing ? { disabled: '' } : {};
+  const days = s => Math.floor((Date.now() - s.last) / 864e5);
+  const ago = s => (days(s) < 1 ? 'Today' : days(s) === 1 ? '1 day ago' : `${days(s)} days ago`);
+  return page(
+    el('div', { className: 'row start' },
+      el('button', { ...(chosen.length ? off : { disabled: '' }), 'data-place': 'close-old', onclick: () => { closing = true; send(chosen, true); render(); } }, closing ? 'Closing…' : chosen.length ? `Close ${chosen.length}` : 'Close'),
+      el('button', { ...off, onclick: () => { send(old, false); go('overview'); } }, 'Keep all')),
+    el('div', { className: 'words clean' }, table(['', 'Chat', 'Last used', 'AI', 'Folder'], old.map(s => [
+      el('input', { type: 'checkbox', 'aria-label': `Close ${s.name}`, ...(spared.has(chatKey(s)) ? {} : { checked: '' }), ...off, onchange: e => { if (e.currentTarget.checked) spared.delete(chatKey(s)); else spared.add(chatKey(s)); render(); } }),
+      el('div', {}, el('span', { className: 'clip', title: s.name }, s.name), ...[s.old.to && `Continued in ${last.data.tools[s.old.to]?.name || 'another AI'}`, s.old.command && 'Something it started is still running'].filter(Boolean).map(t => el('div', { className: 'muted small' }, t))),
+      ago(s), who(s.tool), s.folder]))),
+    el('p', { className: 'muted small note' }, 'The chats are kept. You can open them again from Chats. Text that you typed but didn\'t send is lost.'));
+}
+
 function storageTab({ tools, otherTemp, disk }) {
   const rows = Object.entries(tools).filter(([id]) => !only || id === only).sort(([, a], [, b]) => b.total - a.total);
   const sum = kind => rows.reduce((n, [, t]) => n + t[kind], 0);
@@ -616,6 +650,8 @@ function settingsPage(data) {
         s.continueAfter === 'always' && hint('Chats can use up the new limit while you\'re away. Each one continues at most three times a day.')),
       group('Several computers', ...syncLines(sync, { line, hint })),
       group('Backups', ...backupLines(s, backup, { line, hint, number, select })),
+      group('Old chats', line('Suggest closing after', select('Suggest closing old chats after', s.closeAfter, [['1', '1 day'], ['3', '3 days'], ['7', '7 days'], ['off', 'Off']], v => save('closeAfter', v))),
+        hint('Also asks when you continue a chat in a new one. QuotaBoo never closes a chat by itself.')),
       group('Long chats', part('Auto-compact'), ...installed.map(([id, t]) => shorten(id, t.name)),
         hint('Replaces older messages with a summary, so some detail is lost. About 200K tokens is recommended. Applies to new and resumed chats.'),
         part('Continue in a new chat'), line('Notes size', select('Size of the notes', s.notesSize, [['short', 'Short, up to 6K tokens'], ['normal', 'Normal, up to 15K tokens'], ['long', 'Long, up to 22K tokens']], v => save('notesSize', v))),
@@ -657,6 +693,7 @@ function render() {
   const { error } = last;
   if (last.data?.settings.privacy) {
     if (view === 'cleanup') view = 'storage';
+    if (view === 'close') view = 'overview';
     query = ''; searching = false; results = null; cleanup = null;
   }
   const data = last.data && withoutHidden(last.data);
@@ -696,6 +733,7 @@ function render() {
     storage: () => (data.storage ? storageTab(data.storage) : [section('Storage', null, el('p', { className: 'muted' }, 'Adding up sizes…'))]),
     settings: () => settingsPage(data),
     cleanup: cleanupPage,
+    close: () => closePage(sessions),
   };
   if (!shown.length) for (const p of ['overview', 'planner', 'sessions', 'focus', 'chats', 'folders', 'usage']) pages[p] = nothing;
   if (!pages[view]) view = 'overview';
@@ -729,7 +767,7 @@ function keyboardPlace() {
 
 const TABS = [['overview', 'Overview'], ['planner', 'Planner'], ['sessions', 'Sessions'], ['focus', 'Focus'], ['chats', 'Chats'], ['folders', 'Folders'], ['usage', 'Usage'], ['storage', 'Storage'], ['alerts', 'Alerts'], ['settings', 'Settings']];
 function tabs(chats, diskLow) {
-  const current = { cleanup: 'storage', setup: 'settings' }[view] || view;
+  const current = { cleanup: 'storage', setup: 'settings', close: 'overview' }[view] || view;
   const move = e => {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
     if (!step) return;
@@ -915,6 +953,7 @@ addEventListener('message', e => {
   if ('progress' in e.data) { loading(e.data.progress); return; }
   if (e.data.search) { if (e.data.search.query !== searching) return; results = e.data.search; if (!results.searching) searching = false; }
   if (e.data.cleanup) { cleanup = e.data.cleanup; deleting = false; }
+  if (e.data.closed) closing = false;
   if ('data' in e.data) { last = e.data; if (last.data) keepChosen(last.data.settings); }
   // A refresh must not wipe what is being typed. A saved choice only redraws a field that is done.
   const field = document.activeElement;

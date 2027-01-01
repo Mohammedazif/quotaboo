@@ -561,7 +561,7 @@ const toPlace = (at, route) => at && !always.includes(route) ? { 'X-Computer': a
 const nameOf = id => all.find(c => c.id === id)?.name;
 async function api(route, body = {}, at = place) {
   const response = await toComputer(route, {
-    headers: toPlace(at, route), body: JSON.stringify(body), signal: AbortSignal.timeout(route === 'files' || route === 'create' ? 25000 : route === 'search' ? 35000 : route === 'continue' ? 25000 : 12000),
+    headers: toPlace(at, route), body: JSON.stringify(body), signal: AbortSignal.timeout(route === 'files' || route === 'create' ? 25000 : route === 'search' ? 35000 : route === 'continue' ? 25000 : route === 'tidy' ? 45000 : 12000),
   });
   const value = await response.json();
   if (!response.ok) throw Object.assign(Error(value.error), { status: response.status });
@@ -1429,6 +1429,55 @@ function elsewhereRow(s) {
   b.append(badge(s.tool), label(s.name, [tool(s.tool), s.folder].filter(Boolean).join(' · ')), status(s), chev());
   return b;
 }
+// Open chats that you may be done with, see markOld() in QuotaBoo's collector.js. Nothing is closed until you say so.
+const oldChats = () => data.sessions.filter(s => s.old && matchesAccount(s.tool)).sort((a, b) => a.last - b.last);
+function oldSheet() {
+  const list = oldChats();
+  const chosen = new Set(list.filter(s => !s.old.command)); // what a chat started would stop with it
+  const count = n => n + (n === 1 ? ' chat' : ' chats');
+  const send = async (b, busy, body, said) => {
+    const controls = [...sheet.querySelectorAll('.old-chats button, .primary, .second')], label = b.textContent, current = sheet, stamp = epoch;
+    for (const e of controls) e.disabled = true;
+    b.textContent = busy;
+    try {
+      const r = await api('tidy', { ...body, chats: body.chats.map(({ tool, id }) => ({ tool, id })) });
+      const next = await api('state');
+      if (stamp !== epoch) return;
+      if (sheet === current) dismiss();
+      if (next.locked) return refresh();
+      data = next;
+      render();
+      toast(said(r));
+    } catch (e) {
+      if (stamp !== epoch) return;
+      for (const c of controls) c.disabled = false;
+      b.textContent = label;
+      failure(e);
+    }
+  };
+  const close = button('', () => send(close, 'Closing…', { do: 'close', chats: [...chosen] },
+    r => [r.closed && 'Closed ' + count(r.closed) + '.', r.open && count(r.open) + (r.open === 1 ? ' stays' : ' stay') + ' open. ' + r.why].filter(Boolean).join(' ') || 'They were closed already.'), 'primary');
+  const keep = button('Keep all', () => send(keep, 'Keeping…', { do: 'keep', chats: list }, () => 'They stay open.'), 'second');
+  const draw = () => { close.textContent = chosen.size ? 'Close ' + chosen.size : 'Close'; close.disabled = !chosen.size; };
+  const rows = list.map(s => {
+    const why = s.old.to ? 'Continued in ' + tool(s.old.to) : s.old.command ? 'Something it started is still running' : s.folder;
+    const b = button(null, () => {
+      if (!chosen.delete(s)) chosen.add(s);
+      b.setAttribute('aria-checked', String(chosen.has(s)));
+      draw();
+    }, 'row');
+    b.setAttribute('role', 'checkbox');
+    b.setAttribute('aria-checked', String(chosen.has(s)));
+    b.append(badge(s.tool), label(s.name, [age(s.last), why].filter(Boolean).join(' · ')), div('tick', icon('check', 17)));
+    return b;
+  });
+  draw();
+  showSheet('Close old chats', text('The chats are kept. Text that you typed but didn\'t send is lost.'), div('panel group old-chats', ...rows), close, keep);
+}
+function oldRow() {
+  const n = oldChats().length;
+  return n > 0 && button(div('row', icon('check'), label(n === 1 ? '1 old chat can be closed' : n + ' old chats can be closed', 'Choose which ones'), chev()), oldSheet, 'row panel old-row');
+}
 function sortedTerminals() {
   const shared = data.terminal?.shared || [];
   const account = p => sessionFor(p)?.tool || p.tool;
@@ -1447,6 +1496,7 @@ function terminals() {
   const shared = sortedTerminals();
   return [row(title('Terminals'), t.available && add), accountPicker(),
     data.files && button(div('row', icon('folder'), label('Files', 'View files and images on this computer'), chev()), () => openFiles(), 'row panel file-row'),
+    oldRow(),
     !t.available && empty('Terminals need one more program. Open Phone on your computer to see which.'),
     t.available && div('block', heading('Shared terminals', small(shared.length + ' open')),
       grouped(shared.map(p => div('chat-row', terminalRow(p, false), iconButton('close', 'Close ' + (p.folder || p.program) + ', ' + paneLabel(p), () => closeSheet(p), 'term-shortcut'))), t.error || 'None open yet.')),

@@ -13,7 +13,7 @@ const notices = require('./notifications.js');
 const accounts = require('./accounts.js');
 const { aiOf, nameOf } = accounts;
 const { command: chatCommand, codexPrograms, codexTerminals, openInWindow, writeDraft, resume, compact, ancestors, findLog, login, newChat, DIR: NOTES_DIR, WINDOWS } = require('./handoff.js');
-const { WIN, findBin, socketOf, callOf, idle, launch, notifyCommand, programsSoon } = require('./platform.js');
+const { WIN, findBin, socketOf, callOf, idle, launch, notifyCommand, programsOnlyFor, programsSoon, runsOnly } = require('./platform.js');
 const { KEPT } = require('./search.js');
 const net = require('net');
 const { setCompact, fileOf: compactFile, variable, VARIABLE } = require('./compact.js');
@@ -25,6 +25,7 @@ const backup = require('./backup.js');
 const sync = require('./sync.js');
 const openChats = require('./reopen.js');
 const shared = require('./shared-terminals.js');
+const { closeChats } = require('./close-chats.js');
 
 const APP = vscode.env.appName === 'QuotaBoo'; // in a window of its own, see app/
 const REFRESH_MS = 60e3;
@@ -403,6 +404,42 @@ function activate(context) {
     const answer = await vscode.window.showInformationMessage(`${nameOf(tool)} is back. ${plural(chats.length, 'chat')} stopped at the limit.`, go, ...(one || isPrivate() ? [] : [some]), 'Not now');
     const picked = answer === go ? chats : answer === some ? await chooseChats(chats, 'Select chats to continue') : [];
     if (picked.length) await continueStopped(picked);
+  }
+
+  // ---- Open chats that you are done with, see markOld() in collector.js and close-chats.js
+
+  let closingOld = false;
+  async function closeOld(wanted) {
+    if (closingOld) return;
+    closingOld = true;
+    try {
+      await lookAgain(); // one of them may be in use again
+      if (isPrivate()) return;
+      if (error) throw new Error(error);
+      const chats = data.sessions.filter(s => wanted.some(c => c.id === s.id && c.tool === s.tool));
+      const { closed, open } = await closeChats(chats, { sessions: data.sessions, at: Date.parse(data.generatedAt), terminal: mux });
+      data.sessions = data.sessions.filter(s => !closed.includes(s)); // at once, not only with the next reading
+      if (closed.length) vscode.window.showInformationMessage(`Closed ${plural(closed.length, 'chat')}. ${closed.length === 1 ? 'It is' : 'They are'} kept, and can be opened again from Chats.`);
+      if (open.length) vscode.window.showWarningMessage(`${plural(open.length, 'chat')} ${open.length === 1 ? 'stays' : 'stay'} open. ${[...new Set(open.map(o => o.why))].join(' ')}`);
+    } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: couldn't close the chats: ${e.message}`); }
+    closingOld = false;
+    publish({ closed: true });
+    refresh(false, true);
+  }
+  function keepOpen(wanted) {
+    const chats = data.sessions.filter(s => wanted.some(c => c.id === s.id && c.tool === s.tool));
+    try { journal.stayOpen(chats); } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: couldn't save this: ${e.message}`); return; }
+    for (const s of chats) delete s.old;
+    publish();
+  }
+  // After a chat went on in another one. Returns another answer than these two.
+  async function offerClose(s, text, ...more) {
+    const old = data.settings.closeAfter !== 'off' && data.sessions.find(isChat(s.id, s.tool));
+    if (!old || old.busy || old.waiting || !programsOnlyFor(old, data.sessions).length) return vscode.window.showInformationMessage(text, ...more);
+    const answer = await vscode.window.showInformationMessage(`${text} Close the old ${nameOf(old.tool)} chat?`, 'Close', 'Keep', ...more);
+    if (answer === 'Close') await closeOld([old]);
+    if (answer === 'Keep') keepOpen([old]);
+    return answer;
   }
 
   // ---- The chats that were open when VS Code closed, see reopen.js
@@ -1240,6 +1277,14 @@ function activate(context) {
       }
       return `opened ${vscode.workspace.name || ''}`;
     }
+    // A chat you are done with. Its terminal goes too, when nothing else runs there.
+    if (r.close !== undefined) {
+      const shell = terminal && await terminal.processId;
+      if (!shell || !runsOnly(shell, r.close ? r.pids : [0, ...r.pids], process.platform === 'linux' ? null : await programsSoon())) return 'no';
+      if (mine) mine.ended(chatsOf.get(terminal) || new Set());
+      terminal.dispose();
+      return 'opened';
+    }
     if (r.goOn) {
       if (!terminal) return r.pids.includes(process.pid) ? 'opened panel' : 'no';
       if (r.goOn === 'claude') await typeContinue(terminal); // the window that asked does it for Codex
@@ -1260,6 +1305,8 @@ function activate(context) {
     const bin = data && data.tools[r.to] && data.tools[r.to].bin;
     if (!bin || path.dirname(r.file) !== NOTES_DIR) return 'no';
     openChat({ ...r, bin });
+    const before = r.chat && data.sessions.find(isChat(r.chat.id, r.chat.tool));
+    if (before) offerClose(before, `Continued in ${nameOf(r.to)}.`).catch(() => {});
     return 'opened';
   }
   function listen() {
@@ -1336,7 +1383,7 @@ function activate(context) {
       openChat({ to: to.tool, bin: to.bin, model, file: made.file, cwd, name: s.name, from: before && before !== cwd ? before : '' });
       journal.link(s, to.tool, made.file, model);
       Promise.resolve(running).then(() => refresh(false, true));
-      if (await vscode.window.showInformationMessage(`Continued in ${to.label} with ${Math.max(1, Math.round(made.tokens / 1e3))}K tokens of notes.`, 'Show notes') === 'Show notes' && !isPrivate()) vscode.window.showTextDocument(vscode.Uri.file(made.file));
+      if (await offerClose(s, `Continued in ${to.label} with ${Math.max(1, Math.round(made.tokens / 1e3))}K tokens of notes.`, 'Show notes') === 'Show notes' && !isPrivate()) vscode.window.showTextDocument(vscode.Uri.file(made.file));
     } catch (e) { vscode.window.showErrorMessage(`QuotaBoo: couldn't continue this chat: ${e.message}`); }
   }
 
@@ -1438,6 +1485,8 @@ function activate(context) {
       if (m && m.reopen) reopen(m.reopen, m.tool);
       if (m?.reopenClosed && !isPrivate()) reopenClosed(m.reopenClosed);
       if (m === 'warnBeforeClose' && !APP) warnBeforeClose();
+      const done = Array.isArray(m?.oldChats) && data && !isPrivate() ? data.sessions.filter(s => s.old && m.oldChats.some(c => c?.id === s.id && c.tool === s.tool)) : [];
+      if (done.length) { if (m.close === true) closeOld(done); else keepOpen(done); }
       if (typeof m?.goOn === 'string' && !isPrivate()) continueFrom(m.goOn, m.tool);
       if (m === 'move' && data && data.move) moveChat(data.move);
       if (m?.switchAlert) switchFromAlert(m.switchAlert);

@@ -157,6 +157,67 @@ function inTerminal(pid) {
   try { const s = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return s.slice(s.lastIndexOf(')') + 2).split(' ')[4] !== '0'; } catch { return false; }
 }
 
+// Codex chats run in a shared background program, which doesn't say in which terminal a chat is. How Codex was started there
+// does: with the chat's id, or moments before the chat began, which its id tells. When none fits, it can be any in the folder.
+const CHAT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const beganAt = id => (/^[0-9a-f]{8}-[0-9a-f]{4}-7/i.test(id) ? parseInt(id.slice(0, 8) + id.slice(9, 13), 16) : NaN);
+function codexRunning() {
+  const all = [];
+  for (const p of fs.existsSync('/proc') ? fs.readdirSync('/proc') : []) {
+    try {
+      if (!/^\d+$/.test(p) || fs.readFileSync(`/proc/${p}/comm`, 'utf8').trim() !== 'codex' || !fs.readlinkSync(`/proc/${p}/fd/0`).startsWith('/dev/pts/')) continue;
+      const args = fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').split('\0');
+      all.push({ pid: Number(p), folder: fs.readlinkSync(`/proc/${p}/cwd`), chat: args.includes('resume') ? args.find(a => CHAT.test(a)) : undefined,
+        start: Date.now() - (os.uptime() - Number(startOf(p)) / 100) * 1000 });
+    } catch { /* not ours, or gone */ }
+  }
+  return all;
+}
+// sure: whether these really show the chat.
+function codexPrograms(cwd, id, all = codexRunning()) {
+  const here = all.filter(p => p.folder === cwd);
+  const after = p => beganAt(id) - p.start;
+  const [fresh] = here.filter(p => !p.chat && after(p) > -2000 && after(p) < 60e3).sort((a, b) => Math.abs(after(a)) - Math.abs(after(b)));
+  const found = [...all.filter(p => id && p.chat === id), ...(fresh ? [fresh] : [])]; // one chat can be on several screens
+  return { pids: (found.length ? found : here).map(p => p.pid), sure: found.length > 0 || !here.length || (here.length === 1 && !here[0].chat) };
+}
+
+// The programs that can be ended together with an open chat, and with nothing else. None when it has no terminal, and none
+// when another Codex chat may be in that terminal by now, as after /new: one of the same background program (host) that was
+// used since the one in the terminal began.
+function programsOnlyFor(s, sessions, running) {
+  if (s.pid) return s.inTerminal ? [s.pid] : [];
+  if (!/^codex(-|$)/.test(s.tool) || !s.path) return [];
+  const all = running || codexRunning();
+  const { pids, sure } = codexPrograms(s.path, s.id, all);
+  if (!sure) return [];
+  const others = sessions.filter(o => o.id !== s.id && !o.pid && o.host === s.host && /^codex(-|$)/.test(o.tool)).map(o => ({ last: o.last, pids: codexPrograms(o.path, o.id, all).pids }));
+  return pids.filter(pid => !others.some(o => o.pids.includes(pid) && o.last > all.find(p => p.pid === pid).start));
+}
+
+const childrenOf = (pid, all) => (all ? [...all].filter(([, p]) => p.parent === pid).map(([p]) => p)
+  : fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(' ').filter(Boolean).map(Number));
+// Whether an AI has a command going that it started itself, such as a server. Only Linux tells.
+function hasCommand(pid) {
+  try { return childrenOf(pid).some(p => SHELL.test(fs.readFileSync(`/proc/${p}/comm`, 'utf8').trim())); } catch { return false; }
+}
+// An AI and what it was started from in its own terminal, closest first: most often that is only a shell. What comes before
+// that is left out, because VS Code itself can have been started in another terminal. all: as from programsSoon().
+function inSameTerminal(pid, all = null) {
+  const line = ancestors(pid, all);
+  if (all) {
+    const end = line.findIndex((p, i) => i && !SHELL.test(programName(all.get(p)?.command || '')) && !/^(?:claude|codex|grok|agy|node|bun)/i.test(programName(all.get(p)?.command || '')));
+    return end < 0 ? line : line.slice(0, end);
+  }
+  const tty = p => { try { const stat = fs.readFileSync(`/proc/${p}/stat`, 'utf8'); return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[4]; } catch { return '0'; } };
+  const own = tty(pid);
+  return line.filter((p, i) => !i || (own !== '0' && tty(p) === own));
+}
+// Whether a terminal's shell runs nothing but these. When that can't be seen, something else may be in it.
+function runsOnly(shell, pids, all = null) {
+  try { return pids[0] === shell || (!all || all.has(shell)) && childrenOf(shell, all).every(p => pids.includes(p)); } catch { return false; }
+}
+
 // Where a VS Code window listens. Windows has no socket files, so there the file only marks a named pipe.
 const socketOf = file => (WIN ? `\\\\.\\pipe\\quotaboo-${path.basename(file, '.sock')}` : file);
 
@@ -183,4 +244,4 @@ function openTerminal(cwd, line, failed = () => {}) {
     .on('exit', code => { if (MAC && code) failed(new Error('macOS did not let QuotaBoo open Terminal. Allow it in System Settings > Privacy & Security > Automation.')); }).unref();
 }
 
-module.exports = { WIN, MAC, findBin, newFolders, launch, programsSoon, programName, notify, notifyBatch, notifyCommand, alive, startOf, stillRuns, idle, ancestors, programOf, inTerminal, socketOf, quote, callOf, outside, openTerminal, execFile };
+module.exports = { WIN, MAC, findBin, newFolders, launch, codexRunning, codexPrograms, programsOnlyFor, hasCommand, inSameTerminal, runsOnly, programsSoon, programName, notify, notifyBatch, notifyCommand, alive, startOf, stillRuns, idle, ancestors, programOf, inTerminal, socketOf, quote, callOf, outside, openTerminal, execFile };

@@ -582,6 +582,108 @@ test('a chat moves from its own terminal to a shared one, and says so in the old
   assert.equal((await shared.list()).find(p => p.id === copy.id).chat, undefined);
 });
 
+test('old chats are closed with their terminals, and only when nothing else is in the way', { skip: !linux || !require('../platform.js').findBin('tmux') }, async t => {
+  const fs = require('fs');
+  const { execFile } = require('child_process');
+  const { closeChats } = require('../close-chats.js');
+  const { alive } = require('../platform.js');
+  const tmux = (bin, args, input) => new Promise((resolve, reject) => {
+    const child = execFile(bin, ['-S', root + '/close.sock', '-f', '/dev/null', ...args.slice(2)], { timeout: 4000, env: { ...process.env, TMUX: '', SHELL: '/bin/sh' } },
+      (err, out, stderr) => err ? reject(Object.assign(err, { stderr })) : resolve(out));
+    child.stdin.on('error', () => {}).end(input);
+  });
+  const bin = require('../platform.js').findBin('tmux');
+  const until = async look => { for (let n = 0; n < 80; n++) { const r = await look(); if (r) return r; await new Promise(ok => setTimeout(ok, 50)); } return assert.fail('Waited too long'); };
+  const fake = root + '/bin/claude';
+  put(fake, '#!/bin/sh\nwhile :; do sleep 0.1; done\n');
+  fs.chmodSync(fake, 0o755);
+  const shared = terminals({ projects: [root], execute: tmux, bin });
+  t.after(() => tmux(bin, ['-L', 'quotaboo', 'kill-server']).catch(() => {}));
+  const children = pid => fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(' ').filter(Boolean);
+  const ids = [1, 2, 3, 4].map(n => `${String(n).repeat(8)}-7d11-4c3e-9b7a-5a1d3c9e2b10`);
+  const note = (s, more) => put(`${root}/claude/sessions/${s.pid}.json`, JSON.stringify({ pid: s.pid, sessionId: s.id, status: 'idle', ...more }));
+  const log = (s, age) => { const f = `${root}/claude/projects/p/${s.id}.jsonl`; put(f, '{}\n'); const at = new Date(Date.now() - age); fs.utimesSync(f, at, at); };
+  // before: a program that the same terminal already runs.
+  const open = async (id, before = '') => {
+    const pane = await shared.open(root, noCheck);
+    await shared.start(pane, `${before}'${fake}'`, '');
+    const pid = await until(() => Number(children(pane.pid).find(p => /^claude/.test(fs.readFileSync(`/proc/${p}/comm`, 'utf8')))));
+    const s = { tool: 'claude', id, path: root, pid, inTerminal: true, name: id, last: 1 };
+    note(s); log(s, 3600e3);
+    return { s, pane };
+  };
+  const asked = [];
+  const shut = (chats, more) => closeChats(chats, { sessions: chats, at: Date.now(), terminal: shared, ask: async r => { asked.push(r); return false; }, ...more });
+  const why = r => r.open.map(o => o.why);
+
+  const one = await open(ids[0]), two = await open(ids[1], 'sleep 60 & ');
+  // Anything that says that it may be in use keeps it open.
+  for (const change of [() => note(one.s, { status: 'busy' }), () => note(one.s, { status: 'waiting' }), () => log(one.s, 0)]) {
+    change();
+    assert.deepEqual(why(await shut([one.s])), ['It was used just now.']);
+    note(one.s); log(one.s, 3600e3);
+  }
+  note(one.s, { sessionId: ids[3] });
+  assert.match(why(await shut([one.s]))[0], /Another chat is open/);
+  note(one.s);
+  assert.match(why(await shut([{ ...one.s, inTerminal: false }]))[0], /can't tell which terminal/);
+  let checks = 0;
+  await assert.rejects(shut([one.s, two.s], { check: () => { if (++checks > 1) throw Object.assign(Error('removed'), { public: true }); } }), /removed/);
+  assert.deepEqual([alive(one.s.pid), alive(two.s.pid), asked.length, (await shared.list()).length], [true, true, 0, 2]);
+
+  // The first goes with its terminal. In the second, something else runs too, so only the chat ends.
+  const done = await shut([one.s, two.s]);
+  assert.deepEqual([done.closed.map(s => s.id), done.open], [ids.slice(0, 2), []]);
+  await until(() => !alive(one.s.pid) && !alive(two.s.pid));
+  assert.deepEqual((await shared.list()).map(p => p.id), [two.pane.id]);
+  assert.equal(children(two.pane.pid).length, 1);
+  await until(async () => /closed with QuotaBoo/.test((await shared.screen(two.pane.id)).text.replace(/\n/g, ' ')));
+
+  // A window that shows a shared terminal is asked to close that one as well, once its viewer has ended.
+  const three = await open(ids[2]);
+  const viewer = require('child_process').spawn('script', ['-qfc', `TMUX= '${bin}' -S '${root}/close.sock' attach-session -t '$${three.pane.session}'; exec sleep 60`, '/dev/null'], { detached: true, stdio: 'ignore', env: { ...process.env, TERM: 'xterm' } });
+  t.after(() => { try { process.kill(-viewer.pid); } catch { /* ended */ } });
+  const [client] = await until(async () => { const v = await shared.viewers(three.pane); return v.length && v; });
+  await shut([three.s]);
+  assert.ok(!alive(three.s.pid) && !alive(client));
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].close, 0);
+  assert.ok(asked[0].pids.length && !asked[0].pids.includes(client) && !asked[0].pids.includes(viewer.pid)); // only what is in that terminal
+
+  // In a terminal that isn't shared, the window that has it is asked. When none has, the chat ends by itself.
+  const own = terminals({ projects: [root], execute: async () => '', bin });
+  const four = await open(ids[3]);
+  asked.length = 0;
+  const line = { pids: [four.s.pid, four.pane.pid], close: four.s.pid };
+  assert.equal((await shut([four.s], { terminal: own, ask: async r => { asked.push(r); return true; } })).closed.length, 1);
+  assert.deepEqual([asked, alive(four.s.pid)], [[line], true]); // that window does the rest
+  assert.equal((await shut([four.s], { terminal: own })).closed.length, 1);
+  assert.ok(!alive(four.s.pid) && alive(four.pane.pid));
+});
+
+test('a phone closes or keeps only the old chats that are suggested to it', { skip: !linux }, async t => {
+  const child = require('child_process').spawn('script', ['-qfc', 'exec sleep 60', '/dev/null'], { detached: true, stdio: 'ignore' });
+  t.after(() => { try { process.kill(-child.pid); } catch { /* ended */ } });
+  const at = new Date(Date.now() - 20e3).toISOString();
+  const chat = (id, more) => ({ id, tool: 'claude', name: id, path: project, last: 5, ...more });
+  const write = when => put(latest, JSON.stringify({ ...reading, generatedAt: when, sessions: [chat('old-chat-1', { old: {} }), chat('old-chat-2', { old: { to: 'codex', command: true, secret: 1 } }), chat('new-chat-1')] }));
+  write(at);
+  const r = createRemote({ terminal: stub().terminal });
+  const old = async control => (await r.state(control)).sessions.map(s => s.old);
+  assert.deepEqual(await old(true), [{}, { to: 'codex', command: true }, undefined]);
+  assert.deepEqual(await old(false), [undefined, undefined, undefined]);
+  const ask = (what, ...ids) => r.action('tidy', { do: what, chats: ids.map(id => ({ tool: 'claude', id })) }, noCheck);
+  for (const body of [{}, { do: 'close' }, { do: 'close', chats: [] }, { do: 'end', chats: [{}] }]) await assert.rejects(r.action('tidy', body, noCheck), /Choose the chats/);
+  assert.deepEqual(await ask('close', 'new-chat-1', 'other'), { closed: 0, open: 0, why: undefined });
+  assert.deepEqual(await ask('close', 'old-chat-1'), { closed: 0, open: 1, why: "QuotaBoo can't tell which terminal it is in." }); // it has no program any more
+  await ask('keep', 'old-chat-1', 'new-chat-1');
+  assert.deepEqual(Object.keys(require('../journal.js').staying()), ['claude:old-chat-1']);
+  assert.deepEqual((await old(true)).filter(Boolean).length, 1); // at once
+  write(new Date(Date.now() + 1000).toISOString());
+  assert.deepEqual((await old(true)).filter(Boolean).length, 2); // the next reading decides again
+  put(latest, JSON.stringify(reading));
+});
+
 test('a file from the phone gets a safe name of its own, for its owner only, and goes after 30 days', async () => {
   const fs = require('node:fs'), inbox = (root + '/data/from-phone').replace(/\\/g, '/');
   const own = createRemote({ terminal: stub().terminal });

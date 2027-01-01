@@ -453,6 +453,81 @@ test('an AI that is switched off, or only installed, is never suggested in an al
   fs.rmSync(`${process.env.QUOTABOO_DATA_DIR}/config.json`);
 });
 
+test('old: only the programs that show this chat and no other one may be closed with it', () => {
+  const { programsOnlyFor } = require('../platform.js');
+  const [A, B, C] = ['a', 'b', 'c'].map(x => `${x.repeat(8)}-cfd3-46c2-ace5-70887fee114c`);
+  const running = [{ pid: 10, folder: '/srv', chat: A, start: 1000 }, { pid: 20, folder: '/srv', chat: B, start: 1000 }];
+  const chat = (id, last, more) => ({ tool: 'codex', id, path: '/srv', host: 5, last, ...more });
+  const of = (s, others = [], all = running) => programsOnlyFor(s, [s, ...others], all);
+  assert.deepStrictEqual(of(chat(A, 500), [chat(B, 900)]), [10]);
+  // C is open in one of the two since /new or /resume there, and nobody knows in which.
+  assert.deepStrictEqual(of(chat(A, 500), [chat(B, 900), chat(C, 2000)]), []);
+  assert.deepStrictEqual(of(chat(A, 500), [chat(C, 900)]), [10]); // not used since these began
+  assert.deepStrictEqual(of(chat(A, 500), [chat(C, 2000, { host: 6 })]), [10]); // that one is in a side panel
+  assert.deepStrictEqual(of(chat(C, 500)), []); // it can be in either
+  // The only Codex in a folder, which two chats can be in.
+  const one = [{ pid: 30, folder: '/srv', start: 1000 }];
+  assert.deepStrictEqual([of(chat(A, 1500), [], one), of(chat(A, 1500), [chat(C, 2000)], one), of(chat(C, 2000), [chat(A, 900)], one)], [[30], [], [30]]);
+  assert.deepStrictEqual([of(chat(A, 1, { pid: 7, inTerminal: true })), of(chat(A, 1, { pid: 7, inTerminal: false })), of({ ...chat(A, 1), tool: 'claude' })], [[7], [], []]);
+});
+
+test('old: on Windows and macOS a terminal counts as free for closing only when the whole list of programs says so', () => {
+  const { inSameTerminal, runsOnly } = require('../platform.js');
+  // VS Code > PowerShell > the small program that npm installs > node > Claude, and next to it a shell with a server.
+  const all = new Map([[10, 0, 'C:\\Windows\\explorer.exe'], [20, 10, '"C:\\Programs\\Code.exe" --type=ptyHost'], [30, 20, 'C:\\Windows\\powershell.exe -NoExit'], [40, 30, 'cmd.exe /c claude.cmd'],
+    [50, 40, '"C:\\Program Files\\nodejs\\node.exe" cli.js'], [60, 50, 'C:\\bin\\claude.exe'], [70, 20, 'pwsh.exe'], [80, 70, 'C:\\bin\\codex.exe'], [90, 70, 'python.exe -m http.server']]
+    .map(([pid, parent, command]) => [pid, { parent, command }]));
+  const line = inSameTerminal(60, all);
+  assert.deepStrictEqual([line, inSameTerminal(80, all)], [[60, 50, 40, 30], [80, 70]]); // never VS Code itself
+  assert.deepStrictEqual([runsOnly(30, line, all), runsOnly(70, [80, 70], all), runsOnly(70, line, all)], [true, false, false]);
+  assert.strictEqual(runsOnly(30, line, new Map()), false); // the list couldn't be read
+  // After a shared terminal was closed: the shell that showed it must be empty.
+  const after = new Map([...all].filter(([pid]) => ![40, 50, 60].includes(pid)));
+  assert.deepStrictEqual([runsOnly(30, [0, 30], after), runsOnly(30, [0, 30], all), runsOnly(70, [0, 70], after)], [true, false, false]);
+});
+
+test('old: chats not used for days or continued elsewhere are marked, never one that works, waits, stays or has no terminal', { skip: !linux }, async t => {
+  const { execFileSync, spawn } = require('child_process');
+  const dir = `${root}/old`;
+  const now = Date.now();
+  const names = ['resting', 'recent', 'moved', 'working', 'waiting', 'serving', 'kept', 'used', 'back', 'panel'];
+  const id = n => `${String(names.indexOf(n)).repeat(8)}-1111-4222-8333-444444444444`;
+  const procs = [];
+  t.after(() => { for (const p of procs) try { process.kill(-p.pid); } catch { /* ended */ } });
+  // Each one runs in a terminal of its own, except for the side panel.
+  const open = async (name, line) => {
+    const p = spawn(name === 'panel' ? 'setsid' : 'script', name === 'panel' ? ['sleep', '60'] : ['-qfc', `echo $$ > '${dir}/${name}.pid'; ${line || 'exec sleep 60'}`, '/dev/null'], { detached: true, stdio: 'ignore' });
+    procs.push(p);
+    if (name === 'panel') return p.pid;
+    for (let i = 0; i < 200; i++) { const pid = Number(readJson(`${dir}/${name}.pid`, 0)); if (pid) return pid; await new Promise(ok => setTimeout(ok, 20)); }
+    return assert.fail('no terminal');
+  };
+  fs.mkdirSync(dir, { recursive: true });
+  const ages = { resting: 30 * 60, recent: 20 * 60, moved: 30, working: 30 * 60, waiting: 30 * 60, serving: 80 * 60, kept: 30 * 60, used: 30 * 60, back: 10, panel: 30 * 60 };
+  for (const n of names) {
+    const last = now - ages[n] * MIN;
+    const pid = await open(n, n === 'serving' && 'bash -c "sleep 60; true" & exec sleep 60');
+    const start = execFileSync('sh', ['-c', `sed 's/.*) //' /proc/${pid}/stat | cut -d' ' -f20`], { encoding: 'utf8' }).trim();
+    put(`${dir}/claude/sessions/${pid}.json`, JSON.stringify({ pid, procStart: start, sessionId: id(n), cwd: dir, name: n, entrypoint: n === 'panel' ? 'claude-vscode' : 'cli', status: n === 'working' ? 'busy' : n === 'waiting' ? 'waiting' : 'idle', updatedAt: last }));
+    put(`${dir}/claude/projects/p/${id(n)}.jsonl`, lines([{ type: 'assistant', timestamp: new Date(last).toISOString(), cwd: dir, message: { id: n, model: 'claude-opus-5-5', content: [], usage: { input_tokens: 10, output_tokens: 5 } } }]));
+  }
+  // Two went on in Codex, which has read the notes. One of them was used again since. A third was only meant to.
+  const went = (n, minutes, target) => put(`${dir}/data/timeline/${n}.json`, JSON.stringify({ at: now - minutes * MIN, tool: 'claude', id: id(n), name: n, to: 'codex', target, notes: `${n}.md` }));
+  went('moved', 29, 'x'); went('back', 20, 'y'); went('recent', 5);
+  const last = n => now - ages[n] * MIN;
+  put(`${dir}/data/stay-open.json`, JSON.stringify({ [`claude:${id('kept')}`]: { last: last('kept'), at: now }, [`claude:${id('used')}`]: { last: last('used') - 60e3, at: now } }));
+  const marked = config => {
+    put(`${dir}/data/config.json`, JSON.stringify(config));
+    const r = collectIn(dir, { now });
+    assert.strictEqual(r.sessions.length, names.length);
+    assert.strictEqual(Boolean(r.since.old), r.sessions.some(s => s.old));
+    return Object.fromEntries(r.sessions.filter(s => s.old).map(s => [s.name, s.old]).sort());
+  };
+  assert.deepStrictEqual(marked({}), { moved: { to: 'codex' }, resting: {}, serving: { command: true }, used: {} });
+  assert.deepStrictEqual(marked({ closeAfter: '3' }), { moved: { to: 'codex' }, serving: { command: true } });
+  assert.deepStrictEqual(marked({ closeAfter: 'off' }), {});
+});
+
 test('a chat gets a score from ten calls on, and its signals from the first', () => {
   const at = Date.now();
   const chat = count => ({ [`grok:chat-${count}`]: { rows: {}, last: { '/srv/boat': at }, activity: { at, reads: [], edits: [], count, repeats: 0, failures: 1, large: 0 } } });

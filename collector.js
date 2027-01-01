@@ -16,7 +16,7 @@ const { readSettings, folderLimits } = require('./settings.js');
 const compacting = require('./compact.js');
 const { storage } = require('./storage.js');
 const antigravity = require('./antigravity.js');
-const { findBin, launch, notifyBatch, alive, stillRuns } = require('./platform.js');
+const { findBin, launch, notifyBatch, alive, stillRuns, inTerminal, codexRunning, programsOnlyFor, hasCommand } = require('./platform.js');
 const sync = require('./sync.js');
 const grokFiles = require('./grok.js');
 const accounts = require('./accounts.js');
@@ -964,6 +964,23 @@ function whatIsLeft(tools) {
   return { lines, note: blocked.join('. ') || null };
 }
 
+// Open chats that you may be done with: not used for days, or continued in another chat. Closing them is only ever suggested.
+// Never one that works, waits for you or can go on after a reset, and only those whose terminal is known for certain.
+// to: where it was continued. command: something that it started still runs, and would stop.
+function markOld(sessions, now) {
+  if (settings.closeAfter === 'off') return;
+  const [moved, staying] = [journal.moved(), journal.staying()];
+  let codex;
+  for (const s of sessions) {
+    const key = `${s.tool}:${s.id}`;
+    if (s.busy || s.waiting || !s.last || staying[key]?.last >= s.last) continue;
+    const to = s.last < (moved.get(key)?.at || 0) + 60e3 ? moved.get(key).to : undefined;
+    if (!to && (s.stopped || now - s.last < Number(settings.closeAfter) * 864e5)) continue;
+    const pids = programsOnlyFor(s, sessions, codex ||= codexRunning());
+    if (pids.length) s.old = { to, command: pids.some(hasCommand) || undefined };
+  }
+}
+
 // Long chats use up limits fastest, because the whole chat is read again for every reply.
 function markLongChats(sessions) {
   for (const s of sessions) {
@@ -1218,11 +1235,12 @@ function openSessions(state, gemini = {}) {
   //   running: a reply has begun and not ended. step: when something last happened in it. waiting: since when it needs you.
   // After ten silent minutes a reply only counts as running when the add-on still expects its end too. `sure` skips that.
   // pid: the program in whose terminal the chat is. host: the one that has it open without a terminal, as for a side panel.
-  const push = (id, tool, name, cwd, { running, step = 0, waiting, sure }, last, st, pid, host) => {
+  // panel: the AI itself says that it has no terminal. Linux shows that for every program.
+  const push = (id, tool, name, cwd, { running, step = 0, waiting, sure, panel }, last, st, pid, host) => {
     const { sent, asked } = noted(id);
     if (running && !waiting && asked > Math.max(sent, step)) waiting = asked;
     out.push({
-      id, tool, pid, host, name: name || 'Untitled', folder: path.basename(projectOf(cwd || HOME, cache)), path: cwd, at: projectOf(newest(st) || cwd || HOME, cache), last: last || 0, lastLabel: last ? dayTime(last) : '',
+      id, tool, pid, host, inTerminal: Boolean(pid) && (process.platform === 'linux' ? inTerminal(pid) : !panel), name: name || 'Untitled', folder: path.basename(projectOf(cwd || HOME, cache)), path: cwd, at: projectOf(newest(st) || cwd || HOME, cache), last: last || 0, lastLabel: last ? dayTime(last) : '',
       busy: Boolean(running && !waiting && (sure || sent || Date.now() - Math.max(step, last || 0) < ACTIVE_MS)), started: sent || undefined, waiting: waiting || undefined,
       context: (st && st.ctx) || 0, contextMax: (st && st.ctxMax) || 0,
     });
@@ -1256,7 +1274,7 @@ function openSessions(state, gemini = {}) {
     if (!s || !alive(s.pid, s.procStart)) continue;
     const st = find(key, `/${s.sessionId}.jsonl`);
     const since = s.statusUpdatedAt || s.updatedAt || 0;
-    push(s.sessionId, key, s.name, s.cwd, { running: s.status === 'busy', step: Math.max(stepOf(st), since), waiting: s.status === 'waiting' && (since || Date.now()), sure: true }, latest(st) || s.updatedAt, st, s.pid);
+    push(s.sessionId, key, s.name, s.cwd, { running: s.status === 'busy', step: Math.max(stepOf(st), since), waiting: s.status === 'waiting' && (since || Date.now()), sure: true, panel: (s.entrypoint || 'cli') !== 'cli' }, latest(st) || s.updatedAt, st, s.pid);
   }
 
   // Codex keeps a lock on every session it has open. Only Linux shows those.
@@ -1497,6 +1515,7 @@ function cameUp({ tools, sessions, move, left, storage }, now) {
   }
   if (move) found.push([`move-${move.from}`]);
   if (left?.note) found.push(['left']);
+  if (sessions.some(s => s.old)) found.push(['old']);
   if (storage?.disk?.low) found.push(['disk']);
   const file = path.join(DIRS.data, 'attention.json');
   const { read, seen: before = {} } = readJson(file, null) || {};
@@ -1662,6 +1681,8 @@ async function collect({ force = false, showProgress = false } = {}) {
     delete s.limit;
     if (found) Object.assign(s, { stopped: found, action: found.ready ? 'Ready to continue' : 'Stopped at the limit' });
   }
+  const timeline = journal.timeline(origins); // it finds where a chat was continued
+  markOld(sessions, Number(now));
   for (const tell of back) tell(sessions.map(s => ({ tool: s.tool, stopped: s.stopped, sameAs: tools[s.tool]?.sameAs })));
   if (settings.sessionAlerts) {
     for (const c of analysis.conflicts) notifyOnce('overlap-' + c.key + '-' + Math.floor(now / 3600e3), 'Two chats edited the same file', 'Check ' + c.file + ' for conflicting changes.', { kind: 'conflict', severity: 'warning' });
@@ -1673,7 +1694,6 @@ async function collect({ force = false, showProgress = false } = {}) {
         `${s.name} (${s.folder})`, { kind: 'stall', severity: 'warning', tool: s.tool, chat: s.id });
     }
   }
-  const timeline = journal.timeline(origins);
   const recovery = journal.checkpoints(sessions, settings.recovery);
   const tipList = insights.tips(state.files, tools, autoCompact).filter(t => !(config.hiddenTips || []).includes(t.id));
   weeklyTip(tipList);

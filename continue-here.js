@@ -27,14 +27,20 @@ function way(s, system = process.platform) {
   return accounts.aiOf(s.tool) === 'antigravity' ? undefined : 'copy';
 }
 
+// The chat has to be the one that its program has open now. Says what it is doing, and when the program began.
+function look(s) {
+  const start = startOf(s.pid);
+  if (process.platform === 'linux' ? !start || !AI.test(read(`/proc/${s.pid}/comm`)) : !alive(s.pid)) throw problem('This chat has just closed on the computer. Try again in a minute.');
+  // Claude says at every moment which chat it has open and whether it works. For the others, the last reading has to do.
+  const now = accounts.aiOf(s.tool) === 'claude' ? readJson(path.join(accounts.homeOf(s.tool), 'sessions', `${s.pid}.json`), null) : { sessionId: s.id, status: s.busy ? 'busy' : s.waiting ? 'waiting' : '' };
+  if (!now || now.sessionId !== s.id || !alive(s.pid, now.procStart)) throw problem('Another chat is open in that terminal now. Try again in a minute.');
+  return { start, status: now.status };
+}
+
 // Asks the program to end, like closing its terminal would. It is never forced.
 async function leave(s, check, patience) {
-  const start = startOf(s.pid);
-  if (!start || !AI.test(read(`/proc/${s.pid}/comm`))) throw problem('This chat has just closed on the computer. Try again in a minute.');
-  // Claude says at every moment which chat it has open and whether it works. For the others, the last reading has to do.
-  const now = accounts.aiOf(s.tool) === 'claude' ? readJson(path.join(accounts.homeOf(s.tool), 'sessions', `${s.pid}.json`), null) : { sessionId: s.id, status: s.busy ? 'busy' : '' };
-  if (!now || now.sessionId !== s.id || !alive(s.pid, now.procStart)) throw problem('Another chat is open in that terminal now. Try again in a minute.');
-  if (now.status === 'busy') throw problem('This chat is working now. Continue here once it has finished.');
+  const { start, status } = look(s);
+  if (status === 'busy') throw problem('This chat is working now. Continue here once it has finished.');
   let tty = '';
   try { tty = fs.readlinkSync(`/proc/${s.pid}/fd/0`); } catch { /* it ends below or not at all */ }
   const from = ancestors(s.pid).slice(1);
@@ -80,4 +86,4 @@ async function continueHere({ s, open, bin, terminal, check, patience = 8000, as
   return { id: pane.id };
 }
 
-module.exports = { continueHere, way };
+module.exports = { continueHere, way, look, leave, tell };

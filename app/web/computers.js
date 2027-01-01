@@ -13,7 +13,7 @@ const PORT = 4390;
 const LIMIT = 8; // computers
 const LARGEST = 8e6; // bytes of one answer
 // What is passed on, and how long an answer may take. Pairing, alerts and signing out stay with the main computer.
-const PASSED = { state: 8000, screen: 8000, input: 8000, scroll: 8000, show: 8000, close: 8000, create: 20000, account: 10000, chat: 10000, continue: 23000, search: 33000, files: 20000, file: 80000, transcribe: 55000 };
+const PASSED = { state: 8000, screen: 8000, input: 8000, scroll: 8000, show: 8000, close: 8000, tidy: 40000, create: 20000, account: 10000, chat: 10000, continue: 23000, search: 33000, files: 20000, file: 80000, transcribe: 55000 };
 
 const hash = data => createHash('sha256').update(data).digest();
 const random = () => randomBytes(32).toString('base64url');

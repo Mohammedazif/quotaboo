@@ -63,7 +63,7 @@ function newPanel(type) {
   };
   return p;
 }
-const newTerminal = more => ({ sent: [], shown: 0, show() { this.shown++; }, sendText(t) { this.sent.push(t); }, ...more });
+const newTerminal = more => ({ sent: [], shown: 0, gone: 0, show() { this.shown++; }, dispose() { this.gone++; }, sendText(t) { this.sent.push(t); }, ...more });
 
 let stop = null; // ends the extension of the test that is running
 afterEach(() => stop && stop());
@@ -1533,6 +1533,93 @@ test('phone: a terminal whose chat moved shows the shared one, but only when not
   assert.deepStrictEqual([w.terminals[0].sent.length, w.terminals[1].sent.length], [1, 0]);
   shell.kill();
   await stop();
+});
+
+// A terminal with a shell, and in it a chat that hasn't been used for two days. also: what else the shell runs.
+async function oldChat(t, name, also = '') {
+  const { dir, project } = home(name);
+  const claude = `${dir}/bin/claude-chat`, last = new Date(Date.now() - 2 * 864e5);
+  put(claude, '#!/bin/sh\nwhile :; do sleep 0.1; done\n');
+  fs.chmodSync(claude, 0o755);
+  const p = spawn('script', ['-qfc', `bash -c '${also} ${claude} & echo "$$ $!" > ${dir}/pids; wait'; true`, '/dev/null'], { detached: true, stdio: 'ignore' });
+  p.unref(); // stop() waits for every program that isn't
+  t.after(() => { try { process.kill(-p.pid); } catch { /* ended */ } });
+  const [shell, pid] = await until(() => { try { const r = fs.readFileSync(`${dir}/pids`, 'utf8').trim().split(' ').map(Number); return r.length === 2 && r; } catch { return null; } }, 'the chat');
+  t.after(() => { for (const x of [shell, pid]) try { process.kill(x); } catch { /* ended */ } });
+  put(`${dir}/claude/sessions/1.json`, JSON.stringify({ pid, sessionId: ID, cwd: project, name: 'Zebra checkout', status: 'idle', updatedAt: last.getTime() }));
+  fs.copyFileSync(`${dir}/claude/sessions/1.json`, `${dir}/claude/sessions/${pid}.json`);
+  fs.rmSync(`${dir}/claude/sessions/1.json`);
+  const log = `${dir}/claude/projects/p/${ID}.jsonl`;
+  put(log, fs.readFileSync(log, 'utf8').replace(/"timestamp":"[^"]*"/g, `"timestamp":"${last.toISOString()}"`));
+  fs.utimesSync(log, last, last);
+  return { dir, project, shell, pid, runs: () => require('../platform.js').alive(pid) };
+}
+
+test('old chats: closed from the page with their tab, and only ones that are suggested', { skip: !linux }, async t => {
+  const { dir, shell, runs } = await oldChat(t, 'old-tab');
+  const w = start(dir, { terminals: [process.ppid, shell], folders: [dir] });
+  const page = await w.open();
+  assert.deepStrictEqual(page.data().sessions.map(s => s.old), [{}]);
+  const mine = () => names(`${dir}/data/open-chats`).flatMap(f => readJson(`${dir}/data/open-chats/${f}`).chats.map(c => c.id));
+  await until(() => mine().includes(ID), 'the note of what is open');
+  for (const m of [{ oldChats: [{ id: 'other', tool: 'claude' }], close: true }, { oldChats: 'all', close: true }, { oldChats: [null, 1], close: true }]) page.send(m);
+  await moment();
+  assert.deepStrictEqual([w.terminals.map(x => x.gone), w.asked], [[0, 0], []]);
+  page.send({ oldChats: [{ id: ID, tool: 'claude' }], close: true });
+  await until(() => w.said('Closed 1 chat. It is kept, and can be opened again from Chats.'), 'the message');
+  assert.deepStrictEqual(w.terminals.map(x => x.gone), [0, 1]);
+  assert.ok(runs()); // VS Code ends what is in the tab, and this stand-in doesn't
+  assert.ok(page.posted.some(m => m.closed && !m.data.sessions.length));
+  assert.deepStrictEqual(mine(), []); // so it isn't offered again after VS Code closes
+});
+
+test('old chats: a tab with something else in it stays, and only the chat ends', { skip: !linux }, async t => {
+  const { dir, shell, runs } = await oldChat(t, 'old-busy', 'sleep 60 &');
+  const w = start(dir, { terminals: [shell] });
+  const page = await w.open();
+  page.send({ oldChats: [{ id: ID, tool: 'claude' }], close: true });
+  await until(() => w.said(/^Closed 1 chat/), 'the message');
+  assert.deepStrictEqual([w.terminals[0].gone, runs()], [0, false]);
+});
+
+test('old chats: one that is used again stays open, and "Keep all" is remembered until then', { skip: !linux }, async t => {
+  const { dir, shell, pid, runs } = await oldChat(t, 'old-again');
+  const w = start(dir, { terminals: [shell] });
+  const page = await w.open();
+  const file = `${dir}/claude/sessions/${pid}.json`;
+  put(file, JSON.stringify({ ...readJson(file), status: 'busy' }));
+  page.send({ oldChats: [{ id: ID, tool: 'claude' }], close: true });
+  await until(() => w.said('1 chat stays open. It was used just now.'), 'the message');
+  assert.deepStrictEqual([w.terminals[0].gone, runs()], [0, true]);
+  put(file, JSON.stringify({ ...readJson(file), status: 'idle' }));
+  await idle();
+  page.send('refresh');
+  await until(() => page.data().sessions[0].old, 'the suggestion');
+  page.send({ oldChats: [{ id: ID, tool: 'claude' }], close: false });
+  await until(() => !page.data().sessions[0].old, 'the page without it');
+  await idle();
+  page.posted.length = 0;
+  page.send('refresh');
+  await until(() => page.data(), 'the next reading');
+  assert.strictEqual(page.data().sessions[0].old, undefined);
+});
+
+test('old chats: after continuing in another AI you are asked about the old one', { skip: !linux }, async t => {
+  for (const [name, answer, config] of [['moved-close', 'Close'], ['moved-keep', 'Keep'], ['moved-off', undefined, { closeAfter: 'off' }]]) {
+    const { dir, shell } = await oldChat(t, name);
+    if (config) put(`${dir}/data/config.json`, JSON.stringify({ setupDone: true, ...config }));
+    const w = start(dir, { terminals: [shell], choose: (kind, text, items) => (/Close the old Claude chat\?$/.test(text) ? answer : toCodex(kind, text, items)) });
+    const page = await w.open();
+    page.send({ continueChat: ID });
+    loadPage(await w.review()).send.onclick();
+    const q = await until(() => w.asked.find(a => /^Continued in Codex/.test(a.text)), 'the message');
+    assert.deepStrictEqual(q.items, answer ? ['Close', 'Keep', 'Show notes'] : ['Show notes']);
+    if (answer === 'Close') await until(() => w.said(/^Closed 1 chat/), 'the end');
+    if (answer === 'Keep') await until(() => readJson(`${dir}/data/stay-open.json`, null), 'the note');
+    await idle();
+    assert.strictEqual(w.terminals[0].gone, answer === 'Close' ? 1 : 0);
+    await stop();
+  }
 });
 
 test('limit: Codex takes the message itself, in the account of the chat', { skip: !linux }, async () => {

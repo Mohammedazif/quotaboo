@@ -410,6 +410,35 @@ test('pages: in Privacy mode there is no Clean up, and the weekly picture has to
   }
 });
 
+test('pages: old chats are listed with what closing them means, and nothing is sent before a click', () => {
+  const page = pages();
+  const d = reading();
+  const [s] = d.sessions, chat = (n, days, old) => ({ ...s, id: `old-${n}`, name: `Chat ${n}`, tool: 'claude', busy: false, waiting: undefined, stall: undefined, stopped: undefined, last: Date.now() - days * DAY - 1000, old });
+  d.sessions = [chat(1, 1, {}), chat(2, 3, { command: true }), chat(3, 0, { to: 'codex' }), chat(4, 9)];
+  assert.match(page.show(d, 'overview'), /2 chats not used for a day, 1 continued in a new chat/);
+  assert.match(page.show({ ...d, sessions: d.sessions.slice(2), settings: { ...d.settings, closeAfter: '3' } }, 'overview'), /1 chat continued in a new chat/);
+  page.show(d, 'overview');
+  page.click('Review');
+  const text = page.app.text;
+  assert.match(text, /Close 2/); // not the one with something running
+  assert.match(text, /Chat 2.*Something it started is still running.*3 days ago.*Chat 1.*1 day ago.*Chat 3.*Continued in Codex.*Today/s);
+  assert.doesNotMatch(text, /Chat 4/);
+  const sent = () => page.sent().filter(m => m?.oldChats).map(m => [m.close, ...m.oldChats.map(c => c.id)]);
+  page.type('Close Chat 2', 'on', { checked: true });
+  page.type('Close Chat 1', 'on', { checked: false });
+  page.show(d); // a new reading changes none of that
+  assert.deepStrictEqual(sent(), []);
+  page.click('Close 2');
+  assert.deepStrictEqual(sent(), [[true, 'old-2', 'old-3']]);
+  assert.match(page.app.text, /Closing…/);
+  page.show({ ...d, sessions: d.sessions.slice(0, 1) }, undefined, { closed: true });
+  page.click('Keep all');
+  assert.deepStrictEqual(sent(), [[false, 'old-1']]);
+  assert.match(page.show({ ...d, sessions: [] }, 'close'), /No old chats are open/);
+  assert.doesNotMatch(page.show(inPrivate({ ...d }), 'overview'), /Review/);
+  assert.doesNotMatch(page.show(inPrivate({ ...d }), 'close'), /Close old chats/);
+});
+
 test('pages: a long list on the Overview scrolls inside its card, and a new reading leaves it there', () => {
   const page = pages();
   const d = reading();

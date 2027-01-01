@@ -32,6 +32,7 @@ const SETTINGS = {
   accountPins: { value: [], valid: accounts.keys },
   accountDefaults: { value: [], valid: v => accounts.keys(v) && new Set(v.map(accounts.aiOf)).size === v.length },
   budgetOffClaude: { value: false }, budgetOffCodex: { value: false }, budgetOffGrok: { value: false }, budgetOffAntigravity: { value: false },
+  closeAfter: { value: '1', options: ['1', '3', '7', 'off'] }, // days without use, after which closing a chat is suggested
   popup: { value: 'normal', options: ['normal', 'compact'] },
   notesSize: { value: 'normal', options: ['short', 'normal', 'long'] },
   // Where they go, and what locks them, is set up in one go and saved as `backup`.

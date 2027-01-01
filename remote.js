@@ -10,6 +10,8 @@ const accounts = require('./accounts.js');
 const { ancestors, quote } = require('./platform.js');
 const { terminals } = require('./shared-terminals.js');
 const { continueHere, way } = require('./continue-here.js');
+const { closeChats } = require('./close-chats.js');
+const journal = require('./journal.js');
 const { since, present } = require('./notifications.js');
 const { readSettings, problem: refused, changeConfig } = require('./settings.js');
 
@@ -115,6 +117,8 @@ function readConfig() {
 function createRemote({ projects = [os.homedir()], terminal = terminals({ projects }), save = (key, value) => changeConfig(configFile, c => { if (!refused(c, key, value)) c[key] = value; }) } = {}) {
   let version, data, summary, reading = false, moving = false;
   const results = new Map();
+  const settled = new Map(); // old chats that the phone closed or keeps: key -> { at, closed }, until the next reading knows it
+  const isSettled = s => settled.get(`${s.tool}:${s.id}`)?.at > Date.parse(data.generatedAt) && settled.get(`${s.tool}:${s.id}`);
   function snapshot() {
     let stat;
     try { stat = fs.statSync(LATEST); } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -182,11 +186,12 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
     check();
     const d = snapshot();
     const shown = new Set(summary.tools.map(t => t.id));
-    const sessions = (d?.sessions || []).filter(s => shown.has(s.tool) || !d.tools?.[s.tool]).map(s => {
+    const sessions = (d?.sessions || []).filter(s => (shown.has(s.tool) || !d.tools?.[s.tool]) && !(isSettled(s) || {}).closed).map(s => {
       const row = pick(s, sessionFields);
       row.name = hide(String(s.name || 'Untitled'));
       if (control) {
         row.id = s.id;
+        if (s.old && !isSettled(s)) row.old = pick(s.old, ['to', 'command']);
         // A folder can have many chats. Only link via a live process in this pane.
         if (s.pid && panes.length && process.platform === 'linux' && Date.now() - Date.parse(d.generatedAt) < 120000) {
           const chain = ancestors(s.pid);
@@ -245,6 +250,21 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
       const there = paneWith(await terminal.list(), { tool, id });
       if (there) return { id: there.id };
       return await continueHere({ s: s || { tool, id, path: old.path }, open: Boolean(s), bin: data?.tools?.[tool]?.bin, terminal, check: verify });
+    } finally { moving = false; }
+  }
+  // The chats that the phone ticked under "Old chats". Only ones that are suggested there.
+  async function tidy({ do: what, chats }, verify) {
+    if (!['close', 'keep'].includes(what) || !Array.isArray(chats) || !chats.length || chats.length > 200) throw problem('Choose the chats to close.');
+    if (moving) throw problem('Another chat is opening. Try again.');
+    const { sessions = [], generatedAt } = snapshot() || {};
+    const old = sessions.filter(s => s.old && !isSettled(s) && chats.some(c => c?.tool === s.tool && c.id === s.id));
+    const settle = (list, closed) => { for (const s of list) settled.set(`${s.tool}:${s.id}`, { at: Date.now(), closed }); };
+    if (what === 'keep') { journal.stayOpen(old); settle(old, false); return {}; }
+    moving = true;
+    try {
+      const { closed, open } = await closeChats(old, { sessions, at: Date.parse(generatedAt), terminal, check: verify });
+      settle(closed, true);
+      return { closed: closed.length, open: open.length, why: [...new Set(open.map(o => o.why))].join(' ') || undefined };
     } finally { moving = false; }
   }
   async function startAccount({ project, tool, signIn = false }, verify) {
@@ -312,6 +332,7 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
       return {};
     }
     if (route === 'close') return terminal.close(body, verify);
+    if (route === 'tidy') return tidy(body, verify);
     if (route === 'continue') return carryOn(body, verify);
     if (route === 'show') {
       const own = Object.hasOwn(snapshot()?.tools || {}, String(body.id)) && data.tools[body.id].own;

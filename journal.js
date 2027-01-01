@@ -64,6 +64,24 @@ function timeline(origins) {
   return threads.sort((a, b) => b.at(-1).at - a.at(-1).at);
 }
 
+// The chats that were continued in another one: key -> { to, at }. Only once the new chat has read the notes, see timeline().
+function moved() {
+  const out = new Map();
+  for (const r of list(events, 90, 200)) if (r.target && !out.has(r.tool + ':' + r.id)) out.set(r.tool + ':' + r.id, { to: r.to, at: r.at });
+  return out;
+}
+
+// Chats that you want to keep open, so closing them isn't suggested: key -> when each was last used then. Once one is used
+// again, that no longer counts.
+const stays = path.join(data, 'stay-open.json');
+function stayOpen(chats) {
+  const all = Object.entries(staying()).filter(([, c]) => Date.now() - c.at < 90 * 864e5);
+  save(stays, Object.fromEntries([...all, ...chats.map(c => [c.tool + ':' + c.id, { last: c.last, at: Date.now() }])]));
+}
+function staying() {
+  try { return parse(fs.readFileSync(stays, 'utf8')) || {}; } catch { return {}; }
+}
+
 // Keep one short, local note per recently active chat. Read only the tail of a changed log.
 function checkpoints(sessions, enabled) {
   const old = list(recovery, 7, 50);
@@ -103,4 +121,4 @@ function recover(s) {
   try { return JSON.parse(fs.readFileSync(path.join(recovery, s.tool + '-' + s.id + '.json'), 'utf8')).text; }
   catch { throw new Error('This checkpoint was not found.'); }
 }
-module.exports = { link, timeline, checkpoints, recover };
+module.exports = { link, timeline, moved, stayOpen, staying, checkpoints, recover };

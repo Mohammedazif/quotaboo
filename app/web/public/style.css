@@ -222,6 +222,10 @@ nav [aria-current] svg { fill: var(--selected) }
 .excerpt { font-size: 13px; margin-top: 6px; line-height: 1.5 }
 .terminal-row .status { font-size: 12px }
 .computer-row:disabled { opacity: .6 }
+.old-chats .cut { white-space: normal; overflow-wrap: anywhere }
+.old-chats { max-height: 46dvh; overflow-y: auto; overscroll-behavior: contain; padding-block: 0 }
+.tick { display: grid; place-items: center; flex: none; width: 27px; height: 27px; border-radius: 9px; border: 2px solid var(--soft); color: transparent }
+[aria-checked=true] > .tick { background: var(--accent); border-color: var(--accent); color: var(--card) }
 .computer-row .go { color: var(--accent); font-weight: 650; padding: 0 5px }
 .adding { display: grid; gap: 13px }
 .adding .link { justify-self: center }
@@ -591,7 +595,7 @@ nav .rings svg, .alert.rings .badge svg { transform-origin: 50% 12%; animation: 
 }
 
 /* Files on the paired computer */
-.file-row .row > svg { color: var(--accent) }
+:is(.file-row,.old-row) .row > svg { color: var(--accent) }
 .file-row b { text-align: left; overflow-wrap: anywhere; font-weight: 560 }
 .files .group > .file-row { padding-block: 13px }
 .files form button { flex: none; white-space: nowrap }

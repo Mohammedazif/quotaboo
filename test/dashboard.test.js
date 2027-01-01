@@ -538,11 +538,15 @@ test('accounts: the settings show them, and each has its own card, budget and sw
   const page = pages();
   const d = reading(both());
   const text = page.show(d, 'settings');
-  assert.match(text, /Accounts Claude · Planted\b/);
+  assert.match(text, /Accounts Sort accounts/);
+  assert.match(text, /Claude · Planted\b/);
+  assert.match(text, /Codex · PlantedWork\b/);
   page.sent();
   for (const name of ['Rename', 'Remove', 'New chat']) for (const b of page.find(name)) b.onclick();
   const ids = ['claude', 'claude-2', 'codex', 'codex-2', 'grok', 'grok-2'];
-  assert.deepStrictEqual(page.sent(), [...ids.map(renameAccount => ({ renameAccount })), ...ids.filter(k => /2/.test(k)).map(removeAccount => ({ removeAccount })), ...ids.map(newChat => ({ newChat }))]);
+  assert.deepStrictEqual(page.sent(), [...ids.map(renameAccount => ({ renameAccount })), ...ids.filter(k => /2/.test(k)).map(removeAccount => ({ removeAccount })), ...[...ids, 'antigravity'].map(newChat => ({ newChat }))]);
+  page.one('Sort accounts').onchange({ currentTarget: { value: 'least' } });
+  assert.deepStrictEqual(page.sent(), [{ set: 'accountSort', value: 'least' }]);
   page.click('Add as an account');
   page.click('Add account…');
   assert.deepStrictEqual(page.sent(), [{ addFound: 'grok' }, 'addAccount']);

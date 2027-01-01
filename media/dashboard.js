@@ -6,7 +6,7 @@ let withCache = Boolean(saved.withCache);
 let showTable = Boolean(saved.showTable);
 let allFolders = false;
 let allSessions = false;
-let openFolder = null;
+let openFolder = null, openAccount = null;
 let only = saved.only || null; // tool id when filtered, otherwise null
 let last = null;
 let view = saved.view && saved.view !== 'home' ? saved.view : 'overview'; // a tab, or 'cleanup'
@@ -81,15 +81,16 @@ function change(t) {
   return p ? `${p > 0 ? '▲' : '▼'} ${Math.abs(p)}%` : 'No change';
 }
 
-function toolCard(id, t) {
+function toolCard(id, t, preferred = false) {
   return el('section', { className: 'card stack' },
-    el('div', { className: 'row' }, el('h2', {}, key(id), t.name), el('span', { className: 'muted small' }, planName(t))),
+    el('div', { className: 'row' }, el('h2', {}, key(id), t.name), el('span', { className: 'muted small' }, [planName(t), preferred && 'Default'].filter(Boolean).join(' · '))),
     ...(t.signedOut ? [el('p', {}, 'Signed out. '), commandButton('Sign in', { signIn: id })] : t.sameAs ? [el('p', { className: 'muted' }, `Same account as ${t.sameAs}, so its limits are shown there.`)]
       : t.limits.length ? t.limits.map(l => limitRow(id, l)) : [el('p', { className: 'muted' }, 'No limit data yet.')]),
     el('div', { className: 'facts' }, ...t.extras.filter(x => !x.none).flatMap(x => [
       el('div', { className: 'row' }, el('span', { className: 'muted' }, x.label), el(x.good ? 'b' : 'span', {}, x.value)),
       x.tip || x.hint ? el('div', { className: 'row small even' }, el('span', { className: 'muted' }, [x.tip, x.hint].filter(Boolean).join(' ')),
         x.canDismiss ? el('button', { className: 'link', onclick: () => vscode.postMessage({ resetUsed: x.key }) }, 'I used it') : null) : null]), planRow(id, t)),
+    t.bin && !t.signedOut && !last.data.settings.privacy && commandButton('New chat', { newChat: id }),
     el('p', { className: 'muted small foot' }, [t.service && t.service.ok && (id === 'antigravity' ? 'No outage reported' : 'Service: working'), t.limitsAtLabel && `Checked ${t.limitsAtLabel}${t.limitsFrom ? ` on ${t.limitsFrom}` : ''}`, !t.signedOut && t.limitsError].filter(Boolean).join(' · ')));
 }
 
@@ -480,20 +481,62 @@ function setupPage(data) {
 }
 
 // The accounts of an AI that has more than one, and how to add one. The sign-in itself is the AI's own, in a terminal.
-function accountLines({ accounts = [], foundAccounts = [], tools, settings }, { line, hint }) {
-  const many = accounts.filter(a => accounts.some(o => o.ai === a.ai && o.key !== a.key));
+const providerNames = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' };
+const providerOf = id => id.replace(/-[2-9]$/, '');
+const accountSorts = [['custom', 'Custom order'], ['name', 'Alphabetical'], ['most', 'Most remaining'],
+  ['least', 'Least remaining'], ['reset', 'Resetting soon'], ['recent', 'Recently used']];
+function moveAccount(order, id, direction, label, setting, all = order) {
+  const i = order.indexOf(id) + direction;
+  return el('button', { 'aria-label': `Move ${label} ${direction < 0 ? 'up' : 'down'}`,
+    ...(i < 0 || i >= order.length ? { disabled: '' } : {}), onclick: () => {
+      const next = [...order];
+      const from = next.indexOf(id);
+      [next[i], next[from]] = [next[from], next[i]];
+      save(setting, [...next, ...all.filter(k => !next.includes(k))]);
+    } }, direction < 0 ? '↑' : '↓');
+}
+function accountLines({ accounts = [], foundAccounts = [], tools, settings }, { line, hint, select }) {
   const open = !settings.privacy;
+  const providers = [...new Set([...Object.keys(tools).map(providerOf), ...Object.keys(providerNames)])];
+  const custom = settings.accountSort === 'custom';
+  const defaults = settings.accountDefaults || [], pins = settings.accountPins || [];
+  const ids = [...new Set([...Object.keys(tools), ...accounts.map(a => a.key)])];
+  const pinned = id => pins.includes(id);
+  const preferred = (id, ai) => id === (defaults.find(k => providerOf(k) === ai) || ai);
   return [
-    ...many.map(a => {
-      const t = tools[a.key] || {};
-      return el('div', { className: 'account' }, line(el('span', { className: 'name' }, key(a.key), a.name), t.signedOut ? el('span', { className: 'warning' }, 'Signed out') : null,
-        t.signedOut ? commandButton('Sign in', { signIn: a.key }) : t.bin ? commandButton('New chat', { newChat: a.key }) : null,
-        open && commandButton('Rename', { renameAccount: a.key }), open && !a.first && commandButton('Remove', { removeAccount: a.key })),
-      a.home || t.sameAs ? el('p', { className: 'muted small' }, [a.home, t.sameAs && `Same account as ${t.sameAs}`].filter(Boolean).join(' · ')) : null);
+    line('Sort accounts', select('Sort accounts', settings.accountSort || 'custom', accountSorts, mode => save('accountSort', mode))),
+    ...providers.map(ai => {
+      const siblings = ids.filter(id => {
+        const t = tools[id], a = accounts.find(o => o.key === id);
+        return providerOf(id) === ai && (t?.installed || t?.bin || a && !a.first);
+      });
+      const rows = siblings.map(id => {
+        const t = tools[id], a = accounts.find(a => a.key === id);
+        const name = t?.name || a?.name || providerNames[ai];
+        const movable = siblings.filter(k => Boolean(tools[k]?.signedOut) === Boolean(t?.signedOut) &&
+          pinned(k) === pinned(id) && preferred(k, ai) === preferred(id, ai));
+        const header = line(
+          el('span', { className: 'name' }, key(id), name), t?.signedOut ? el('span', { className: 'warning' }, 'Signed out') : null,
+          t?.sameAs ? el('span', { className: 'muted small' }, `Same account as ${t.sameAs}`) : null);
+        return el('div', { className: 'account stack' }, header, open && line(
+          t?.bin && (t.signedOut ? commandButton('Sign in', { signIn: id }) : commandButton('New chat', { newChat: id })),
+          el('details', { className: 'account-options', ...(openAccount === id ? { open: '' } : {}), ontoggle: e => {
+            const details = e.currentTarget;
+            if (details.isConnected) openAccount = details.open ? id : openAccount === id ? null : openAccount;
+          } }, el('summary', {}, 'Account actions'), line(
+          a && commandButton('Rename', { renameAccount: id }),
+          siblings.length > 1 && el('button', { onclick: () => save('accountDefaults', [...defaults.filter(k => providerOf(k) !== ai), id]), ...(preferred(id, ai) ? { disabled: '' } : {}) }, preferred(id, ai) ? 'Default' : 'Set as default'),
+          siblings.length > 1 && el('button', { onclick: () => save('accountPins', pinned(id) ? pins.filter(k => k !== id) : [...pins, id]) }, pinned(id) ? 'Unpin' : 'Pin'),
+          t?.own && el('button', { onclick: () => save(`show${t.own}`, settings[`show${t.own}`] === false) }, settings[`show${t.own}`] === false ? 'Show' : 'Hide'),
+          custom && movable.length > 1 && moveAccount(movable, id, -1, name, 'accountOrder', ids),
+          custom && movable.length > 1 && moveAccount(movable, id, 1, name, 'accountOrder', ids),
+          a && !a.first && commandButton('Remove', { removeAccount: id })))));
+      }).filter(Boolean);
+      return el('div', { className: 'account-group stack' }, line(el('h3', {}, providerNames[ai]),
+        open && moveAccount(providers, ai, -1, providerNames[ai], 'providerOrder'), open && moveAccount(providers, ai, 1, providerNames[ai], 'providerOrder')), ...rows);
     }),
     ...foundAccounts.map(f => line(el('span', {}, `${f.name} uses ${f.home} in this window.`), commandButton('Add as an account', { addFound: f.ai }))),
     open ? commandButton('Add account…', 'addAccount') : hint('Turn off Privacy mode to change accounts.'),
-    hint('For accounts of your own, such as work and personal. Each has its own sign-in, chats and settings, in a folder of its own. Antigravity can only keep one.'),
   ];
 }
 
@@ -515,8 +558,9 @@ function settingsPage(data) {
     const live = tools[id].limits.filter(l => l.short && !l.expired);
     if (live.length && !live.some(l => l.short === 'wk' || l.short === 'mo')) return line(el('span', { className: 'name' }, key(id), name), el('span', { className: 'muted' }, 'No weekly limit on this plan'));
     return line(el('span', { className: 'name' }, key(id), name),
-      select(`${name} daily budget`, s[k] === null ? 'auto' : 'own', [['auto', 'Automatic'], ['own', 'My own']], v => save(k, v === 'auto' ? null : Math.max(1, week ? week.budget.budget : 10))),
-      s[k] === null ? el('span', { className: 'muted' }, week ? `${week.budget.budget}% today` : 'No weekly data yet') : el('span', {}, number(k, `${name} percent per day`), el('span', { className: 'muted' }, ` of ${live.some(l => l.short === 'mo') ? 'monthly' : 'weekly'} limit per day`)));
+      select(`${name} daily budget`, s[`budgetOff${tools[id].own}`] ? 'off' : s[k] === null ? 'auto' : 'own',
+        [['off', 'Off'], ['auto', 'Automatic'], ['own', 'Manual']], mode => vscode.postMessage({ budgetMode: id, mode })),
+      s[`budgetOff${tools[id].own}`] ? null : s[k] === null ? el('span', { className: 'muted' }, week ? `${week.budget.budget}% today` : 'No weekly data yet') : el('span', {}, number(k, `${name} percent per day`), el('span', { className: 'muted' }, ` of ${live.some(l => l.short === 'mo') ? 'monthly' : 'weekly'} limit per day`)));
   };
   const shorten = (id, name) => {
     const a = autoCompact[id];
@@ -552,7 +596,7 @@ function settingsPage(data) {
       group('Show', ...Object.values(tools).filter(t => t.installed).map(t => check(`show${t.own}`, t.name)),
         line('Limits in the status bar', select('Limits in the status bar', s.barLimits, [['both', '5-hour and weekly'], ['5h', '5-hour only'], ['wk', 'Weekly only']], v => save('barLimits', v))),
         hint('Applies to the dashboard, status bar and popup. Alerts stay on.')),
-      group('Accounts', ...accountLines(data, { line, hint })),
+      group('Accounts', ...accountLines(data, { line, hint, select })),
       group('Appearance', line('Popup size', select('Popup size', s.popup, [['normal', 'Normal'], ['compact', 'Compact']], v => save('popup', v))),
         hint('Compact shows only limits and warnings.'),
         commandButton('Open desktop monitor', 'desktop'),
@@ -634,8 +678,11 @@ function render() {
   const nothing = () => [section('Nothing to show', null, el('p', {}, 'Every AI is switched off.'), el('button', { onclick: () => go('settings') }, 'Choose AIs'))];
   if (only && !shown.some(([id]) => id === only)) only = null;
   const tools = only ? shown.filter(([id]) => id === only) : shown;
-  const folders = only ? data.folders.filter(f => f.by[only]).map(f => ({ ...f, ...f.by[only], tools: [only], activeTools: f.activeTools.filter(id => id === only), working: f.working.filter(id => id === only) })).sort((a, b) => b.last - a.last) : data.folders;
-  const sessions = only ? data.sessions.filter(s => s.tool === only) : data.sessions;
+  const folders = (only ? data.folders.filter(f => f.by[only]).map(f => ({
+    ...f, ...f.by[only], tools: [only], activeTools: f.activeTools.filter(id => id === only), working: f.working.filter(id => id === only),
+  })) : [...data.folders]).sort((a, b) => Number(Boolean(b.working.length)) - Number(Boolean(a.working.length)) || b.last - a.last);
+  const sessions = (only ? data.sessions.filter(s => s.tool === only) : [...data.sessions])
+    .sort((a, b) => Number(Boolean(b.waiting)) - Number(Boolean(a.waiting)) || Number(Boolean(b.busy)) - Number(Boolean(a.busy)) || b.last - a.last);
   const pages = {
     planner: () => plannerPage(data, only ? tools : chosen),
     alerts: () => alertsPage(data),
@@ -696,17 +743,31 @@ function tabs(chats, diskLow) {
 }
 
 function header(data, error, shown) {
+  const pick = id => { only = id || null; openFolder = null; };
+  const filters = [[null, 'All'], ...shown.map(([id, t]) => [id, t.name])];
+  const several = shown.some(([id]) => providerOf(id) !== id);
+  const picker = several ? el('select', { className: 'account-select', 'aria-label': 'Filter by account', onchange: e => {
+    pick(e.currentTarget.value); remember(); render();
+  } }, ...filters.map(([id, name]) => el('option', { value: id || '', ...(only === id ? { selected: '' } : {}) }, id ? name : 'All accounts'))) :
+    el('div', { className: 'filter', role: 'group', 'aria-label': 'Show' }, ...filters.map(([id, name]) => toggle(name, only === id, () => pick(id))));
   return el('div', { className: 'row top' },
     el('div', {}, el('h1', {}, 'QuotaBoo'), el('p', { className: 'muted small' }, `Updated ${data.updatedLabel}${last.old ? ' · refreshing…' : error ? ` · last refresh failed: ${error}` : ''}`)),
     el('div', { className: 'row' },
-      shown.length > 1 && view !== 'settings' && view !== 'setup' ? el('div', { className: 'filter', role: 'group', 'aria-label': 'Show' },
-        ...[[null, 'All'], ...shown.map(([id, t]) => [id, t.name])].map(([id, name]) => toggle(name, only === id, () => { only = id; openFolder = null; }))) : null,
+      shown.length > 1 && view !== 'settings' && view !== 'setup' ? picker : null,
       data.phone && el('button', { onclick: () => vscode.postMessage('phone') }, 'Phone'), // only in the app
       toggle('Privacy', data.settings.privacy, () => save('privacy', !data.settings.privacy)),
       el('button', { onclick: e => { e.currentTarget.textContent = 'Refreshing…'; vscode.postMessage('refresh'); } }, 'Refresh')));
 }
 
 function overviewTab(data, tools, sessions, folders) {
+  const names = new Map(tools.filter(([, t]) => !t.sameAs).map(([id, t]) => [providerOf(id) + ':' + t.name, t.name]));
+  tools = tools.map(([id, t]) => {
+    if (!t.sameAs) return [id, t];
+    const key = providerOf(id) + ':' + t.sameAs;
+    const sameAs = names.get(key);
+    if (!sameAs) names.set(key, t.name);
+    return [id, { ...t, sameAs }];
+  });
   const b = data.buddy[only || 'all'] || data.buddy.all;
   // What is left, one row per AI, with how long that lasts. Which limits there are depends on the plan. A dash means no current reading.
   const kinds = [['5h', '5-hour left'], ['day', 'Daily left'], ['wk', 'Weekly left'], ['mo', 'Monthly left']];
@@ -728,10 +789,16 @@ function overviewTab(data, tools, sessions, folders) {
         el('h2', {}, first), ...others.map(text => el('p', { className: 'muted small also' }, text)),
         shown.length ? table(['', ...shown.map(([, name]) => name)], tools.filter(([, t]) => !t.sameAs).map(([id, t]) => [whose(id, t), ...shown.map(([k]) => left(t, k))])) : el('p', { className: 'muted' }, 'No current limit data.')));
   // Side by side only what is about equally high: what is left and what needs you, and the AIs. The rest has the whole width.
-  const n = tools.length;
+  const groups = [...new Set(tools.map(([id]) => providerOf(id)))].map(ai => [ai, tools.filter(([id]) => providerOf(id) === ai)]);
+  const cards = rows => el('div', { className: `ais by${rows.length === 1 ? 1 : rows.length % 3 && rows.length !== 5 ? 2 : 3}` },
+    ...rows.map(([id, t]) => {
+      const ai = providerOf(id);
+      const preferred = data.settings.accountDefaults?.find(k => providerOf(k) === ai) || ai;
+      return toolCard(id, t, rows.filter(([key]) => providerOf(key) === ai).length > 1 && id === preferred);
+    }));
   return [
     el('div', { className: 'lookout' }, hero, attention(data, tools, sessions)),
-    el('div', { className: `ais by${n === 1 ? 1 : n % 3 && n !== 5 ? 2 : 3}` }, ...tools.map(([id, t]) => toolCard(id, t))),
+    ...(groups.some(([, rows]) => rows.length > 1) ? groups.map(([ai, rows]) => el('section', { className: 'account-group stack' }, el('h2', {}, providerNames[ai]), cards(rows))) : [cards(tools)]),
     workingNow(sessions, folders),
     coachSection(data, tools),
   ];

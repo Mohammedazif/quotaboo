@@ -253,7 +253,7 @@ function handler({ origin, remote, pair, demo = false, check = null, setup = nul
       }
       if (!demo && route === 'here') return send(200, {}); // only whether this way works
       if (!demo && route === 'setup' && setup) { auth(false); return send(200, { url: await setup() }); }
-      if (!['screen', 'files', 'input', 'scroll', 'create', 'chat', 'search', 'show', 'continue', 'close'].includes(route)) fail(404, 'Not found.');
+      if (!['screen', 'files', 'account', 'input', 'scroll', 'create', 'chat', 'search', 'show', 'continue', 'close'].includes(route)) fail(404, 'Not found.');
       const verify = () => {
         auth(true);
         if (remote.locked()) fail(423, 'Paused. Privacy mode is on.');

@@ -601,3 +601,24 @@ nav .rings svg, .alert.rings .badge svg { transform-origin: 50% 12%; animation: 
 .file-link { display: inline; font: inherit; text-align: inherit; min-height: 0; border-radius: 0; white-space: inherit }
 .file-link, .bubble a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px }
 .console pre :is(a, .file-link) { color: #90c0ff; text-decoration: underline; text-underline-offset: 2px }
+
+.account-picker { width: min(100%, 340px); justify-self: start }
+.account-quota { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 14px }
+.account-quota h3 { padding-inline: 4px }
+.account-quota .dials { justify-content: start }
+.account-actions { flex-wrap: wrap }
+
+.limit, .window { grid-template-columns: minmax(0, 1fr) }
+.limit .cut { white-space: normal; overflow-wrap: anywhere }
+.window > .spread b { flex: none; white-space: nowrap }
+.account-quota .dial { flex-basis: max(25%, 100px) }
+.account-quota .dials { overscroll-behavior-inline: contain }
+.voice-settings { min-height: max-content }
+.voice-settings h3 { white-space: normal; overflow-wrap: normal }
+@media (max-width: 355px) {
+  .voice-settings label { padding-inline: 10px; gap: 6px }
+}
+@media (min-width: 620px) and (max-height: 560px) {
+  .voice-settings { grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)) }
+  .voice-settings > :nth-child(n + 2 of :not([hidden])) { border-top: 0; border-inline-start: 1px solid var(--edge) }
+}

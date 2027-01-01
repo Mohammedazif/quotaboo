@@ -5,7 +5,8 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const { LATEST, DIRS } = require('./collector.js');
-const { hide } = require('./handoff.js');
+const { hide, newChat, login, findBin } = require('./handoff.js');
+const accounts = require('./accounts.js');
 const { ancestors, quote } = require('./platform.js');
 const { terminals } = require('./shared-terminals.js');
 const { continueHere, way } = require('./continue-here.js');
@@ -13,6 +14,7 @@ const { since, present } = require('./notifications.js');
 const { readSettings, problem: refused, changeConfig } = require('./settings.js');
 
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o?.[k] !== undefined).map(k => [k, o[k]]));
+const preferenceKeys = new Set(['accountSort', 'accountOrder', 'accountPins', 'accountDefaults', 'providerOrder']);
 const alertFields = n => pick(n, ['at', 'title', 'body', 'muted', 'severity', 'kind', 'count', 'resetsAt']);
 const problem = message => Object.assign(new Error(message), { public: true });
 const tokens = u => (u?.input || 0) + (u?.output || 0);
@@ -31,24 +33,27 @@ function dashboard(d, settings = {}) {
   const shown = shownIn(d, settings);
   const folders = (d?.folders || []).map(f => {
     const parts = f.by && Object.keys(f.by).some(id => !shown.has(id)) && d.tools ? Object.keys(f.by).filter(id => shown.has(id)) : null;
-    if (!parts) return { ...pick(f, ['name', 'tools', 'last', 'working']), ...usage(f) };
+    const by = Object.fromEntries(Object.entries(f.by || {}).filter(([id]) => shown.has(id)).map(([id, u]) => [id, usage(u)]));
+    if (!parts) return { by, ...pick(f, ['name', 'tools', 'last', 'working']), ...usage(f) };
     const each = parts.map(id => usage(f.by[id]));
     const sum = k => each.reduce((n, u) => n + u[k], 0);
-    return parts.length && { name: f.name, tools: (f.tools || []).filter(id => shown.has(id)), last: f.last, working: Array.isArray(f.working) ? f.working.filter(id => shown.has(id)) : f.working,
+    return parts.length && { by, name: f.name, tools: (f.tools || []).filter(id => shown.has(id)), last: f.last, working: Array.isArray(f.working) ? f.working.filter(id => shown.has(id)) : f.working,
       today: sum('today'), week: sum('week'), month: sum('month') };
-  }).filter(Boolean);
+  }).filter(Boolean).sort((a, b) => Number(Boolean(b.working?.length || b.working === true)) - Number(Boolean(a.working?.length || a.working === true)) || b.last - a.last);
   const face = d?.buddy?.[[...shown].filter(id => d.buddy[id]).join('+')] || d?.buddy?.all;
+  const ordered = Object.entries(accounts.ordered(d?.tools || {}, settings, d?.sessions));
+  const visible = accounts.displayLimits(ordered.filter(([id]) => shown.has(id)));
   return {
     generatedAt: d?.generatedAt || null,
     buddy: face ? pick(face, ['mood', 'level', 'text']) : null, // the phone draws him itself
     party: d?.party && shown.has(d.party.tool) && Date.now() - Date.parse(d.generatedAt) < 600000 ? pick(d.party, ['key', 'tool']) : null,
-    ais: Object.entries(d?.tools || {}).filter(([, t]) => t.own && t.installed !== false).map(([id, t]) => ({ id, name: t.name, on: settings['show' + t.own] !== false })),
-    tools: Object.entries(d?.tools || {}).filter(([id]) => shown.has(id)).map(([id, t]) => ({
-      id, ...pick(t, ['name', 'plan', 'signedOut', 'sameAs', 'limitsAt', 'planEndsLabel', 'reserve', 'room']),
+    ais: ordered.filter(([, t]) => t.own && t.installed !== false).map(([id, t]) => ({ id, name: t.name, on: settings['show' + t.own] !== false })),
+    tools: visible.map(([id, t]) => ({
+      id, ...pick(t, ['ai', 'name', 'plan', 'signedOut', 'sameAs', 'limitsAt', 'planEndsLabel', 'reserve', 'room']),
       ...usage(t), cached: t.d30?.cached || 0,
       limits: (t.limits || []).map(l => ({
         ...pick(l, ['label', 'name', 'percent', 'resetsAt', 'resetLabel', 'expired', 'idle', 'level']),
-        forecast: l.forecast?.text, budget: l.budget && `Used today ${l.budget.used}% · Budget ${l.budget.budget}%`,
+        forecast: l.forecast?.text, budget: !settings[`budgetOff${t.own}`] && l.budget && `Used today ${l.budget.used}% · Budget ${l.budget.budget}%`,
       })),
       daily: (t.daily || []).map(u => ({ date: u.date, tokens: tokens(u) })),
       models: Object.entries(t.models || {}).map(([name, u]) => ({ name, tokens: tokens(u) })).sort((a, b) => b.tokens - a.tokens),
@@ -83,7 +88,7 @@ async function answer() {
   // This is a one-request worker. Read its pipe directly, like the output below.
   const { query, tool, id, voice } = JSON.parse(fs.readFileSync(0, 'utf8'));
   if (query) {
-    const { items } = require('./search.js').search(query, null, 35);
+    const { items } = require('./search.js').search(query, tool || null, 35);
     fs.writeFileSync(1, JSON.stringify(items.map(c => ({
       ...pick(c, ['tool', 'id', 'folder', 'at', 'notes', 'path']), name: hide(c.name), text: hide(c.text),
     }))));
@@ -113,10 +118,26 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
   function snapshot() {
     let stat;
     try { stat = fs.statSync(LATEST); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    const settings = readSettings(readConfig());
-    const stamp = (stat ? [stat.ino, stat.mtimeMs, stat.size].join(':') : '') + JSON.stringify(Object.entries(settings).filter(([k]) => k.startsWith('show') || k === 'coach'));
+    const config = readConfig();
+    const settings = readSettings(config);
+    const names = accounts.list(config).map(a => [a.key, a.label, a.name, a.first]);
+    const stamp = (stat ? [stat.ino, stat.mtimeMs, stat.size].join(':') : '') + JSON.stringify([
+      names, Object.entries(settings).filter(([k]) => k.startsWith('show') || preferenceKeys.has(k) || k === 'coach' || k.startsWith('budgetOff')),
+    ]);
     if (stamp !== version || !summary) {
       data = stat ? JSON.parse(fs.readFileSync(LATEST, 'utf8')) : null;
+      if (!config.privacy && data?.tools) {
+        const renamed = new Map();
+        for (const [id, label, name, first] of names) {
+          const t = data.tools[id];
+          if (t && label && t.name !== name) { renamed.set(t.name, name); t.name = name; }
+          else if (t && first && !label && typeof t.name === 'string' && t.name.startsWith(name + ' · ')) {
+            renamed.set(t.name, name);
+            t.name = name;
+          }
+        }
+        for (const t of Object.values(data.tools)) if (renamed.has(t.sameAs)) t.sameAs = renamed.get(t.sameAs);
+      }
       summary = dashboard(data, settings);
       version = stamp;
     }
@@ -178,17 +199,36 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
       }
       return row;
     });
-    const shared = panes.map(p => ({ ...pick(p, ['id', 'program', 'folder', 'session', 'window']), target: p.label || p.target }));
+    const shared = panes.map(p => {
+      const tagged = p.chat?.split(':')[0];
+      const tool = sessions.find(s => s.terminal === p.id)?.tool || (tagged && d?.tools?.[tagged] && accounts.aiOf(tagged) === p.program ? tagged : undefined);
+      return { ...pick(p, ['id', 'program', 'folder', 'session', 'window']), tool, target: p.label || p.target };
+    });
     // The reading is up to a minute old. Alerts are shown at once.
     const last = summary.alerts.reduce((n, a) => Math.max(n, a.at), 0);
     const alerts = [...since(last).reverse(), ...(d?.notifications || [])].map(n => {
       const alert = alertFields(present(n));
+      if (n.tool && d?.tools?.[n.tool]) alert.tool = n.tool;
       // Only a control device gets an identifier, and only for a chat already on its list.
       if (control && n.chat && sessions.some(s => s.tool === n.tool && s.id === n.chat))
         Object.assign(alert, { tool: n.tool, chat: n.chat });
       return alert;
     });
-    return { host, ...summary, alerts, sessions, ...(control ? {
+    const config = control && readConfig();
+    const prefs = control && readSettings(config);
+    const entries = control && accounts.list(config).filter(a => d?.tools?.[a.key]?.bin || d?.tools?.[a.key]?.installed || !a.first);
+    const accountRows = control && Object.entries(accounts.ordered(Object.fromEntries(entries.map(a => [a.key, {
+      ...pick(d?.tools?.[a.key], ['signedOut', 'sameAs', 'limits', 'last']), name: a.name, entry: a,
+    }])), prefs, d?.sessions)).map(([id, { entry, signedOut, sameAs }]) => ({
+      id, ai: entry.ai, name: entry.name, label: entry.label, first: entry.first, signedOut, sameAs,
+      on: config['show' + entry.own] !== false, canStart: Boolean(d?.tools?.[id]?.bin),
+      pinned: prefs.accountPins.includes(id), preferred: accounts.prefer(prefs, entry.ai) === id,
+    }));
+    return { host, ...summary, alerts: alerts.sort((a, b) => b.at - a.at), sessions, ...(control ? {
+      accounts: accountRows,
+      accountSort: prefs.accountSort,
+      accountProviders: [...new Set(Object.keys(accounts.ordered(d?.tools || {}, prefs, d?.sessions)).map(accounts.aiOf))],
+      addAccounts: [...new Set(accountRows.filter(a => a.first && a.canStart && accounts.AIS[a.ai].variable).map(a => a.ai))],
       files: true,
       terminal: { available: terminal.available, error: terminalError, shared, projects: projects.map(f => path.basename(f) || '/') },
     } : {}) };
@@ -206,6 +246,18 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
       if (there) return { id: there.id };
       return await continueHere({ s: s || { tool, id, path: old.path }, open: Boolean(s), bin: data?.tools?.[tool]?.bin, terminal, check: verify });
     } finally { moving = false; }
+  }
+  async function startAccount({ project, tool, signIn = false }, verify) {
+    if (!Number.isInteger(project) || !projects[project]) throw problem('Choose a folder.');
+    const a = typeof tool === 'string' && accounts.find(tool, readConfig());
+    const t = a && snapshot()?.tools?.[tool];
+    const bin = a && (t?.bin || findBin(a.ai));
+    if (!bin || typeof signIn !== 'boolean' || (t?.signedOut && !signIn)) throw problem('Choose an installed AI account that is signed in.');
+    const command = signIn ? login(tool, bin) : newChat(tool, bin);
+    const pane = await terminal.open(projects[project], verify);
+    try { verify(); await terminal.start(pane, command, tool + ':', verify); }
+    catch (e) { await terminal.end(pane).catch(() => {}); throw e; }
+    return { id: pane.id };
   }
   async function action(route, body, authorize) {
     const verify = () => { authorize(); check(); };
@@ -229,7 +281,36 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
       return terminal.input(body, verify);
     }
     if (route === 'scroll') return terminal.scroll(body, verify);
-    if (route === 'create') return terminal.create(body.project, verify);
+    if (route === 'create') return body.tool ? startAccount(body, verify) : terminal.create(body.project, verify);
+    if (route === 'account') {
+      const config = readConfig();
+      if (body.do === 'setting') {
+        if (!preferenceKeys.has(body.key) || refused(config, body.key, body.value)) throw problem('Choose a valid account preference.');
+        verify();
+        await save(body.key, body.value);
+        return {};
+      }
+      if (body.do === 'add') {
+        if (!Object.hasOwn(accounts.AIS, body.ai) || !accounts.AIS[body.ai].variable || !findBin(body.ai)) throw problem('Choose an installed AI.');
+        let id;
+        changeConfig(configFile, c => {
+          verify();
+          const home = accounts.suggestHome(body.ai, body.name, c);
+          try { id = accounts.add(c, body.ai, body.name, home); } catch (e) { throw problem(e.message); }
+          fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+        });
+        return { id };
+      }
+      const a = typeof body.id === 'string' && accounts.find(body.id, config);
+      if (!a) throw problem('Choose an existing account.');
+      if (body.do === 'rename') changeConfig(configFile, c => {
+        verify();
+        try { accounts.rename(c, a.key, body.name); } catch (e) { throw problem(e.message); }
+      });
+      else if (body.do === 'visible' && typeof body.on === 'boolean') await save('show' + a.own, body.on);
+      else throw problem('Choose an account action.');
+      return {};
+    }
     if (route === 'close') return terminal.close(body, verify);
     if (route === 'continue') return carryOn(body, verify);
     if (route === 'show') {
@@ -243,7 +324,10 @@ function createRemote({ projects = [os.homedir()], terminal = terminals({ projec
     try {
       if (route === 'search') {
         if (typeof body.query !== 'string' || body.query.trim().length < 2 || body.query.length > 150) throw problem('Enter 2 to 150 characters.');
-        const items = await logs({ query: body.query.trim() });
+        snapshot();
+        const tool = body.tool || null;
+        if (tool !== null && (typeof tool !== 'string' || !summary.tools.some(t => t.id === tool))) throw problem('Choose a visible account.');
+        const items = await logs({ query: body.query.trim(), tool });
         verify();
         for (const c of items) if (!c.notes) results.set(JSON.stringify([c.tool, c.id]), { at: Date.now(), path: c.path });
         while (results.size > 250) results.delete(results.keys().next().value);

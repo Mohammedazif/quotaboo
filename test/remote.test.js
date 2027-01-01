@@ -699,3 +699,58 @@ test('voice reads only the latest turn and sends to its linked AI, never a pendi
   assert.equal(mock.calls.filter(c => c.input === 'Again').length, 1);
   put(latest, JSON.stringify(reading));
 });
+
+test('phone accounts select a specific account and do not send its folder or executable in account state', async () => {
+  const home = project + '-work';
+  const fixture = { ...reading, tools: {
+    claude: { ...reading.tools.claude, own: 'Claude', bin: '/test/claude' },
+    'claude-2': { ...reading.tools.claude, own: 'Claude-2', name: 'Claude · Work', bin: '/test/claude' },
+  } };
+  put(config, JSON.stringify({ accounts: [{ key: 'claude-2', name: 'Work', home }] }));
+  put(latest, JSON.stringify(fixture));
+  const calls = [];
+  const remote = createRemote({ projects: [project], terminal: {
+    available: true, list: async () => [],
+    open: async (folder, verify) => { verify(); assert.equal(folder, project); return { id: 'test' }; },
+    start: async (pane, cmd, marker, verify) => { verify(); calls.push([cmd, marker]); },
+  } });
+  const state = await remote.state(true);
+  assert.equal(state.accounts.find(a => a.id === 'claude-2').canStart, true);
+  assert.ok(!JSON.stringify(state.accounts).includes(home));
+  assert.equal((await remote.state(false)).accounts, undefined);
+  await remote.action('account', { do: 'setting', key: 'accountDefaults', value: ['claude-2'] }, noCheck);
+  assert.equal((await remote.state(true)).accounts.find(a => a.id === 'claude-2').preferred, true);
+  await assert.rejects(remote.action('account', { do: 'setting', key: 'privacy', value: false }, noCheck));
+  assert.deepEqual(await remote.action('create', { project: 0, tool: 'claude-2' }, noCheck), { id: 'test' });
+  assert.match(calls[0][0], /CLAUDE_CONFIG_DIR.*project-work/);
+  assert.equal(calls[0][1], 'claude-2:');
+  put(config, '{}');
+  put(latest, JSON.stringify(reading));
+});
+
+test('phone search applies the account before the result limit', async () => {
+  const fs = require('node:fs');
+  const folder = root + '/search-work';
+  const time = new Date().toISOString();
+  put(config, JSON.stringify({ accounts: [{ key: 'claude-2', name: 'Work', home: folder }] }));
+  put(latest, JSON.stringify({ ...reading, tools: {
+    claude: { ...reading.tools.claude, own: 'Claude' },
+    'claude-2': { ...reading.tools.claude, own: 'Claude-2', name: 'Claude · Work' },
+  } }));
+  for (let i = 0; i < 36; i++) {
+    const id = i.toString(16).padStart(8, '0') + '-1111-4111-8111-111111111111';
+    const file = (i ? root + '/claude' : folder) + '/projects/search/' + id + '.jsonl';
+    put(file, lines([
+      { type: 'user', timestamp: time, cwd: project, message: { role: 'user', content: 'Unique marigold example' } },
+      { type: 'assistant', timestamp: time, cwd: project, message: { role: 'assistant', content: [{ type: 'text', text: 'Unique marigold result' }] } },
+    ]));
+    if (!i) fs.utimesSync(file, new Date('2026-01-01'), new Date('2026-01-01'));
+  }
+  const remote = createRemote({ terminal: { list: async () => [] } });
+  const all = await remote.action('search', { query: 'marigold' }, noCheck);
+  assert.ok(all.items.length === 35 && all.items.every(c => c.tool !== 'claude-2'));
+  const one = await remote.action('search', { query: 'marigold', tool: 'claude-2' }, noCheck);
+  assert.deepEqual(one.items.map(c => c.tool), ['claude-2']);
+  put(config, '{}');
+  put(latest, JSON.stringify(reading));
+});

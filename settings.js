@@ -26,6 +26,12 @@ const SETTINGS = {
   continueAfter: { value: 'ask', options: ['ask', 'always', 'off'] }, // the chats that a used-up limit has stopped, once it has reset
   // What the dashboard, the VS Code status bar and its popup show. The widget and panel icon have their own choices.
   showClaude: on, showCodex: on, showGrok: on, showAntigravity: on, barLimits: { value: 'both', options: ['both', '5h', 'wk'] },
+  accountSort: { value: 'custom', options: accounts.sorts },
+  providerOrder: { value: [], valid: v => accounts.keys(v) && v.every(id => Object.hasOwn(accounts.AIS, id)) },
+  accountOrder: { value: [], valid: accounts.keys },
+  accountPins: { value: [], valid: accounts.keys },
+  accountDefaults: { value: [], valid: v => accounts.keys(v) && new Set(v.map(accounts.aiOf)).size === v.length },
+  budgetOffClaude: { value: false }, budgetOffCodex: { value: false }, budgetOffGrok: { value: false }, budgetOffAntigravity: { value: false },
   popup: { value: 'normal', options: ['normal', 'compact'] },
   notesSize: { value: 'normal', options: ['short', 'normal', 'long'] },
   // Where they go, and what locks them, is set up in one go and saved as `backup`.
@@ -33,7 +39,7 @@ const SETTINGS = {
 };
 
 // An AI's other accounts have the same settings as its first, with their number: budgetClaude and budgetClaude-2.
-const PER_AI = ['reserve', 'block', 'price', 'renew', 'budget', 'show'];
+const PER_AI = ['reserve', 'block', 'price', 'renew', 'budget', 'budgetOff', 'show'];
 function settingOf(key) {
   if (Object.hasOwn(SETTINGS, key)) return SETTINGS[key];
   const first = typeof key === 'string' && /-[2-9]$/.test(key) && key.slice(0, -2);

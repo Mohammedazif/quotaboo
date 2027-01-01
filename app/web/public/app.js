@@ -108,7 +108,8 @@ const label = (a, b) => div('grow', el('h3', 'cut', a), b && el('small', 'cut', 
 const grouped = (items, hint) => items.length ? div('panel group', ...items) : empty(hint);
 let data, page = given.get('view') === 'alerts' ? 'Alerts' : 'Home', chat, pane, results, query = '', selectedProject = 0, epoch = 0;
 let timer, toastTimer, polling = null, previous = '', sending = false;
-let dialScroll = 0, selectedDay;
+const dialScroll = new Map();
+let selectedDay;
 let filter = 'All', period = 7, restore, unheard = null, sheet, returnScroll = 0; // unheard: the answer that voice chat waits for
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
 const schemes = ['System', 'Light', 'Dark'];
@@ -257,9 +258,21 @@ async function addComputer() {
         row(l?.busy ? '' : link('Look again', () => ask('find')), link('Type an address', () => { typing = true; show(now); })));
     }
   };
+  let changing = false, revision = 0;
   const ask = async (what, more = {}) => {
-    try { show(await api('computers', { do: what, ...more })); }
-    catch (e) { if (sheet === mine && (e.status || what !== 'look')) { if (e.status) dismiss(); failure(e); } } // a short break doesn't matter
+    const action = what !== 'look';
+    if (!action && changing) return;
+    const version = action ? ++revision : revision;
+    if (action) changing = true;
+    try {
+      const result = await api('computers', { do: what, ...more });
+      if (version === revision) show(result);
+    } catch (e) {
+      if (version === revision && sheet === mine && (e.status || action)) {
+        if (e.status) dismiss();
+        failure(e);
+      }
+    } finally { if (action && version === revision) changing = false; }
   };
   // Closed by you. The other computer doesn't have to go on asking.
   mine.ended = () => { if (!document.hidden && (now.joining || now.looking)) api('computers', { do: 'leave' }).catch(() => {}); };
@@ -295,16 +308,112 @@ function removeComputer() {
     return b;
   })));
 }
+const providerNames = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Antigravity' };
+const providerOf = id => id.split('-')[0];
+const displaySorts = [['custom', 'Custom order'], ['name', 'Alphabetical'], ['most', 'Most remaining'],
+  ['least', 'Least remaining'], ['reset', 'Resetting soon'], ['recent', 'Recently used']];
+const option = (value, label, selected) => Object.assign(el('option', '', label), { value, selected: value === selected });
+const accountRows = () => data.accounts || [];
+const accountKey = () => 'quotaboo-account:' + place;
+function selectedAccount() {
+  try {
+    const id = localStorage.getItem(accountKey());
+    return data.tools.some(t => t.id === id) ? id : '';
+  } catch { return ''; }
+}
+function accountTools() {
+  const id = selectedAccount();
+  return id ? data.tools.filter(t => t.id === id) : data.tools;
+}
+function accountPicker() {
+  if (!data.tools.some(t => data.tools.filter(o => providerOf(o.id) === providerOf(t.id)).length > 1) && !selectedAccount()) return null;
+  const id = selectedAccount();
+  const select = named(el('select', 'account-picker', option('', 'All accounts', id),
+    ...data.tools.map(t => option(t.id, t.name, id))), 'Filter by account');
+  select.onchange = () => {
+    try { localStorage.setItem(accountKey(), select.value); } catch { /* until reload */ }
+    selectedDay = undefined;
+    dialScroll.clear();
+    results = undefined;
+    render();
+  };
+  return select;
+}
+function accountSettings() {
+  const rows = accountRows();
+  const providers = data.accountProviders || [...new Set(rows.map(a => a.ai))];
+  showSheet('Accounts');
+  const dialog = sheet, at = place;
+  dialog.classList.add('account-settings');
+  async function changeAccount(body, back = accountSettings) {
+    const controls = [...dialog.querySelectorAll('button,select,input')].filter(n => n.getAttribute('aria-label') !== 'Close' && !n.disabled);
+    for (const control of controls) control.disabled = true;
+    try {
+      const result = await api('account', body, at);
+      if (sheet !== dialog || place !== at) return;
+      const state = await api('state', {}, at);
+      if (sheet !== dialog || place !== at) return;
+      data = state;
+      if (data.locked || !data.control) { dismiss(); return refresh(); }
+      render();
+      back(result);
+    } catch (e) { if (sheet === dialog) failure(e); }
+    finally { for (const control of controls) control.disabled = false; }
+  }
+  const set = (key, value) => changeAccount({ do: 'setting', key, value });
+  const sort = named(el('select', '', ...displaySorts.map(([id, text]) => option(id, text, data.accountSort))), 'Sort accounts');
+  sort.onchange = () => set('accountSort', sort.value);
+  function movement(order, id, key, name, rest = []) {
+    return [-1, 1].map(by => {
+      const i = order.indexOf(id), target = i + by;
+      const move = named(button(by < 0 ? '↑' : '↓', () => {
+        const next = [...order];
+        [next[i], next[target]] = [next[target], next[i]];
+        set(key, [...next, ...rest.filter(k => !next.includes(k))]);
+      }, 'round'), 'Move ' + name + (by < 0 ? ' up' : ' down'));
+      move.disabled = target < 0 || target >= order.length;
+      return move;
+    });
+  }
+  function details(a, siblings) {
+    const movable = siblings.filter(o => Boolean(o.signedOut) === Boolean(a.signedOut) &&
+      Boolean(o.pinned) === Boolean(a.pinned) && Boolean(o.preferred) === Boolean(a.preferred));
+    const field = named(Object.assign(el('input'), { value: a.label, maxLength: 30, placeholder: 'Account name' }), 'Account name');
+    const pin = rows.filter(o => o.pinned && o.id !== a.id).map(o => o.id);
+    dialog.replaceChildren(div('stack', row(el('h2', '', a.name), iconButton('close', 'Close', dismiss)), link('All accounts', accountSettings),
+      field, button('Save name', () => changeAccount({ do: 'rename', id: a.id, name: field.value }), 'primary'),
+      siblings.length > 1 && div('line account-actions', Object.assign(button(a.preferred ? 'Default' : 'Set as default', () =>
+        set('accountDefaults', [...rows.filter(o => o.preferred && o.ai !== a.ai).map(o => o.id), a.id]), 'second'), { disabled: a.preferred }),
+        button(a.pinned ? 'Unpin' : 'Pin', () => set('accountPins', a.pinned ? pin : [...pin, a.id]), 'second')),
+      button(a.on ? 'Hide account' : 'Show account', () => changeAccount({ do: 'visible', id: a.id, on: !a.on }), 'second'),
+      data.terminal?.available && (a.canStart || !a.first) && button('Sign in', () => newTerminal(a.id, true), 'second'),
+      data.accountSort === 'custom' && movable.length > 1 && div('line', ...movement(movable.map(o => o.id), a.id, 'accountOrder', a.name, rows.map(o => o.id)))));
+  }
+  function add() {
+    const ai = named(el('select', '', ...data.addAccounts.map(id => option(id, providerNames[id]))), 'Provider');
+    const name = named(Object.assign(el('input'), { placeholder: 'Account name', maxLength: 30 }), 'Account name');
+    dialog.replaceChildren(div('stack', row(el('h2', '', 'Add account'), iconButton('close', 'Close', dismiss)), link('All accounts', accountSettings),
+      ai, name, button('Add and sign in', () => changeAccount({ do: 'add', ai: ai.value, name: name.value }, result => newTerminal(result.id, true)), 'primary')));
+  }
+  dialog.append(sort, ...providers.map(ai => {
+    const siblings = rows.filter(a => a.ai === ai);
+    return div('block', row(el('h3', '', providerNames[ai] || ai), div('line', ...movement(providers, ai, 'providerOrder', providerNames[ai] || ai))),
+      siblings.length > 0 && grouped(siblings.map(a => button(div('row', badge(a.id), label(a.name,
+        [a.signedOut && 'Signed out', !a.on && 'Hidden', a.preferred && 'Default', a.pinned && 'Pinned'].filter(Boolean).join(' · ')), chev()),
+      () => details(a, siblings), 'row'))));
+  }), ...(data.addAccounts?.length ? [button('Add account', add, 'primary')] : []));
+}
+
 function settings() {
   if (all.length > 1) {
-    return showSheet('Computers', grouped(all.map(computerRow)), ...adder(), data.add && button('Remove a computer', removeComputer, 'link'), small('Connected ' + roadName()), ...aiSwitches(), el('h3', '', 'Appearance'), themes(),
+    return showSheet('Computers', grouped(all.map(computerRow)), ...adder(), data.add && button('Remove a computer', removeComputer, 'link'), small('Connected ' + roadName()), ...aiSwitches(), data.control && data.accounts && button('Accounts', accountSettings, 'second'), el('h3', '', 'Appearance'), themes(),
       button('Disconnect this phone', logout, 'danger leave wide'));
   }
   showSheet('Connection',
     div('line panel equipment', div('badge online', icon('computer', 25)),
       label(data.host, data.demo ? 'Demo · Simulated activity' : (data.control ? 'Full access' : 'Only the dashboard') + ' · Connected ' + roadName()),
       !data.demo && named(button('Disconnect', logout, 'danger leave'), 'Disconnect this phone')),
-    ...adder(), ...aiSwitches(), el('h3', '', 'Appearance'), themes());
+    ...adder(), ...aiSwitches(), data.control && data.accounts && button('Accounts', accountSettings, 'second'), el('h3', '', 'Appearance'), themes());
 }
 function toast(message) {
   clearTimeout(toastTimer);
@@ -452,7 +561,7 @@ const toPlace = (at, route) => at && !always.includes(route) ? { 'X-Computer': a
 const nameOf = id => all.find(c => c.id === id)?.name;
 async function api(route, body = {}, at = place) {
   const response = await toComputer(route, {
-    headers: toPlace(at, route), body: JSON.stringify(body), signal: AbortSignal.timeout(route === 'files' ? 25000 : route === 'search' ? 35000 : route === 'continue' ? 25000 : 12000),
+    headers: toPlace(at, route), body: JSON.stringify(body), signal: AbortSignal.timeout(route === 'files' || route === 'create' ? 25000 : route === 'search' ? 35000 : route === 'continue' ? 25000 : 12000),
   });
   const value = await response.json();
   if (!response.ok) throw Object.assign(Error(value.error), { status: response.status });
@@ -491,7 +600,8 @@ function forget() {
   query = previous = '';
   page = 'Home';
   filter = 'All';
-  returnScroll = dialScroll = selectedProject = 0;
+  returnScroll = selectedProject = 0;
+  dialScroll.clear();
   selectedDay = undefined;
   notice.hidden = true;
   notice.textContent = '';
@@ -794,6 +904,7 @@ async function refresh() {
       dismiss();
       return go('Home');
     }
+    if (sheet?.classList.contains('account-settings') && !data.control) dismiss();
     if (sheet?.classList.contains('files') && (!data.control || !data.files)) dismiss();
     sheet?.checkVoice?.();
     const last = restore;
@@ -846,7 +957,7 @@ function meter(n) {
   s.append(svg('rect', { width: n + '%', height: '100%', rx: 3 }));
   return s;
 }
-function dial(t, i) {
+function dial(t, i, grouped = false) {
   const l = firstLimit(t);
   const value = left(l);
   const hint = t.signedOut ? 'Signed out' : t.sameAs ? 'Shared' : !l ? 'No reading' : l.idle ? 'Idle' :
@@ -866,11 +977,13 @@ function dial(t, i) {
   if (filling) count(percent.firstChild, value, start);
   const b = button(div('ring', ring, providerLogo(t.id), percent), () => limits(t.id), 'dial ' + t.id.split('-')[0]);
   if (l?.level) b.classList.add('low');
-  b.append(el('b', 'cut', t.name), el('small', 'reset', l?.resetsAt && !l.idle && icon('clock', 12), hint));
+  const provider = providerNames[providerOf(t.id)];
+  const name = grouped && t.name.startsWith(provider + ' · ') ? t.name.slice(provider.length + 3) : t.name;
+  b.append(el('b', 'cut', name), el('small', 'reset', l?.resetsAt && !l.idle && icon('clock', 12), hint));
   return named(b, t.name + (value === null ? ', ' + hint : ', ' + value + '% left. ' + reset(l)));
 }
 function limits(id) {
-  const tools = id ? data.tools.filter(t => t.id === id) : data.tools;
+  const tools = id ? data.tools.filter(t => t.id === id) : accountTools();
   const cards = tools.map(t => {
     const lines = t.limits.map(l => div('window', row(l.name || l.label, el('b', '', left(l) === null ? '—' : left(l) + '% left')),
       left(l) !== null && meter(left(l)), text([reset(l), l.forecast].filter(Boolean).join(' · ')),
@@ -886,13 +999,22 @@ function quotaPanel() {
   if (!data.tools.length) return empty(data.generatedAt ? 'No limits yet.' : 'Open QuotaBoo on your computer first.');
   const all = link('Details', () => limits());
   all.append(icon('next', 15));
-  const strip = div('dials', ...data.tools.map((t, i) => dial(t, i)));
-  strip.onscroll = () => { dialScroll = strip.scrollLeft; };
-  return el('section', 'quota panel', row(el('h2', '', 'Limits left'), all), strip);
+  const tools = accountTools();
+  const strip = (rows, provider = '') => {
+    const scroller = div('dials', ...rows.map((t, i) => dial(t, i, Boolean(provider))));
+    scroller.dataset.provider = provider;
+    scroller.onscroll = () => dialScroll.set(provider, scroller.scrollLeft);
+    return scroller;
+  };
+  const providers = [...new Set(tools.map(t => providerOf(t.id)))];
+  const grouped = providers.length < tools.length;
+  const body = grouped ? providers.map(ai => div('account-quota', el('h3', '', providerNames[ai] || ai),
+    strip(tools.filter(t => providerOf(t.id) === ai), ai))) : [strip(tools)];
+  return el('section', 'quota panel', row(el('h2', '', 'Limits left'), all), ...body);
 }
-const total = k => data.tools.reduce((n, t) => n + t[k], 0);
+const total = k => accountTools().reduce((n, t) => n + t[k], 0);
 const daysOf = days => Array.from({ length: days }, (_, i) => {
-  const samples = data.tools.map(t => t.daily.at(i - days)).filter(Boolean);
+  const samples = accountTools().map(t => t.daily.at(i - days)).filter(Boolean);
   return { date: samples[0]?.date, tokens: samples.reduce((n, entry) => n + entry.tokens, 0) };
 });
 function sparkline(days) {
@@ -921,7 +1043,8 @@ function status(s) {
 const sessionFor = p => data.sessions.find(s => s.terminal === p.id);
 const paneLabel = p => 'Terminal ' + p.target.replace(/^%/, '');
 const byID = id => data.control && data.terminal?.shared.find(p => p.id === id);
-const sorted = () => [...data.sessions].sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || Number(!!b.busy) - Number(!!a.busy) || b.last - a.last);
+const matchesAccount = id => !selectedAccount() || id === selectedAccount();
+const sorted = () => data.sessions.filter(s => matchesAccount(s.tool)).sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || Number(!!b.busy) - Number(!!a.busy) || b.last - a.last);
 function chatRow(s) {
   const active = s.last !== undefined;
   const canOpen = data.control && !s.notes;
@@ -955,16 +1078,16 @@ function notes() {
 function home() {
   const all = link('View all', () => { results = undefined; query = ''; filter = 'All'; go('Chats'); });
   all.append(icon('next', 15));
-  const count = el('span', 'count', data.sessions.length);
+  const count = el('span', 'count', sorted().length);
   const sessions = div('block', row(el('h2', 'line', 'Open chats', count), all),
     grouped(sorted().slice(0, 4).map(chatRow), 'No open chats.'));
   const status = div('line freshness', data.generatedAt && el('small', Date.now() - Date.parse(data.generatedAt) > 180000 ? 'warn' : '', 'Updated ' + age(data.generatedAt)),
     iconButton('refresh', 'Refresh dashboard', manualRefresh, 'quiet'));
   const side = div('overview-side', data.generatedAt && usagePreview(),
     data.control && data.terminal?.shared.length > 0 && div('block', heading('Shared terminals', link('View all', () => go('Terminals'))),
-      grouped(data.terminal.shared.slice(0, 4).map(terminalRow))),
-    data.alerts.length > 0 && div('block', heading('Latest alerts', link('View all', () => go('Alerts'))), grouped(data.alerts.slice(0, 3).map(alertRow))));
-  return [div('spread overview-title', title('Overview'), status), notes(),
+      grouped(sortedTerminals().slice(0, 4).map(terminalRow))),
+    data.alerts.some(a => matchesAccount(a.tool)) && div('block', heading('Latest alerts', link('View all', () => go('Alerts'))), grouped(data.alerts.filter(a => matchesAccount(a.tool)).slice(0, 3).map(alertRow))));
+  return [div('spread overview-title', title('Overview'), status), accountPicker(), notes(),
     div('overview-grid', div('overview-main', quotaPanel(), sessions), side)];
 }
 function choices(options, current, click) {
@@ -989,10 +1112,10 @@ function chats() {
     const current = [filters, grouped(rows.map(chatRow), 'No open chat matches.')];
     if (results) {
       list.replaceChildren(heading('Search results', link('Clear', () => { results = null; query = ''; render(); })),
-        grouped(results.map(s => chatRow({ ...s, ...data.sessions.find(r => s.id === r.id && s.tool === r.tool) })), 'No chats found.'));
+        grouped(results.filter(s => matchesAccount(s.tool)).map(s => chatRow({ ...s, ...data.sessions.find(r => s.id === r.id && s.tool === r.tool) })), 'No chats found.'));
     } else {
       list.replaceChildren(...current);
-      if (q.length >= 2 && data.control) list.append(link('Search all chats', () => form.requestSubmit()));
+      if (q.length >= 2 && data.control) list.append(link(selectedAccount() ? 'Search this account' : 'Search all chats', () => form.requestSubmit()));
     }
   }
   update();
@@ -1000,16 +1123,16 @@ function chats() {
   form.onsubmit = async e => {
     e.preventDefault();
     if (!data.control || query.trim().length < 2) return;
-    const stamp = epoch, submitted = query;
+    const stamp = epoch, submitted = query, tool = selectedAccount();
     submit.disabled = true;
     list.replaceChildren(empty('Searching…'));
     try {
-      const r = await api('search', { query: submitted });
-      if (stamp === epoch && submitted === query) { results = r.items; update(); input.blur(); }
+      const r = await api('search', { query: submitted, ...(tool ? { tool } : {}) });
+      if (stamp === epoch && submitted === query && list.isConnected && selectedAccount() === tool) { results = r.items; update(); input.blur(); }
     } catch (err) { if (stamp === epoch) { update(); failure(err); } }
     finally { submit.disabled = query.trim().length < 2; }
   };
-  return [title('Chats'), form, list, !data.control && text('Your dashboard permission shows titles and activity only.')];
+  return [title('Chats'), accountPicker(), form, list, !data.control && text('Your dashboard permission shows titles and activity only.')];
 }
 
 function detailHeader(backTo, center, right) {
@@ -1219,9 +1342,10 @@ function continueSheet(c) {
     how === 'move' && s.waiting && !wait && text('Its question is dropped. Tell it here how to go on.'), start);
 }
 // Runs something that gives a shared terminal, and shows that.
-async function enter(b, busy, run) {
+async function enter(b, busy, run, label = b.textContent) {
   const stamp = epoch, current = sheet;
-  for (const e of sheet.querySelectorAll('select, .primary')) e.disabled = true;
+  const controls = [...sheet.querySelectorAll('select, .primary')].filter(e => !e.disabled);
+  for (const e of controls) e.disabled = true;
   b.textContent = busy;
   try {
     const { id } = await run();
@@ -1233,7 +1357,11 @@ async function enter(b, busy, run) {
     const p = byID(id);
     if (p) openPane(p);
     else { render(); toast('That terminal closed again. Look at your computer.'); }
-  } catch (e) { if (stamp === epoch) { dismiss(); failure(e); } }
+  } catch (e) {
+    if (stamp === epoch && sheet === current) { b.textContent = label; failure(e); }
+  } finally {
+    for (const e of controls) e.disabled = false;
+  }
 }
 function closeSheet(p) {
   const s = sessionFor(p);
@@ -1249,7 +1377,7 @@ function closeSheet(p) {
       toast('Terminal closed.');
     } catch (e) { dismiss(); failure(e); }
   }, 'danger');
-  showSheet('Close this terminal?', div('line', programBadge(p, s), label(s?.name || p.folder || 'Shell', [p.program, paneLabel(p)].join(' · '))),
+  showSheet('Close this terminal?', div('line', programBadge(p, s), label(s?.name || p.folder || 'Shell', [p.tool ? tool(p.tool) : p.program, paneLabel(p)].join(' · '))),
     text((s?.busy ? 'It is still working, and that stops. ' : '') + (s || programProvider(p.program) ? 'The chat is kept. ' : 'What runs in it stops. ') + 'It closes on the computer too.'), end);
 }
 function programBadge(p, s) {
@@ -1259,20 +1387,41 @@ function programBadge(p, s) {
 function terminalRow(p, arrow = true) {
   const s = sessionFor(p);
   const heading = s?.name || p.folder || p.program || 'Shell';
-  const info = (s ? [tool(s.tool), s.folder] : [p.program, paneLabel(p)]).filter(Boolean).join(' · ');
+  const info = (s ? [tool(s.tool), s.folder] : [p.tool ? tool(p.tool) : p.program, paneLabel(p)]).filter(Boolean).join(' · ');
   const b = button(null, () => openPane(p), 'row terminal-row');
   b.append(programBadge(p, s), label(heading, info));
   if (s) b.append(status(s));
   if (arrow) b.append(chev());
   return b;
 }
-function newTerminal() {
-  const options = data.terminal.projects.map((name, i) => Object.assign(el('option', '', name), { value: String(i), selected: i === selectedProject }));
-  const select = Object.assign(el('select', '', ...options), { id: 'project' });
-  select.onchange = () => { selectedProject = Number(select.value); };
-  const add = button('Open terminal', () => enter(add, 'Opening…', () => api('create', { project: selectedProject })), 'primary');
-  showSheet('New terminal', Object.assign(el('label', 'stack', 'Folder', select), { htmlFor: select.id }),
-    text('Type claude or codex in it to start an AI.'), add);
+function newTerminal(account = selectedAccount(), signIn = false) {
+  const projects = data.terminal?.projects || [];
+  if (!data.terminal?.available || !projects.length) return toast('Open Phone on the computer to set up shared terminals.');
+  const optionList = projects.map((name, i) => option(String(i), name, String(selectedProject)));
+  const folder = Object.assign(el('select', '', ...optionList), { id: 'project' });
+  const rows = accountRows().filter(a => a.canStart);
+  const ai = named(el('select', '', option('', 'Shell', account), ...rows.map(a => option(a.id,
+    a.name + (a.signedOut ? ' · Signed out' : a.preferred && rows.some(o => o.ai === a.ai && o.id !== a.id) ? ' · Default' : ''), account))), 'AI account');
+  // A stale selection must be changed explicitly before opening a different program.
+  if (account && !rows.some(a => a.id === account) && !signIn) ai.selectedIndex = -1;
+  const info = text('');
+  const login = () => signIn || Boolean(rows.find(a => a.id === ai.value)?.signedOut);
+  const caption = () => login() ? 'Open sign-in terminal' : 'Open terminal';
+  const add = button(caption(), () => {
+    selectedProject = Number(folder.value);
+    return enter(add, 'Opening…', () => api('create', { project: selectedProject, tool: signIn ? account : ai.value, signIn: login() }), caption());
+  }, 'primary');
+  const update = () => {
+    add.textContent = caption();
+    add.disabled = !signIn && ai.selectedIndex < 0;
+    info.textContent = add.disabled ? 'This account cannot start a terminal. Choose another account or Shell.' :
+      login() ? 'Sign in using the AI’s own prompt on the computer.' : '';
+    info.hidden = !info.textContent;
+  };
+  ai.onchange = update;
+  update();
+  showSheet(signIn ? 'Sign in' : 'New terminal', el('label', 'stack', 'Folder', folder),
+    !signIn && (rows.length || account) && el('label', 'stack', 'AI account', ai), info, add);
 }
 const elsewhere = () => sorted().filter(s => !byID(s.terminal) && s.go);
 function elsewhereRow(s) {
@@ -1280,16 +1429,27 @@ function elsewhereRow(s) {
   b.append(badge(s.tool), label(s.name, [tool(s.tool), s.folder].filter(Boolean).join(' · ')), status(s), chev());
   return b;
 }
+function sortedTerminals() {
+  const shared = data.terminal?.shared || [];
+  const account = p => sessionFor(p)?.tool || p.tool;
+  const rank = p => {
+    const s = sessionFor(p);
+    return s?.waiting ? 2 : s?.busy ? 1 : 0;
+  };
+  return shared.filter(p => matchesAccount(account(p))).sort((a, b) =>
+    rank(b) - rank(a) || (sessionFor(b)?.last || 0) - (sessionFor(a)?.last || 0));
+}
 function terminals() {
   const t = data.terminal;
   if (!data.control || !t) return [title('Terminals'), empty('This phone can only see the dashboard. To change that, open Phone on your computer.')];
-  const add = button('New terminal', newTerminal, 'primary compact');
+  const add = button('New terminal', () => newTerminal(), 'primary compact');
   add.prepend(icon('plus', 18));
-  return [row(title('Terminals'), t.available && add),
+  const shared = sortedTerminals();
+  return [row(title('Terminals'), t.available && add), accountPicker(),
     data.files && button(div('row', icon('folder'), label('Files', 'View files and images on this computer'), chev()), () => openFiles(), 'row panel file-row'),
     !t.available && empty('Terminals need one more program. Open Phone on your computer to see which.'),
-    t.available && div('block', heading('Shared terminals', small(t.shared.length + ' open')),
-      grouped(t.shared.map(p => div('chat-row', terminalRow(p, false), iconButton('close', 'Close ' + (p.folder || p.program) + ', ' + paneLabel(p), () => closeSheet(p), 'term-shortcut'))), t.error || 'None open yet.')),
+    t.available && div('block', heading('Shared terminals', small(shared.length + ' open')),
+      grouped(shared.map(p => div('chat-row', terminalRow(p, false), iconButton('close', 'Close ' + (p.folder || p.program) + ', ' + paneLabel(p), () => closeSheet(p), 'term-shortcut'))), t.error || 'None open yet.')),
     t.available && elsewhere().length > 0 && div('block', heading('Open on your computer'), grouped(elsewhere().map(elsewhereRow)),
       text('Tap one to continue it here.'))];
 }
@@ -1304,7 +1464,7 @@ function openPane(p, restoring = false, voice = false) {
   render(voice);
 }
 function switchTerminal() {
-  const panes = data.terminal?.shared || [];
+  const panes = sortedTerminals();
   showSheet('Switch terminal', grouped(panes.map(p => {
     const b = terminalRow(p);
     if (p.id === pane.id) b.lastChild.replaceWith(icon('check', 18));
@@ -1536,7 +1696,8 @@ function consoleView(startVoice) {
   const name = el('h2', 'cut');
   function showProgram(value) {
     const provider = programProvider(value);
-    name.textContent = value || 'Shell';
+    const account = sessionFor(current)?.tool || current.tool;
+    name.textContent = account && providerOf(account) === provider ? tool(account) : value || 'Shell';
     if (provider) name.prepend(providerLogo(provider));
   }
   showProgram(current.program);
@@ -1786,13 +1947,15 @@ function usageChart() {
 }
 function usage() {
   const gb = n => (n / 1e9).toFixed(2) + ' GB';
-  return [title('Usage'), usageChart(),
+  const id = selectedAccount();
+  const models = accountTools().flatMap(t => t.models.map(m => ({ ...m, t }))).sort((a, b) => b.tokens - a.tokens);
+  return [title('Usage'), accountPicker(), usageChart(),
     div('columns', div('block', heading('Models', small('30 days')),
-      grouped(data.tools.flatMap(t => t.models.map(m => div('line', badge(t.id), label(m.name, t.name), el('b', '', num(m.tokens))))), 'Nothing yet.'),
+      grouped(models.map(({ t, name, tokens }) => div('line', badge(t.id), label(name, t.name), el('b', '', num(tokens)))), 'Nothing yet.'),
       text('Without ' + num(total('cached')) + ' cached tokens.')),
     div('block', heading('Projects', small('30 days')),
-      grouped(data.folders.map(f => row(label(f.name, f.tools.map(tool).join(' · ')), label(num(f.month), num(f.today) + ' today'))), 'Nothing yet.'))),
-    div('block', heading('Disk space'), grouped(data.storage.map(s => row(tool(s.id), gb(s.total))), 'Not measured yet.'),
+      grouped(data.folders.filter(f => !id || f.by?.[id]).map(f => id ? { ...f, ...f.by[id], tools: [id] } : f).map(f => row(label(f.name, f.tools.map(tool).join(' · ')), label(num(f.month), num(f.today) + ' today'))), 'Nothing yet.'))),
+    div('block', heading('Disk space'), grouped(data.storage.filter(s => matchesAccount(s.id)).map(s => row(tool(s.id), gb(s.total))), 'Not measured yet.'),
       data.disk.free !== undefined && text(gb(data.disk.free) + ' free')),
     savingTips()];
 }
@@ -1815,10 +1978,10 @@ function alertRow(a) {
     div('grow', row(el('small', 'priority', label), small(age(a.at))), el('h3', '', a.title), text(a.body), action));
 }
 function alerts() {
-  const items = data.alerts;
-  if (!items.length) return [title('Alerts'), alertSwitch(), empty('No alerts in the last 30 days.')];
+  const items = data.alerts.filter(a => matchesAccount(a.tool)).sort((a, b) => b.at - a.at);
+  if (!items.length) return [title('Alerts'), accountPicker(), alertSwitch(), empty('No alerts in the last 30 days.')];
   const today = new Date().setHours(0, 0, 0, 0);
-  return [title('Alerts'), alertSwitch(), ...['Today', 'Earlier'].flatMap((s, i) => {
+  return [title('Alerts'), accountPicker(), alertSwitch(), ...['Today', 'Earlier'].flatMap((s, i) => {
     const group = items.filter(a => i ? a.at < today : a.at >= today);
     return group.length ? [div('block', heading(s), grouped(group.map(alertRow)))] : [];
   })];
@@ -1883,8 +2046,7 @@ function render(startVoice = false) {
   }));
   root.replaceChildren(head, div('scroll', main), nav);
   scroller().scrollTop = at;
-  const strip = main.querySelector('.dials');
-  if (strip) strip.scrollLeft = dialScroll;
+  for (const strip of main.querySelectorAll('.dials')) strip.scrollLeft = dialScroll.get(strip.dataset.provider) || 0;
   // A new alert opens to its own height, which is only known now.
   for (const a of main.querySelectorAll('.alert.new')) {
     a.style.setProperty('--high', a.offsetHeight + 'px');

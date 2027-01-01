@@ -319,13 +319,14 @@ function terminals({ projects, execute = run, bin, system = process.platform, re
     return { id: (await open(projects[index], check)).id };
   }
   // chat: what is noted on the terminal, because Codex doesn't show in which one its chat is.
-  async function start(pane, line, chat) {
+  async function start(pane, line, chat, check = () => {}) {
     if (chat) await tmux(['set-option', '-p', '-t', pane.target, '@quotaboo-chat', chat]).catch(() => {}); // not before tmux 3
     if (win) {
       // PowerShell takes a moment. What is typed before that can get lost.
       for (let i = 0; i < 40 && !/\S/.test(await tmux(['capture-pane', '-p', '-t', pane.target]).catch(() => '')); i++) await pause(200);
-      await paste(async () => pane.target, line, []);
-    } else await tmux(['send-keys', '-t', pane.target, '-l', '--', line]);
+      await paste(async () => { check(); return pane.target; }, line, []);
+    } else { check(); await tmux(['send-keys', '-t', pane.target, '-l', '--', line]); }
+    check();
     await tmux(['send-keys', '-t', pane.target, 'Enter']);
   }
   const end = pane => tmux(['kill-pane', '-t', pane.target]);

@@ -1089,7 +1089,10 @@ function aged(r, now = Date.now()) {
   config = readJson(CONFIG, {});
   r.settings = settings = readSettings(config);
   for (const t of Object.values(r.tools)) {
-    for (const l of t.limits) if (l.resetsAt && l.resetsAt < now) Object.assign(l, { expired: true, level: null, forecast: null, lasts: null });
+    for (const l of t.limits) {
+      if (l.resetsAt && l.resetsAt < now) Object.assign(l, { expired: true, level: null, forecast: null, lasts: null });
+      if (settings[`budgetOff${t.own}`]) l.budget = null;
+    }
     t.lasts = insights.staying(t, now);
   }
   if (now - Date.parse(r.generatedAt) > ACTIVE_MS) {
@@ -1101,6 +1104,7 @@ function aged(r, now = Date.now()) {
     for (const f of r.folders) for (const o of [f, ...Object.values(f.by)]) if (o.activeTools) o.activeTools = [];
     markWorking(r.folders, []);
   }
+  r.tools = accounts.ordered(r.tools, settings, r.sessions);
   return Object.assign(r, { left: whatIsLeft(r.tools), buddy: drawBuddy(r.tools, r.sessions, r.party) });
 }
 
@@ -1420,7 +1424,7 @@ function finish(tools, state, elsewhere) {
       l.forecast = forecast(l, at, h);
       if (l.short) l.lasts = insights.lasting(l, h, hours[id] || {}, pace(id), seen);
       if (isLong(l)) {
-        Object.assign(l, { from: Math.max(l.resetsAt - l.minutes * 60e3, h.from), base: h.base, budget: insights.dailyBudget(l, h, Date.now(), settings[`budget${t.own}`]) });
+        Object.assign(l, { from: Math.max(l.resetsAt - l.minutes * 60e3, h.from), base: h.base, budget: settings[`budgetOff${t.own}`] ? null : insights.dailyBudget(l, h, Date.now(), settings[`budget${t.own}`]) });
         if (l.budget && l.budget.over && settings.budget && !t.sameAs) notifyOnce(`budget-${id}-${h.day.midnight}`, `${t.name}: daily budget reached`, `${l.budget.used}% used today, budget ${l.budget.budget}%.`, { kind: 'budget', severity: 'warning', tool: id }, batch);
         // A new week, or a free reset during one, is worth celebrating, if it gave something back.
         const week = `${id}-${h.resetsAt}-${h.from}`;
@@ -1681,9 +1685,13 @@ async function collect({ force = false, showProgress = false } = {}) {
   if (move) Object.assign(move, { key: `switch-${move.from}-${move.resetsAt}`, chats: sessions.filter(s => s.tool === move.from && (s.busy || now - s.last < 3600e3)).map(s => s.id) });
   const first = !fs.existsSync(LATEST); // adding up all sizes takes seconds, so the very first result doesn't wait for it
   const hooks = Object.fromEntries(all.map(a => [a.key, hooked(a.key)]));
+  for (const f of folders) for (const [id, use] of Object.entries(f.by || {})) {
+    if (tools[id]) tools[id].last = Math.max(tools[id].last || 0, use.last || 0);
+  }
+  const orderedTools = accounts.ordered(tools, settings, sessions);
   const result = {
-    app: APP, build: BUILD, hiddenTips: (config.hiddenTips || []).length, generatedAt: new Date().toISOString(), updatedLabel: dayTime(now), tools, folders, limitWeeks,
-    left: whatIsLeft(tools), sessions, company: Object.fromEntries(all.map(a => [a.key, { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI', antigravity: 'Google' }[a.ai]])), party: settings.party ? party : null, buddy: drawBuddy(tools, sessions, settings.party && party),
+    app: APP, build: BUILD, hiddenTips: (config.hiddenTips || []).length, generatedAt: new Date().toISOString(), updatedLabel: dayTime(now), tools: orderedTools, folders, limitWeeks,
+    left: whatIsLeft(tools), sessions, company: Object.fromEntries(all.map(a => [a.key, { claude: 'Anthropic', codex: 'OpenAI', grok: 'xAI', antigravity: 'Google' }[a.ai]])), party: settings.party ? party : null, buddy: drawBuddy(orderedTools, sessions, settings.party && party),
     timeline, recovery, analysis, notifications: notices.history(),
     sync: elsewhere && { name: config.sync.name, folder: config.sync.folder, error: elsewhere.error, computers: sync.shown(elsewhere.others, tools, dayTime) },
     costs: weeks, tips: tipList, move, setup: { done: Boolean(config.setupDone || Object.values(hooks).some(Boolean)), ...hooks },

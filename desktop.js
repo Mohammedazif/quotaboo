@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { randomBytes } = require('crypto');
+const { displayLimits } = require('./accounts.js');
 const { WIN, alive } = require('./platform.js');
 
 const BEAT = 5000; // how often the text is brought up to date and the lock is touched
@@ -19,9 +20,11 @@ const LEVELS = { high: '#fbb315', urgent: '#dc3c3d' };
 // in Privacy mode: "Claude 2" instead of "Claude · Work". Two folders with one sign-in share their limits, so those are there once.
 function cards(data, now = Date.now(), privacy = Boolean(data && data.settings && data.settings.privacy)) {
   const shown = [];
-  for (const [id, t] of Object.entries((data && data.tools) || {})) {
+  const visible = Object.entries(data?.tools || {}).filter(([, t]) =>
+    t.installed && !t.dormant && data.settings['show' + (t.own || t.name)] !== false);
+  for (const [id, t] of displayLimits(visible)) {
     const [ai, own] = [t.ai || id, t.own || t.name];
-    if (!t.installed || t.dormant || t.sameAs || data.settings['show' + own] === false) continue;
+    if (t.sameAs) continue;
     const limits = t.limits.filter(l => l.short && !l.expired && (!l.resetsAt || l.resetsAt > now)).map(l => ({
       short: l.short, label: l.label, left: Math.min(100, Math.max(0, Math.round(100 - l.percent))), level: l.level || null,
       color: l.level ? LEVELS[l.level] || LEVELS.high : COLORS[ai], reset: l.idle ? 'Not started' : l.resetLabel ? 'Resets ' + l.resetLabel : '' }));

@@ -1091,7 +1091,7 @@ function activate(context) {
 
   async function openNew(key) {
     if (!data) return;
-    const able = Object.entries(data.tools).filter(([, t]) => t.bin);
+    const able = Object.entries(accounts.ordered(data.tools, data.settings, data.sessions)).filter(([, t]) => t.bin);
     if (!key) key = (await vscode.window.showQuickPick(able.map(([id, t]) => ({ label: nameOf(id), description: t.signedOut ? 'Signed out' : t.room, id })), { title: 'Start a new chat in' }) || {}).id;
     const t = key && data.tools[key];
     if (!t || !t.bin) return;
@@ -1382,11 +1382,17 @@ function activate(context) {
     if (!data) { status.text = '$(warning) QuotaBoo'; status.tooltip = shownError(); return; }
     const chosen = data.settings.barLimits;
     const shown = pageData(); // without names in Privacy mode
-    const tools = Object.entries(shown.tools).filter(([, t]) => t.installed && !t.dormant && data.settings[`show${t.own}`] !== false && !t.sameAs);
-    const parts = tools.map(([, t]) => {
+    const tools = accounts.displayLimits(Object.entries(shown.tools).filter(([, t]) => t.installed && !t.dormant && data.settings[`show${t.own}`] !== false));
+    const grouped = [...new Set(tools.map(([id]) => aiOf(id)))].map(ai => {
+      const entries = tools.filter(([id]) => aiOf(id) === ai);
+      const active = entries.filter(([, t]) => !t.signedOut && !t.sameAs && t.limits.some(l => l.short && !l.expired));
+      const selected = active.find(([id]) => id === accounts.prefer(data.settings, ai)) || active[0] || entries[0];
+      return { t: selected[1], extra: entries.length - 1 };
+    });
+    const parts = grouped.map(({ t, extra }) => {
       const all = !chosen || chosen === 'both' || !t.limits.some(l => l.short === chosen); // Grok has no 5-hour limit
       const main = t.limits.filter(l => l.short && !l.expired && (all || chosen === l.short));
-      return main.length && `${t.name} ${main.map(l => `${l.short} ${Math.round(l.percent)}%`).join(' · ')}`;
+      return main.length && `${t.name} ${main.map(l => `${l.short} ${Math.round(l.percent)}%`).join(' · ')}${extra ? ` (+${extra})` : ''}`;
     }).filter(Boolean);
     const high = tools.some(([, t]) => t.limits.some(l => l.level));
     status.text = `$(graph) ${parts.join('   ') || 'QuotaBoo'}`;
@@ -1464,6 +1470,13 @@ function activate(context) {
       if (m && typeof m.continueChat === 'string') continueChat(m.continueChat, undefined, m.tool); // only a name for it, never a file to read
       const long = m && m.compact && data && data.sessions.find(s => isChat(m.compact, m.tool)(s) && s.pid);
       if (long && aiOf(long.tool) !== 'codex') compactChat(long);
+      if (m?.budgetMode && ['off', 'auto', 'own'].includes(m.mode) && Object.hasOwn(data?.tools || {}, m.budgetMode)) {
+        const t = data.tools[m.budgetMode];
+        saveConfig(c => {
+          c[`budgetOff${t.own}`] = m.mode === 'off';
+          if (m.mode !== 'off') c[`budget${t.own}`] = m.mode === 'auto' ? null : c[`budget${t.own}`] ?? t.limits.find(l => l.budget)?.budget.budget ?? 10;
+        });
+      }
       if (m && m.set) setOption(m.set, m.value);
       if (m && m.autoCompact) {
         try { setCompact(m.autoCompact, m.value); } catch (e) { vscode.window.showWarningMessage(`QuotaBoo: ${e.message}.`); }
@@ -1613,7 +1626,7 @@ function hoverCard(tools, { updatedLabel, folders, left, settings }, error) {
   md.isTrusted = { enabledCommands: ['quotaboo.open', 'quotaboo.refresh', 'quotaboo.continueChat', 'quotaboo.settings'] };
   const muted = s => `<span style="color:var(--vscode-descriptionForeground);">${s}</span>`;
   const blocks = tools.map(([id, t]) => {
-    const rows = t.limits.filter(l => !l.expired).map(l => {
+    const rows = (t.sameAs ? [] : t.limits).filter(l => !l.expired).map(l => {
       const p = Math.round(l.percent);
       const color = l.level === 'urgent' ? '#dc3c3d' : l.level ? '#fbb315' : colorOf(id);
       return `<tr><td>${escape(l.short === '5h' ? '5h' : l.name || l.label)}&nbsp;&nbsp;</td><td>${bar(p, color)}</td><td align="right">&nbsp;&nbsp;<b>${p}%</b>&nbsp;&nbsp;</td><td>${muted(l.idle ? 'not started' : !l.resetShort ? '' : `${compact ? '' : 'resets '}${escape(l.resetShort)}`)}</td></tr>`;
@@ -1623,7 +1636,7 @@ function hoverCard(tools, { updatedLabel, folders, left, settings }, error) {
       ...t.limits.filter(l => l.forecast && l.forecast.over).map(l => `$(warning) ${escape(l.short === '5h' ? '5h' : l.name || l.label)} ${escape(l.forecast.short)}`)];
     const dot = image(`<rect width="10" height="10" rx="3" fill="${colorOf(id)}"/>`, 10, 10);
     const plan = t.plan && !compact ? `&nbsp;&nbsp;${muted(escape(`${t.plan[0].toUpperCase()}${t.plan.slice(1)}${t.planEndsLabel ? `, until ${t.planEndsLabel}` : ''}`))}` : '';
-    return [`${dot}&nbsp;&nbsp;<b>${t.name}</b>${plan}`, rows.length ? `<table>${rows.join('')}</table>` : muted('No current limit data'), notes.join('<br>')].filter(Boolean).join('\n\n');
+    return [`${dot}&nbsp;&nbsp;<b>${escape(t.name)}</b>${plan}`, rows.length ? `<table>${rows.join('')}</table>` : muted(t.sameAs ? 'Same limits as ' + escape(t.sameAs) : t.signedOut ? 'Signed out' : 'No current limit data'), notes.join('<br>')].filter(Boolean).join('\n\n');
   });
   const lines = !left || compact ? [] : left.lines.map(l => ({ ...l, items: l.items.filter(x => ids.includes(x.id)) })).filter(l => l.items.length > 1);
   if (lines.length) {

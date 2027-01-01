@@ -152,4 +152,57 @@ const isShared = (key, file, config = savedConfig()) => {
   return Boolean(a) && accountsOf(a.ai, config).some(o => o.key !== key && sameFolder(path.join(o.home, path.relative(a.home, file)), file));
 };
 
-module.exports = { AIS, EXTRA, aiOf, ownOf, plainName, list, find, homeOf, nameOf, accountsOf, foldersOf, change, envOf, inAccount, current, wrongName, wrongFolder, suggestHome, add, rename, remove, unlisted, isShared };
+// Display order is a preference. Account IDs and the collector's account checks keep their original order.
+const sorts = ['custom', 'name', 'most', 'least', 'reset', 'recent'];
+const keys = values => Array.isArray(values) && values.length <= 28 && new Set(values).size === values.length &&
+  values.every(key => typeof key === 'string' && (Object.hasOwn(AIS, key) || EXTRA.test(key)));
+const at = (list, key) => { const n = list?.indexOf(key) ?? -1; return n < 0 ? Infinity : n; };
+const prefer = (settings, ai) => settings.accountDefaults?.find(id => aiOf(id) === ai) || ai;
+function ordered(tools, settings, sessions = [], now = Date.now()) {
+  const recent = new Map();
+  for (const s of sessions) recent.set(s.tool, Math.max(recent.get(s.tool) || 0, s.last || 0));
+  const providers = Object.keys(AIS);
+  const remaining = t => {
+    const live = (t.limits || []).filter(l => l.short && !l.expired && (!l.resetsAt || l.resetsAt > now) && Number.isFinite(l.percent));
+    live.sort((a, b) => (a.minutes || Infinity) - (b.minutes || Infinity));
+    return live.length ? 100 - live[0].percent : null;
+  };
+  const reset = t => Math.min(Infinity, ...(t.limits || []).filter(l => !l.expired && l.resetsAt > now).map(l => l.resetsAt));
+  const rows = Object.entries(tools);
+  rows.sort(([id, t], [other, u]) => {
+    const ai = aiOf(id), bi = aiOf(other);
+    if (ai !== bi) return at(settings.providerOrder, ai) - at(settings.providerOrder, bi) || at(providers, ai) - at(providers, bi) || ai.localeCompare(bi);
+    const first = Number(Boolean(t.signedOut)) - Number(Boolean(u.signedOut)) ||
+      Number(Boolean(settings.accountPins?.includes(other))) - Number(Boolean(settings.accountPins?.includes(id))) ||
+      Number(other === prefer(settings, ai)) - Number(id === prefer(settings, ai));
+    if (first) return first;
+    const mode = settings.accountSort;
+    let by = 0;
+    if (mode === 'custom') by = at(settings.accountOrder, id) - at(settings.accountOrder, other);
+    if (mode === 'most' || mode === 'least') {
+      const a = remaining(t), b = remaining(u);
+      by = a === null || b === null ? Number(a === null) - Number(b === null) : (a - b) * (mode === 'most' ? -1 : 1);
+    }
+    if (mode === 'reset') by = reset(t) - reset(u);
+    if (mode === 'recent') by = Math.max(u.last || 0, recent.get(other) || 0) - Math.max(t.last || 0, recent.get(id) || 0);
+    return by || (t.name || id).localeCompare(u.name || other, undefined, { numeric: true, sensitivity: 'base' }) || id.localeCompare(other);
+  });
+  return Object.fromEntries(rows);
+}
+
+// When the primary account is hidden, display one visible alias as the quota owner.
+function displayLimits(rows) {
+  const primary = new Map(rows.filter(([, t]) => !t.sameAs).map(([id, t]) => [aiOf(id) + ':' + t.name, id]));
+  return rows.map(([id, t]) => {
+    if (!t.sameAs) return [id, t];
+    const key = aiOf(id) + ':' + t.sameAs;
+    if (primary.has(key)) {
+      const name = rows.find(([k]) => k === primary.get(key))?.[1].name;
+      return [id, name === t.sameAs ? t : { ...t, sameAs: name }];
+    }
+    primary.set(key, id);
+    return [id, { ...t, sameAs: undefined }];
+  });
+}
+
+module.exports = { displayLimits, sorts, keys, prefer, ordered, AIS, EXTRA, aiOf, ownOf, plainName, list, find, homeOf, nameOf, accountsOf, foldersOf, change, envOf, inAccount, current, wrongName, wrongFolder, suggestHome, add, rename, remove, unlisted, isShared };

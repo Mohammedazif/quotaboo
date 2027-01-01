@@ -150,3 +150,16 @@ button[aria-disabled=true] { opacity:.35; cursor:default; }
   .alert-item { grid-template-columns:28px minmax(0,1fr); gap:8px; padding:10px; }
   .alert-item .row { gap:4px 10px; }
 }
+
+.account-group { min-width: 0 }
+.account-group > h2 { margin: 4px 0 }
+.account-group .account { padding: 10px 0 }
+.account-group .line { flex-wrap: wrap }
+
+.settings > *, .settings .line > *, .settings select { min-width: 0; max-width: 100%; }
+.settings .line > .name { overflow-wrap: anywhere; }
+.account-select { max-width: min(100%, 22em); min-width: 0; padding: 4px 8px; font: inherit; color: var(--vscode-dropdown-foreground); background: var(--vscode-dropdown-background); border: 1px solid var(--line); border-radius: 4px; }
+.account-options { max-width: 100%; }
+.account-options summary { cursor: pointer; padding: 4px 6px; }
+.account-options[open] { flex-basis: 100%; }
+.account-options > .line { margin-top: 6px; }

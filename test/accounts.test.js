@@ -276,3 +276,21 @@ test('accounts: a folder that you set yourself stays set, also when it is the us
   assert.deepStrictEqual([change({}, usual), change(second(), usual), change(second(), path.join(dir, 'work')), change(second({ removed: true }), path.join(dir, 'work'))],
     [{}, { CLAUDE_CONFIG_DIR: usual }, { CLAUDE_CONFIG_DIR: null }, { CLAUDE_CONFIG_DIR: null }]);
 });
+
+test('account display order uses provider preferences, then signed-in, pinned and default accounts', () => {
+  const tools = {
+    'claude-3': { name: 'Claude · Alpha', signedOut: true },
+    'claude-2': { name: 'Claude · Work' },
+    claude: { name: 'Claude · Personal' },
+    codex: { name: 'Codex' },
+  };
+  const preferences = { providerOrder: ['codex'], accountPins: ['claude-2', 'claude-3'], accountDefaults: ['claude-3'] };
+  assert.deepStrictEqual(Object.keys(accounts.ordered(tools, preferences)), ['codex', 'claude-2', 'claude', 'claude-3']);
+  assert.deepStrictEqual(Object.keys(tools), ['claude-3', 'claude-2', 'claude', 'codex']);
+  assert.strictEqual(accounts.prefer(preferences, 'claude'), 'claude-3');
+  tools['claude-3'].signedOut = false;
+  tools['claude-2'].limits = [{ short: '5h', percent: 71, minutes: 300 }];
+  tools['claude-3'].limits = [{ short: '5h', percent: 19, minutes: 300 }];
+  assert.deepStrictEqual(Object.keys(accounts.ordered(tools, { accountSort: 'least' })), ['claude', 'claude-2', 'claude-3', 'codex']);
+  assert.deepStrictEqual(Object.keys(accounts.ordered(tools, { accountSort: 'most' })), ['claude', 'claude-3', 'claude-2', 'codex']);
+});

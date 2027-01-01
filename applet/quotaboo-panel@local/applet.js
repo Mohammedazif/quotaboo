@@ -3,6 +3,7 @@ const Clutter = imports.gi.Clutter;
 const Gio = imports.gi.Gio;
 const GLib = imports.gi.GLib;
 const Mainloop = imports.mainloop;
+const Main = imports.ui.main;
 const Pango = imports.gi.Pango;
 const St = imports.gi.St;
 const PopupMenu = imports.ui.popupMenu;
@@ -19,6 +20,19 @@ function withoutNames(data) {
     let named = Object.values(data.tools).filter(t => t.name.includes(' · ')).sort((a, b) => b.name.length - a.name.length);
     let quoted = text => JSON.stringify(text).slice(1, -1);
     return named.length ? JSON.parse(named.reduce((all, t) => all.split(quoted(t.name)).join(t.own.replace('-', ' ')), JSON.stringify(data))) : data;
+}
+
+// Two folders can share one subscription. Use a visible row for its limits if the original is hidden.
+function visibleTools(tools, ids) {
+    let names = new Map(ids.filter(id => !tools[id].sameAs).map(id => [(tools[id].ai || id) + ':' + tools[id].name, tools[id].name]));
+    return Object.fromEntries(ids.map(id => {
+        let tool = tools[id];
+        if (!tool.sameAs) return [id, tool];
+        let key = (tool.ai || id) + ':' + tool.sameAs;
+        let sameAs = names.get(key);
+        if (!sameAs) names.set(key, tool.name);
+        return [id, { ...tool, sameAs }];
+    }));
 }
 
 class QuotaBooApplet extends Applet.TextIconApplet {
@@ -40,7 +54,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         this.menuManager.addMenu(this.menu);
         this._box = new St.BoxLayout({ vertical: true, style: 'padding: 14px 18px; spacing: 12px;' });
         this.menu.addActor(this._box);
-        this.menu.connect('open-state-changed', (menu, open) => { if (open && this._data) { this._step = null; this._renderHome(this._data); } });
+        this.menu.connect('open-state-changed', (menu, open) => { if (open && this._data) { this._step = null; this._homeScroll = null; this._renderHome(this._data); } });
         this._data = null;
         this.settings = new Settings.AppletSettings(this, metadata.uuid, instanceId);
         for (let key of ['show-claude', 'show-codex', 'show-grok', 'show-antigravity', 'limits'])
@@ -122,7 +136,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
     }
 
     _label(text, style, faded) {
-        let label = new St.Label({ text, style: style || '' });
+        let label = new St.Label({ text, ...(style ? { style } : {}) });
         if (faded) label.opacity = 165; // keeps the theme's own text colour
         return label;
     }
@@ -164,8 +178,16 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         let { privacy } = this._config();
         if (privacy) data = withoutNames(data);
         let parts = [];
-        let ids = Object.keys(data.tools).filter(id => this._shown(id) && !data.tools[id].sameAs);
-        for (let id of ids) {
+        let shown = Object.keys(data.tools).filter(id => this._shown(id));
+        let visible = visibleTools(data.tools, shown);
+        let ids = shown.filter(id => !visible[id].sameAs);
+        let providers = [...new Set(ids.map(id => data.tools[id].ai || id))];
+        for (let ai of providers) {
+            let group = ids.filter(id => (data.tools[id].ai || id) === ai);
+            let preferred = data.settings?.accountDefaults?.find(id => group.includes(id)) || ai;
+            let active = group.filter(id => data.tools[id].limits.some(l => l.short && !l.expired));
+            let id = active.includes(preferred) ? preferred : active[0];
+            if (!id) continue;
             let t = data.tools[id];
             let live = t.limits.filter(l => !l.expired);
             // An AI without the chosen limit, like Grok without a 5-hour one, shows the limit it does have.
@@ -173,7 +195,8 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             let main = live.filter(l => l.short && (all || this.opt_limits === l.short));
             // A panel has no room for two limits of many accounts, so then it is the one with the least left.
             if (ids.length > 4) main = main.sort((a, b) => b.percent - a.percent).slice(0, 1);
-            if (main.length) parts.push([`${live.some(l => l.level) ? 'Low · ' : ''}${t.name} ${main.map(l => `${l.short} ${Math.round(l.percent)}%`).join(' · ')}`, COLORS[t.ai || id]]);
+            const name = t.name.length > 23 ? ai[0].toUpperCase() + ai.slice(1) : t.name;
+            if (main.length) parts.push([`${group.some(id => data.tools[id].limits.some(l => !l.expired && l.level)) ? 'Low · ' : ''}${name} ${main.map(l => `${l.short} ${Math.round(l.percent)}%`).join(' · ')}${group.length > 1 ? ` (+${group.length - 1})` : ''}`, COLORS[t.ai || id]]);
         }
         this._items.destroy_all_children();
         for (let [text, color] of parts) this._showText(text, color);
@@ -187,7 +210,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
     // Whether an account is shown. The switches here are for each AI. An account that you added has its own in QuotaBoo.
     _on(id) {
         let t = this._data.tools[id] || {};
-        return this['opt_show_' + (t.ai || id)] && (!t.ai || t.ai === id || this._data.settings['show' + t.own] !== false);
+        return this['opt_show_' + (t.ai || id)] && this._data.settings?.['show' + t.own] !== false;
     }
 
     _shown(id) { let t = this._data.tools[id]; return t.installed && !t.dormant && this._on(id); }
@@ -215,6 +238,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
 
     _renderStep(step) {
         let data = this._data;
+        this._homeScroll = null;
         if (this.menu.isOpen) this.menu.actor.grab_key_focus(); // or the popup would close with the button that had the focus
         this._box.destroy_all_children();
         let say = (text, style, faded) => {
@@ -260,10 +284,7 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             back = { chat: step.chat };
         }
         if (count) {
-            let scroll = new St.ScrollView({ style: 'max-height: 340px;', x_fill: true, y_fill: true });
-            scroll.set_policy(St.PolicyType.NEVER, St.PolicyType.AUTOMATIC);
-            scroll.add_actor(list);
-            this._box.add_child(scroll);
+            this._box.add_child(this._scrollView(list, 140, 340));
         }
         let buttons = new St.BoxLayout({ style: 'spacing: 8px;' });
         if (back) buttons.add_child(this._button('Back', () => this._go(back)));
@@ -305,25 +326,58 @@ class QuotaBooApplet extends Applet.TextIconApplet {
         } catch (e) { return {}; }
     }
 
+    _workArea() {
+        const monitor = Main.layoutManager?.findMonitorForActor(this.actor);
+        const workspace = global.workspace_manager?.get_active_workspace() || global.screen?.get_active_workspace();
+        return monitor && (workspace?.get_work_area_for_monitor(monitor.index) || monitor);
+    }
+
+    _scrollStyle(footerRoom, maxHeight = Infinity) {
+        const height = this._workArea()?.height / global.ui_scale || 600;
+        const room = Math.min(maxHeight, Math.max(32, Math.floor(height - footerRoom)));
+        return `max-height: ${room}px;`;
+    }
+
+    _scrollView(box, footerRoom, maxHeight) {
+        const scroll = new St.ScrollView({ style: this._scrollStyle(footerRoom, maxHeight), reactive: true, can_focus: true, x_fill: true, y_fill: false });
+        scroll.set_policy(St.PolicyType.NEVER, St.PolicyType.AUTOMATIC);
+        scroll.add_actor(box);
+        return scroll;
+    }
+
     _renderHome(data) {
         let { popup, privacy } = this._config();
         if (privacy) data = withoutNames(data);
         let compact = popup === 'compact';
-        WIDTH = compact ? 220 : 300;
+        let width = this._workArea()?.width / global.ui_scale || 400;
+        WIDTH = Math.min(compact ? 220 : 300, Math.max(140, Math.floor(width - 80)));
+        let previous = this._homeScroll?.vscroll?.adjustment?.value || 0;
         if (this.menu.isOpen) this.menu.actor.grab_key_focus(); // see _renderStep
         this._box.destroy_all_children();
-        if (!compact) this._buddy(data);
+        let box = new St.BoxLayout({ vertical: true, style: 'spacing: 12px;' });
+        if (!compact) this._buddy(data, box);
         let ids = Object.keys(data.tools).filter(id => this._shown(id));
-        // More accounts than there are AIs could make the popup higher than the screen, so then they scroll.
-        let box = ids.length > 4 ? new St.BoxLayout({ vertical: true, style: 'spacing: 12px;' }) : this._box;
+        let visible = visibleTools(data.tools, ids);
         let told = new Set();
+        let group;
         for (let id of ids) {
-            let t = data.tools[id];
+            let t = visible[id];
+            let ai = t.ai || id;
+            if (group !== ai && ids.filter(key => (data.tools[key].ai || key) === ai).length > 1) {
+                box.add_child(this._label(ai[0].toUpperCase() + ai.slice(1), 'font-weight: bold;'));
+            }
+            group = ai;
             let live = t.limits.filter(l => !l.expired);
             if (box.get_n_children()) this._line(box);
             let name = new St.BoxLayout({ style: 'spacing: 8px;' });
             name.add(new St.Widget({ width: px(11), height: px(11), style: `background-color: ${COLORS[t.ai || id]}; border-radius: 3px;` }), { y_fill: false, y_align: St.Align.MIDDLE });
-            name.add_child(this._label(t.name, 'font-weight: bold; font-size: 110%;'));
+            const label = this._label(t.name, 'font-weight: bold; font-size: 110%;');
+            label.width = px(Math.max(72, WIDTH - (t.plan && !compact ? 110 : 27)));
+            label.clutter_text.single_line_mode = false;
+            label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+            label.clutter_text.line_wrap = true;
+            label.clutter_text.line_wrap_mode = Pango.WrapMode?.WORD_CHAR || 0;
+            name.add_child(label);
             this._row(box, name, t.plan && !compact ? this._label(t.plan[0].toUpperCase() + t.plan.slice(1) + ' plan', 'font-size: 90%;', true) : null);
             if (t.service && !t.service.ok && !told.has(t.ai || id)) {
                 told.add(t.ai || id); // once for each AI
@@ -333,23 +387,16 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             for (let l of live) this._limit(box, t.ai || id, l, compact);
             if (!live.length) this._row(box, this._label(t.signedOut && t.ai !== id ? 'Signed out' : 'No current limit data', '', true));
         }
-        if (box !== this._box) {
-            if (this._box.get_n_children()) this._line(this._box);
-            let scroll = new St.ScrollView({ style: 'max-height: 460px;', x_fill: true, y_fill: true });
-            scroll.set_policy(St.PolicyType.NEVER, St.PolicyType.AUTOMATIC);
-            scroll.add_actor(box);
-            this._box.add_child(scroll);
-        }
         let shown = id => this._on(id);
         let working = f => f.working.some(shown);
         let active = compact || privacy ? [] : data.folders.filter(f => f.activeTools.some(shown)).sort((a, b) => working(b) - working(a)).slice(0, 4);
         if (active.length) {
-            this._line(this._box);
-            this._row(this._box, this._label(active.some(working) ? 'Working now' : 'Used recently', 'font-weight: bold;'));
-            for (let f of active) this._row(this._box, this._label(f.name), this._label(working(f) ? `● ${f.working.filter(shown).map(id => data.tools[id].name).join(', ')}` : f.agoLabel, 'font-size: 90%;', true));
+            this._line(box);
+            this._row(box, this._label(active.some(working) ? 'Working now' : 'Used recently', 'font-weight: bold;'));
+            for (let f of active) this._row(box, this._label(f.name), this._label(working(f) ? `● ${f.working.filter(shown).map(id => data.tools[id].name).join(', ')}` : f.agoLabel, 'font-size: 90%;', true));
         }
         let left = data.left && !compact ? data.left.lines.map(l => [l.label, l.items.filter(x => this._on(x.id))]).filter(([, items]) => items.length > 1) : [];
-        if (left.length) this._line(this._box);
+        if (left.length) this._line(box);
         for (let [label, items] of left) {
             let group = new St.BoxLayout({ vertical: true, style: 'spacing: 2px;' });
             group.add_child(this._label(label, 'font-size: 90%;', true));
@@ -357,27 +404,42 @@ class QuotaBooApplet extends Applet.TextIconApplet {
             text.width = px(WIDTH);
             text.clutter_text.line_wrap = true;
             group.add_child(text);
-            this._box.add_child(group);
+            box.add_child(group);
         }
-        this._line(this._box);
-        let buttons = new St.BoxLayout({ style: 'spacing: 8px;' });
-        if (!privacy) buttons.add_child(this._button(compact ? 'Continue' : 'Continue a chat', () => this._go({})));
+        let footer = new St.BoxLayout({ vertical: true, style: 'spacing: 8px;' });
+        this._line(footer);
+        let buttons = new St.BoxLayout({ vertical: WIDTH < 230 && !compact, style: 'spacing: 8px;' });
+        if (!privacy) buttons.add_child(this._button(compact || WIDTH < 270 ? 'Continue' : 'Continue a chat', () => this._go({})));
         buttons.add_child(this._button('Refresh', b => { b.label = '…'; this._refresh(['--force']); }));
         if (!compact) buttons.add_child(this._button('Settings', () => { this.menu.close(); this.configureApplet(); }));
-        this._box.add_child(buttons);
-        this._row(this._box, this._label('Updated ' + data.updatedLabel.split(', ')[1], 'font-size: 90%;', true), this._button(compact ? 'Show more' : 'Show less', () => {
+        footer.add_child(buttons);
+        this._row(footer, this._label('Updated ' + data.updatedLabel.split(', ')[1], 'font-size: 90%;', true), this._button(compact ? 'Show more' : 'Show less', () => {
             this._run('settings.js', ['popup', compact ? 'normal' : 'compact'], () => { if (!this._step) this._renderHome(this._data); });
         }, 'padding: 3px 8px; font-size: 90%;', 0.12));
+        if (box.get_n_children()) {
+            const room = (WIDTH < 230 && !compact ? 135 : 76) + 62;
+            const scroll = this._homeScroll = this._scrollView(box, room);
+            this._box.add_child(scroll);
+            if (previous) Mainloop.idle_add(() => {
+                if (this._homeScroll === scroll && scroll.vscroll?.adjustment) scroll.vscroll.adjustment.value = previous;
+                return false;
+            });
+        } else this._homeScroll = null;
+        this._box.add_child(footer);
+        if (this._homeScroll && footer.get_stage?.()) {
+            const [, measured] = footer.get_preferred_height(px(WIDTH));
+            if (measured > 0) this._homeScroll.style = this._scrollStyle(measured / global.ui_scale + 62);
+        }
     }
 
-    _buddy(data) {
+    _buddy(data, box) {
         let b = data.buddy[Object.keys(data.tools).filter(id => this._shown(id)).join('+')] || data.buddy.all;
         let buddy = new St.BoxLayout({ width: px(WIDTH), style: 'spacing: 12px;' });
         buddy.add(new St.Icon({ gicon: new Gio.FileIcon({ file: Gio.File.new_for_path(b.file) }), icon_size: 48 }), { y_fill: false, y_align: St.Align.MIDDLE });
         let feeling = this._label(b.text, 'font-weight: bold;');
         feeling.clutter_text.line_wrap = true;
         buddy.add(feeling, { expand: true, y_fill: false, y_align: St.Align.MIDDLE });
-        this._box.add_child(buddy);
+        box.add_child(buddy);
     }
 }
 

@@ -26,6 +26,19 @@ function withoutNames(data) {
     return named.length ? JSON.parse(named.reduce((all, t) => all.split(quoted(t.name)).join(t.own.replace('-', ' ')), JSON.stringify(data))) : data;
 }
 
+// Two folders can share one subscription. Use a visible row for its limits if the original is hidden.
+function visibleTools(tools, ids) {
+    let names = new Map(ids.filter(id => !tools[id].sameAs).map(id => [(tools[id].ai || id) + ':' + tools[id].name, tools[id].name]));
+    return Object.fromEntries(ids.map(id => {
+        let tool = tools[id];
+        if (!tool.sameAs) return [id, tool];
+        let key = (tool.ai || id) + ':' + tool.sameAs;
+        let sameAs = names.get(key);
+        if (!sameAs) names.set(key, tool.name);
+        return [id, { ...tool, sameAs }];
+    }));
+}
+
 class QuotaBooDesklet extends Desklet.Desklet {
     constructor(metadata, deskletId) {
         super(metadata, deskletId);
@@ -35,7 +48,10 @@ class QuotaBooDesklet extends Desklet.Desklet {
         this._timer = 0;
         this._removed = false;
         this._box = new St.BoxLayout({ vertical: true, style: '' });
-        this.setContent(this._box);
+        this._scroll = new St.ScrollView({ x_fill: true, y_fill: false });
+        this._scroll.set_policy(St.PolicyType.NEVER, St.PolicyType.AUTOMATIC);
+        this._scroll.add_actor(this._box);
+        this.setContent(this._scroll);
         this._data = null;
         // Privacy mode hides the folder names at once, not only with the next reading.
         this._config = Gio.File.new_for_path(`${GLib.getenv('QUOTABOO_DATA_DIR') || GLib.get_home_dir() + '/.local/share/quotaboo'}/config.json`);
@@ -135,18 +151,35 @@ class QuotaBooDesklet extends Desklet.Desklet {
     // Whether an account is shown. The switches here are for each AI. An account that you added has its own in QuotaBoo.
     _on(id) {
         let t = this._data.tools[id] || {};
-        return this['opt_show_' + (t.ai || id)] && (!t.ai || t.ai === id || this._data.settings['show' + t.own] !== false);
+        return this['opt_show_' + (t.ai || id)] && this._data.settings?.['show' + t.own] !== false;
     }
 
     _render(data) {
         if (this._private()) data = withoutNames(data);
+        let monitor = Main.layoutManager?.findMonitorForActor(this.actor);
+        let workspace = global.workspace_manager?.get_active_workspace() || global.screen?.get_active_workspace();
+        let area = monitor && (workspace?.get_work_area_for_monitor(monitor.index) || monitor);
+        this._scroll.style = `max-height: ${Math.max(60, Math.floor((area?.height / global.ui_scale || 600) - 64))}px;`;
+        let adjustment = this._scroll.vscroll?.adjustment;
+        let scrollTop = adjustment?.value || 0;
         this._box.destroy_all_children();
         let ids = Object.keys(data.tools).filter(id => data.tools[id].installed && !data.tools[id].dormant && this._on(id));
+        let visible = visibleTools(data.tools, ids);
         if (this.opt_show_buddy) this._buddy(data.buddy[ids.join('+')] || data.buddy.all);
         let told = new Set();
+        let group;
         for (let id of ids) {
-            let t = data.tools[id];
-            this._line(t.name, this.opt_show_tokens ? short(t.today.input + t.today.output) + ' tokens today' : '', 'font-weight: bold; padding-top: 4px;');
+            let t = visible[id];
+            let ai = t.ai || id;
+            if (group !== ai && ids.filter(key => (data.tools[key].ai || key) === ai).length > 1) {
+                this._line(ai[0].toUpperCase() + ai.slice(1), '', 'font-weight: bold; padding-top: 8px;');
+            }
+            group = ai;
+            let heading = new St.Label({ text: t.name, width: px(this.opt_width), style: 'font-weight: bold; padding-top: 4px;' });
+            heading.clutter_text.single_line_mode = false;
+            heading.clutter_text.line_wrap = true;
+            this._box.add_child(heading);
+            if (this.opt_show_tokens) this._line(short(t.today.input + t.today.output) + ' tokens today', '', 'font-size: 90%; padding-top: 4px;');
             if (t.service && !t.service.ok && !told.has(t.ai || id)) {
                 told.add(t.ai || id); // once for each AI
                 this._line(`${t.name.split(' · ')[0]} is ${t.service.text}`, '', 'color: #fbb315;');
@@ -180,6 +213,10 @@ class QuotaBooDesklet extends Desklet.Desklet {
             for (let f of active) this._line(f.name, working(f) ? `● ${names(f.working)}` : f.agoLabel, 'color: #cccccc;');
             if (recent) this._line(recent.name, recent.lastLabel, 'color: #cccccc;');
         }
+        if (scrollTop && adjustment) Mainloop.idle_add(() => {
+            if (!this._removed) adjustment.value = scrollTop;
+            return false;
+        });
     }
 }
 

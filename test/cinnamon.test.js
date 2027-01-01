@@ -132,7 +132,7 @@ test('widget and panel icon: several accounts of one AI', () => {
     setPrivacy(false);
     it._render(it._data = data);
     // The panel: no second time for a shared limit.
-    assert.deepStrictEqual(words(it._items).filter(t => /Claude/.test(t)), ['Claude · Own 5h 20%', 'Claude · Work 5h 70%']);
+    assert.deepStrictEqual(words(it._items).filter(t => /Claude/.test(t)), ['Claude · Own 5h 20% (+2)']);
     it.menu.open();
     find(seen.box, 'Continue a chat').click();
     find(seen.box, 'Chat A').click();
@@ -142,6 +142,25 @@ test('widget and panel icon: several accounts of one AI', () => {
     for (const n of [6, 7]) data.tools[`claude-${n}`] = ai(`Claude · N${n}`, `Claude-${n}`, 10);
     data.tools.claude.limits.push({ short: 'wk', label: 'Week', name: 'Weekly limit', percent: 55, resetLabel: 'later' });
     it._render(it._data = data);
-    assert.ok(words(it._items).includes('Claude · Own wk 55%'), words(it._items).join(', '));
+    assert.ok(words(it._items).includes('Claude · Own wk 55% (+4)'), words(it._items).join(', '));
   }
+});
+
+test('a short screen keeps panel actions outside the scroll and shows shared limits when the primary is hidden', () => {
+  const data = reading();
+  const ai = (name, own, sameAs) => ({ ...data.tools.claude, name, own, ai: 'claude', sameAs, installed: true,
+    dormant: false, limits: [{ short: '5h', name: '5-hour', percent: 33, resetLabel: 'soon' }] });
+  data.tools.claude = ai('Claude', 'Claude');
+  data.tools['claude-2'] = ai('Claude · Work', 'Claude-2', 'Claude');
+  data.settings.showClaude = false;
+  const { it, seen } = start('applet/quotaboo-panel@local', data);
+  it._workArea = () => ({ width: 440, height: 350 });
+  it.opt_show_claude = true;
+  it._render(data);
+  assert.ok(words(it._items).includes('Claude · Work 5h 33%'));
+  const [scroll, footer] = seen.box.kids;
+  assert.match(scroll.style, /^max-height: 212px;$/);
+  assert.ok(words(scroll).includes('33%'));
+  assert.ok(!words(scroll).includes('Refresh'));
+  assert.ok(words(footer).includes('Refresh') && words(footer).includes('Settings'));
 });
